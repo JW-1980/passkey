@@ -30,7 +30,7 @@ final class AuthHub
     /**
      * @param  list<string>  $allowedOrigins  Web origins (`https://host[:port]`) whose pages may call the hub.
      * @param  array<string, mixed>  $wellKnown  Path (`/.well-known/…`) → JSON document to serve.
-     * @param  bool  $handoff  False: `handoff/authorize` and `handoff/exchange` do not exist (404).
+     * @param  bool  $handoff  Serve the desktop handoff routes; when false they answer 404 like an unknown route.
      */
     public function __construct(
         private readonly FirebasePasskeys $passkeys,
@@ -146,6 +146,9 @@ final class AuthHub
 
                     return HubResponse::json(['passkey' => $passkey->toSummary()], 201);
                 case 'handoff/authorize':
+                    if (! $this->handoff) {
+                        break;
+                    }
                     $identity = $this->identity($request);
                     $body = self::body($request);
                     $port = $body['port'] ?? null;
@@ -156,6 +159,9 @@ final class AuthHub
 
                     return HubResponse::json(['redirect' => $redirect]);
                 case 'handoff/exchange':
+                    if (! $this->handoff) {
+                        break;
+                    }
                     $body = self::body($request);
 
                     return HubResponse::json($this->passkeys->exchangeHandoff(self::string($body, 'code'), self::string($body, 'code_verifier'))->toArray());

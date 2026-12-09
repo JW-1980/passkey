@@ -28,6 +28,7 @@ use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
+use Jw1980\Passkey\Firebase\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\ProjectId;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\Firebase\ServiceAccount;
@@ -276,8 +277,11 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(HandoffServer::class),
             new CustomTokenIssuer($app->make(ServiceAccount::class), (int) self::config($app)->get('passkey.firebase.custom_token_ttl')),
             $app->make(IdTokenVerifier::class),
-            self::config($app)->get('passkey.firebase.check_user_exists') === true ? $app->make(AdminClient::class) : null,
+            // Registration always needs the admin client (existing second factor, NIST SP 800-63B-4).
+            $app->make(AdminClient::class),
             (int) self::config($app)->get('passkey.firebase.recent_sign_in'),
+            $app->bound(PasskeyNotifier::class) ? $app->make(PasskeyNotifier::class) : null,
+            self::config($app)->get('passkey.firebase.check_user_exists') === true,
             $app->make(AccountNames::class),
         ));
 

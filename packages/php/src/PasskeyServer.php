@@ -170,8 +170,10 @@ final class PasskeyServer
      *
      * @param  array<array-key, mixed>  $credential  The client's `RegistrationResponseJSON`.
      * @param  PasskeyUser  $user  The signed-in account; must be the one that started.
+     * @param  (\Closure(StoredPasskey): void)|null  $beforeStore  Runs after the credential is verified and before it is
+     *                                                             stored; when it throws, nothing is stored (used to notify the holder first).
      */
-    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null): StoredPasskey
+    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?\Closure $beforeStore = null): StoredPasskey
     {
         // Checked before the ceremony is read: a registration started before the switch does not finish.
         $this->requireRegistration();
@@ -227,6 +229,9 @@ final class PasskeyServer
             createdAt: $this->clock->now(),
             lastUsedAt: null,
         );
+        if ($beforeStore !== null) {
+            $beforeStore($passkey);
+        }
         $this->credentials->add($passkey);
 
         return $passkey;

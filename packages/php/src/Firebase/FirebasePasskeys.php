@@ -25,6 +25,14 @@ use Symfony\Component\Clock\NativeClock;
  *
  * Registering or deleting a passkey and authorizing a handoff need a recent sign-in (`auth_time`),
  * so that a stolen or forgotten session cannot add a permanent way in.
+ *
+ * Binding a passkey follows NIST SP 800-63B-4 (§4.1/§6.1):
+ * - when the account already has a second factor (a passkey or Firebase MFA), the sign-in that
+ *   adds a passkey must have used one: a password alone cannot add a stronger factor;
+ * - the holder is always notified ({@see PasskeyNotifier}) after the credential is verified and
+ *   before it is stored; if that fails, nothing is stored, so a passkey never counts unannounced;
+ * - after an account recovery the integrating app calls {@see revokeAfterRecovery()}.
+ * Registration therefore needs an admin client and a notifier; without them it refuses.
  */
 final class FirebasePasskeys
 {
@@ -39,6 +47,8 @@ final class FirebasePasskeys
         private readonly IdTokenVerifier $verifier,
         private readonly ?AdminClient $admin = null,
         private readonly int $recentSignInSeconds = 600,
+        private readonly ?PasskeyNotifier $notifier = null,
+        private readonly bool $checkUserOnSignIn = true,
         ?AccountNames $names = null,
         ?ClockInterface $clock = null,
     ) {
@@ -76,6 +86,7 @@ final class FirebasePasskeys
     {
         $this->requireRegistration();
         $this->requireRecent($identity);
+        $this->requireBindingAllowed($identity);
 
         return $this->passkeys->beginRegistration($this->names->user($identity, $name, $displayName), $purpose);
     }
@@ -85,9 +96,47 @@ final class FirebasePasskeys
     {
         $this->requireRegistration();
         $this->requireRecent($identity);
-
+        $this->requireBindingAllowed($identity);
+        // The holder is told before the passkey is stored: if the notice cannot be handed over,
+        // nothing is stored, so no passkey ever signs in unannounced. (If storing then fails, the
+        // holder got a notice for a passkey that does not exist; that errs on the safe side.)
         // The prompt's texts were fixed when the ceremony began; here only the uid counts.
-        return $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name);
+        $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name,
+            function (StoredPasskey $passkey) use ($identity): void {
+                // Checked again: a factor may have been added between begin and finish.
+                $notifier = $this->requireBindingAllowed($identity);
+                try {
+                    $notifier->passkeyAdded($identity, $passkey);
+                } catch (\Throwable $failure) {
+                    throw FirebaseException::unavailable('notification', $failure);
+                }
+            });
+        // Two parallel finishes of one session without a second factor could both have passed the
+        // check; only the first passkey of such a session stays.
+        if (! $identity->isMultiFactor()) {
+            $all = $this->passkeys->passkeys($identity->uid);
+            if (count($all) > 1 && $all[0]->id() !== $passkey->id()) {
+                $this->passkeys->delete($identity->uid, $passkey->id());
+                throw FirebaseException::secondFactorRequired();
+            }
+        }
+
+        return $passkey;
+    }
+
+    /**
+     * Revokes every passkey of `$uid` after an account recovery (password reset, support
+     * recovery), and tells the holder. Call it from the recovery flow before the new session is
+     * handed out. Returns how many passkeys were removed.
+     */
+    public function revokeAfterRecovery(string $uid): int
+    {
+        $count = $this->deleteUser($uid);
+        if ($this->notifier !== null) {
+            $this->notifier->passkeysRevoked($uid, $count);
+        }
+
+        return $count;
     }
 
     /**
@@ -112,7 +161,7 @@ final class FirebasePasskeys
     public function finishSignIn(string $ceremonyId, array $credential): CustomTokenGrant
     {
         $result = $this->passkeys->finishAuthentication($ceremonyId, $credential);
-        if ($this->admin !== null) {
+        if ($this->admin !== null && $this->checkUserOnSignIn) {
             $user = $this->admin->lookup($result->userId);
             if ($user === null) {
                 $this->deleteUser($result->userId);
@@ -195,6 +244,33 @@ final class FirebasePasskeys
     private function grant(string $uid, array $claims): CustomTokenGrant
     {
         return new CustomTokenGrant($uid, $this->tokens->issue($uid, $claims), $this->tokens->ttlSeconds());
+    }
+
+    /**
+     * Refuses a passkey registration that 800-63B-4 does not allow, and returns the notifier.
+     *
+     * @throws FirebaseException
+     */
+    private function requireBindingAllowed(FirebaseIdentity $identity): PasskeyNotifier
+    {
+        if ($this->admin === null || $this->notifier === null) {
+            throw FirebaseException::configuration('Passkey registration needs an admin client and a notifier.');
+        }
+        if ($identity->isMultiFactor()) {
+            return $this->notifier;
+        }
+        if ($this->passkeys->passkeys($identity->uid) !== []) {
+            throw FirebaseException::secondFactorRequired();
+        }
+        $user = $this->admin->lookup($identity->uid);
+        if ($user === null || $user['disabled']) {
+            throw FirebaseException::invalidToken('user missing or disabled');
+        }
+        if ($user['mfa']) {
+            throw FirebaseException::secondFactorRequired();
+        }
+
+        return $this->notifier;
     }
 
     private function requireRecent(FirebaseIdentity $identity): void

@@ -16,6 +16,9 @@ declare(strict_types=1);
  * of ServiceAccount::forEmulator(), IdTokenVerifier::forProject() instead of forEmulator().
  */
 
+use Jw1980\Passkey\Firebase\FirebaseIdentity;
+use Jw1980\Passkey\Firebase\PasskeyNotifier;
+use Jw1980\Passkey\StoredPasskey;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -135,6 +138,21 @@ $hub = new AuthHub(
         new CustomTokenIssuer(ServiceAccount::forEmulator($project)),
         $verifier,
         AdminClient::forEmulator($project, $emulator),
+        600,
+        // The example has no mail server: it writes the notification to the server log. A real hub
+        // sends an e-mail to the account holder (NIST SP 800-63B-4).
+        new class implements PasskeyNotifier
+        {
+            public function passkeyAdded(FirebaseIdentity $identity, StoredPasskey $passkey): void
+            {
+                error_log("passkey added for {$identity->uid}: {$passkey->name}");
+            }
+
+            public function passkeysRevoked(string $uid, int $count): void
+            {
+                error_log("{$count} passkey(s) revoked for {$uid}");
+            }
+        },
     ),
     '/passkey',
     [$origin],

@@ -141,6 +141,15 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   The name only matters at registration; it is not stored at the hub beyond the pending ceremony.
   Passkeys registered earlier keep the name their authenticator stored.
 
+- **Binding a passkey (SR-15, SR-16).** Registering a passkey needs a
+  `Jw1980\Passkey\Firebase\PasskeyNotifier` bound in the container (an e-mail to the account
+  holder for every new passkey, and after `revokeAfterRecovery`) and the Admin client (the service
+  account, which the hub needs for custom tokens anyway); without them the hub refuses
+  registration with `500 configuration`. An account that already has a passkey or Firebase MFA
+  adds a passkey only from a multi-factor session (`403 second_factor_required`). Call
+  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
+  `check_user_exists` now governs only the lookup at sign-in.
+
 ### PHP without a framework
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole

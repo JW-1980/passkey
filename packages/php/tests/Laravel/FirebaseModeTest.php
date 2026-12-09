@@ -5,15 +5,20 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Laravel;
 
 use Illuminate\Http\Request;
+use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
+use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
+use Jw1980\Passkey\Firebase\PasskeyNotifier;
 use Jw1980\Passkey\Laravel\Http\ClientScriptController;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
+use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
+use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 
-final class FirebaseModeTest extends TestCase
+class FirebaseModeTest extends TestCase
 {
     private string $credentials;
 
@@ -26,14 +31,25 @@ final class FirebaseModeTest extends TestCase
         // Firebase mode takes nothing from APP_URL (FirebaseConfigurationTest).
         $app['config']->set('passkey.relying_party.id', 'app.example');
         $app['config']->set('passkey.relying_party.origins', [self::ORIGIN]);
-        $app['config']->set('passkey.handoff.enabled', true);
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
+        $app['config']->set('passkey.handoff.enabled', $this->handoffEnabled());
         $app['config']->set('passkey.firebase.cors_origins', ['https://shop.example']);
         $app['config']->set('passkey.relying_party.related_origins', ['https://shop.example']);
+        $app->singleton(AdminClient::class, static fn () => AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(
+            static fn (string $method, string $url) => str_contains($url, 'oauth2')
+                ? new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}')
+                : new HttpResponse(200, [], '{"users":[{"localId":"firebase-uid-1"}]}'),
+        )));
+        $app->singleton(PasskeyNotifier::class, static fn () => new RecordingNotifier);
         // Google's keys are the test's stand-in key.
         $app->singleton(IdTokenVerifier::class, static fn () => IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys));
+    }
+
+    protected function handoffEnabled(): bool
+    {
+        return true;
     }
 
     protected function defineRoutes($router): void
