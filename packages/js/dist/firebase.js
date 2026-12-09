@@ -1,4 +1,4 @@
-import { createPasskeyClient } from './client.js';
+import { createPasskeyClient, } from './client.js';
 import { PasskeyError } from './errors.js';
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -40,30 +40,43 @@ export function createFirebasePasskeys(options) {
             throw new PasskeyError('server', 'Sign in first.', { status: 401, serverCode: 'unauthenticated' });
         }
     }
+    async function exchangeCustomToken(answer) {
+        const token = customTokenFrom(answer);
+        try {
+            return await options.signInWithCustomToken(options.auth, token);
+        }
+        catch (cause) {
+            const code = isRecord(cause) && typeof cause.code === 'string' ? cause.code : '';
+            if (code === 'auth/network-request-failed') {
+                throw new PasskeyError('network', 'Firebase could not be reached.', { cause });
+            }
+            throw new PasskeyError('server', 'Firebase refused the sign-in.', { cause, serverCode: code || 'firebase' });
+        }
+    }
     return {
         isSupported: () => client.isSupported(),
         supportsAutofill: () => client.supportsAutofill(),
         async signIn(getOptions = {}) {
-            const answer = await client.signIn(getOptions);
-            const token = customTokenFrom(answer);
-            try {
-                return await options.signInWithCustomToken(options.auth, token);
+            return exchangeCustomToken(await client.signIn(getOptions));
+        },
+        async reconfirm(input = {}) {
+            requireUser();
+            return exchangeCustomToken(await client.reconfirm(input));
+        },
+        async signInWithAutofill(autofill = {}) {
+            const outcome = await client.signInWithAutofill(autofill);
+            if (outcome.status !== 'signed_in') {
+                return outcome;
             }
-            catch (cause) {
-                const code = isRecord(cause) && typeof cause.code === 'string' ? cause.code : '';
-                if (code === 'auth/network-request-failed') {
-                    throw new PasskeyError('network', 'Firebase could not be reached.', { cause });
-                }
-                throw new PasskeyError('server', 'Firebase refused the sign-in.', { cause, serverCode: code || 'firebase' });
-            }
+            return { status: 'signed_in', result: await exchangeCustomToken(outcome.result) };
         },
         async register(input = {}) {
             requireUser();
             return client.register(input);
         },
-        async list() {
+        async list(input = {}) {
             requireUser();
-            return client.list();
+            return client.list(input);
         },
         async rename(id, name) {
             requireUser();

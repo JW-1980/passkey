@@ -1,4 +1,4 @@
-import { browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration, WebAuthnError, } from '@simplewebauthn/browser';
+import { browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration, WebAuthnAbortService, WebAuthnError, } from '@simplewebauthn/browser';
 import { PasskeyError } from './errors.js';
 /** Translates what the browser (or `@simplewebauthn/browser`) threw into a `PasskeyError`. */
 export function fromBrowserError(error) {
@@ -41,6 +41,13 @@ export function browserAuthenticator() {
             }
         },
         async get(options, getOptions = {}) {
+            const { signal } = getOptions;
+            if (signal?.aborted === true) {
+                throw fromBrowserError(Object.assign(new Error('The passkey request was aborted.'), { name: 'AbortError' }));
+            }
+            // `@simplewebauthn/browser` keeps one ceremony open at a time and closes it on request.
+            const close = () => WebAuthnAbortService.cancelCeremony();
+            signal?.addEventListener('abort', close, { once: true });
             try {
                 return (await startAuthentication({
                     optionsJSON: options,
@@ -49,6 +56,9 @@ export function browserAuthenticator() {
             }
             catch (error) {
                 throw fromBrowserError(error);
+            }
+            finally {
+                signal?.removeEventListener('abort', close);
             }
         },
     };

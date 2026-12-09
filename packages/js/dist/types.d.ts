@@ -70,6 +70,11 @@ export interface GetOptions {
      * a modal prompt (conditional mediation). Browser only.
      */
     autofill?: boolean;
+    /**
+     * Ends the prompt: a conditional (autofill) request stays open until the page is done with it,
+     * so the page needs a way to close it. Browser only; a native sheet ignores it.
+     */
+    signal?: AbortSignal;
 }
 /**
  * The part that talks to the platform's passkey API. One implementation per platform:

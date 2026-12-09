@@ -33,6 +33,46 @@ export interface RegisterInput {
         name: string;
         displayName?: string;
     };
+    /**
+     * What the passkey is for (L19), such as `hub` or `app-lock`: 1 to 32 lower-case letters, digits,
+     * `-` and `_`, starting with a letter. Each purpose has its own `user.id` at the authenticator, so
+     * passkeys of different purposes under one relying party never replace each other. Only a server
+     * that knows purposes accepts it (the Firebase hub).
+     */
+    purpose?: string;
+}
+export interface ReconfirmInput extends GetOptions {
+    /** Only passkeys of this purpose may answer (L19). */
+    purpose?: string;
+}
+export interface AutofillOptions {
+    /**
+     * Ends the request, for example when the page is left or the person types a username instead.
+     * An aborted request is not an error: the outcome is `aborted`.
+     */
+    signal?: AbortSignal;
+    /**
+     * How long before the server's challenge expires the open request is closed and a new one
+     * started, in milliseconds. Default: 15 seconds, or half of the challenge's lifetime when that
+     * is shorter.
+     */
+    refreshMarginMs?: number;
+}
+/**
+ * How a conditional (autofill) sign-in ended. `aborted` and `unsupported` are quiet outcomes, not
+ * errors: nothing is shown to the person.
+ */
+export type AutofillOutcome<T> = {
+    status: 'signed_in';
+    result: T;
+} | {
+    status: 'aborted';
+} | {
+    status: 'unsupported';
+};
+export interface ListInput {
+    /** Only the passkeys of this purpose (L19); without it every passkey of the account. */
+    purpose?: string;
 }
 export interface PasskeyClient {
     isSupported(): Promise<boolean>;
@@ -46,7 +86,24 @@ export interface PasskeyClient {
      * passkey's `credentialId`.
      */
     signIn<T = unknown>(options?: GetOptions): Promise<T>;
-    list(): Promise<PasskeySummary[]>;
+    /**
+     * Re-confirms the signed-in account with one of its own passkeys (L18): the request carries the
+     * client's `Authorization` header, so the server lists only that account's passkeys, never an
+     * empty list, and refuses an answer of anyone else's passkey. Fails with a `server` error
+     * (`unauthenticated`) when the client has no `Authorization` header to send.
+     */
+    reconfirm<T = unknown>(input?: ReconfirmInput): Promise<T>;
+    /**
+     * Conditional mediation (L17): while the page shows a field with `autocomplete="username webauthn"`
+     * the browser offers the person's passkeys in it, without a modal prompt. Resolves when the person
+     * chooses one and the server accepts it, with the same answer as {@link signIn}. Close it with the
+     * signal; that ends quietly (`aborted`). The request is closed and renewed before the server's
+     * challenge expires, and once more when the server says the challenge expired after all
+     * (`ceremony_expired`), so a page left open for hours still works. Without browser support the
+     * outcome is `unsupported`. Never sends the client's `Authorization` header.
+     */
+    signInWithAutofill<T = unknown>(options?: AutofillOptions): Promise<AutofillOutcome<T>>;
+    list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     remove(id: string): Promise<void>;
     /**

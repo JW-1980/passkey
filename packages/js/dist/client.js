@@ -50,9 +50,20 @@ export function createPasskeyClient(options) {
     const base = options.baseUrl.replace(/\/+$/, '');
     const { authenticator } = options;
     const credentials = options.credentials ?? 'same-origin';
-    async function call(method, path, body) {
+    /**
+     * `anonymous`: a request that must not carry the client's `Authorization` header, so that a
+     * discoverable sign-in stays one even when the page also holds a signed-in session.
+     */
+    async function call(method, path, body, anonymous = false) {
         const doFetch = options.fetch ?? globalThis.fetch;
         const headers = { Accept: 'application/json', ...(await options.headers?.()) };
+        if (anonymous) {
+            for (const name of Object.keys(headers)) {
+                if (name.toLowerCase() === 'authorization') {
+                    delete headers[name];
+                }
+            }
+        }
         // A redirect is never followed: it could carry a passkey answer or a bearer token to another
         // address. `fetch` then rejects, which is reported as `network` (as the Rust client does).
         const init = { method, headers, credentials, cache: 'no-store', redirect: 'error' };
@@ -98,7 +109,14 @@ export function createPasskeyClient(options) {
         supportsAutofill: () => authenticator.supportsAutofill(),
         async register(input = {}) {
             await requireSupport();
-            const start = ceremonyStart(await call('POST', '/register/options', input.user === undefined ? undefined : { user: input.user }));
+            const optionsBody = {};
+            if (input.user !== undefined) {
+                optionsBody.user = input.user;
+            }
+            if (input.purpose !== undefined) {
+                optionsBody.purpose = input.purpose;
+            }
+            const start = ceremonyStart(await call('POST', '/register/options', Object.keys(optionsBody).length === 0 ? undefined : optionsBody));
             const credential = await authenticator.create(start.publicKey);
             const body = { ceremony: start.ceremony, credential };
             if (input.name !== undefined) {
@@ -108,17 +126,90 @@ export function createPasskeyClient(options) {
         },
         async signIn(getOptions = {}) {
             await requireSupport();
-            const start = ceremonyStart(await call('POST', '/login/options'));
+            const start = ceremonyStart(await call('POST', '/login/options', undefined, true));
             const credential = await authenticator.get(start.publicKey, getOptions);
             try {
-                return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }));
+                return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true));
             }
             catch (error) {
                 throw withCredentialId(error, credential.id);
             }
         },
-        async list() {
-            const payload = await call('GET', '/passkeys');
+        async reconfirm(input = {}) {
+            await requireSupport();
+            const { purpose, ...getOptions } = input;
+            const start = ceremonyStart(await call('POST', '/login/options', purpose === undefined ? undefined : { purpose }));
+            const credential = await authenticator.get(start.publicKey, getOptions);
+            try {
+                return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true));
+            }
+            catch (error) {
+                throw withCredentialId(error, credential.id);
+            }
+        },
+        async signInWithAutofill(input = {}) {
+            const outer = input.signal;
+            const pageDone = () => outer?.aborted === true;
+            if (!(await authenticator.isSupported()) || !(await authenticator.supportsAutofill())) {
+                return { status: 'unsupported' };
+            }
+            let renewedAfterExpiry = false;
+            for (;;) {
+                if (pageDone()) {
+                    return { status: 'aborted' };
+                }
+                const start = ceremonyStart(await call('POST', '/login/options', undefined, true));
+                if (pageDone()) {
+                    return { status: 'aborted' };
+                }
+                // One open request per challenge: it is closed by the page (outer signal) or, shortly
+                // before the challenge expires, by the timer below, and then replaced by a new one.
+                const inner = new AbortController();
+                const closeWithPage = () => inner.abort();
+                outer?.addEventListener('abort', closeWithPage, { once: true });
+                let renew = false;
+                const lifetime = start.publicKey.timeout;
+                const margin = input.refreshMarginMs ?? Math.min(15_000, typeof lifetime === 'number' ? lifetime / 2 : 15_000);
+                const timer = typeof lifetime === 'number' && lifetime > 0
+                    ? globalThis.setTimeout(() => {
+                        renew = true;
+                        inner.abort();
+                    }, Math.max(0, lifetime - margin))
+                    : undefined;
+                let credential;
+                try {
+                    credential = await authenticator.get(start.publicKey, { autofill: true, signal: inner.signal });
+                }
+                catch (error) {
+                    if (pageDone()) {
+                        return { status: 'aborted' };
+                    }
+                    if (renew) {
+                        continue;
+                    }
+                    throw error;
+                }
+                finally {
+                    globalThis.clearTimeout(timer);
+                    outer?.removeEventListener('abort', closeWithPage);
+                }
+                if (pageDone()) {
+                    return { status: 'aborted' };
+                }
+                try {
+                    return { status: 'signed_in', result: (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) };
+                }
+                catch (error) {
+                    if (!renewedAfterExpiry && error instanceof PasskeyError && error.serverCode === 'ceremony_expired') {
+                        renewedAfterExpiry = true;
+                        continue;
+                    }
+                    throw withCredentialId(error, credential.id);
+                }
+            }
+        },
+        async list(input = {}) {
+            const payload = await call('GET', input.purpose === undefined ? '/passkeys' : `/passkeys?purpose=${encodeURIComponent(input.purpose)}`);
             const passkeys = isRecord(payload) ? payload.passkeys : undefined;
             if (Array.isArray(passkeys) && passkeys.every(isSummary)) {
                 return passkeys;
