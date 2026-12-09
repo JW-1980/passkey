@@ -1,4 +1,4 @@
-import { createPasskeyClient, type HandoffRequest } from './client.js';
+import { createPasskeyClient, type HandoffRequest, type RegisterInput } from './client.js';
 import { PasskeyError } from './errors.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 
@@ -33,15 +33,19 @@ export interface FirebasePasskeys<C> {
    */
   signIn(options?: GetOptions): Promise<C>;
   /**
-   * Adds a passkey to the signed-in Firebase user. Needs a recent sign-in; otherwise it fails with
-   * a `PasskeyError` for which {@link isReauthenticationRequired} is true: re-authenticate with
-   * Firebase (or sign in with a passkey) and try again.
+   * Adds a passkey to the signed-in Firebase user. Needs a recent sign-in and proof inside the
+   * request: a user who already has a passkey confirms with it (one extra prompt); a user without
+   * one is signed in again through `input.reauthenticate`, which must resolve with the new ID token
+   * (for example `reauthenticateWithPopup(user, provider)` followed by `user.getIdToken()`).
+   * Otherwise it fails with a `PasskeyError` for which {@link isReauthenticationRequired} is true.
    */
-  register(input?: { name?: string }): Promise<PasskeySummary>;
+  register(input?: RegisterInput): Promise<PasskeySummary>;
   list(): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
   remove(id: string): Promise<void>;
+  /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */
+  signalAccount(): Promise<boolean>;
   /** Browser page of the desktop/Android handoff: returns the loopback URL to navigate to. */
   authorizeHandoff(request: HandoffRequest): Promise<string>;
 }
@@ -128,6 +132,13 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
     async remove(id) {
       requireUser();
       return client.remove(id);
+    },
+
+    async signalAccount() {
+      if (options.auth.currentUser === null) {
+        return false;
+      }
+      return client.signalAccount();
     },
 
     async authorizeHandoff(request) {

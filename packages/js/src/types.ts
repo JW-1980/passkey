@@ -73,6 +73,44 @@ export interface Authenticator {
   supportsAutofill(): Promise<boolean>;
   create(options: CreationOptionsJSON): Promise<RegistrationResponseJSON>;
   get(options: RequestOptionsJSON, getOptions?: GetOptions): Promise<AuthenticationResponseJSON>;
+  /**
+   * WebAuthn's Signal API (Level 3 §5.1.10), optional. Each resolves with whether the platform took
+   * the signal; it never rejects, so a ceremony never fails because a signal is unsupported.
+   */
+  signalUnknownCredential?(signal: UnknownCredentialSignal): Promise<boolean>;
+  signalAllAcceptedCredentials?(signal: AllAcceptedCredentialsSignal): Promise<boolean>;
+  signalCurrentUserDetails?(signal: CurrentUserDetailsSignal): Promise<boolean>;
+}
+
+/** The credential the client sent is not stored at the server (deleted or never registered). */
+export interface UnknownCredentialSignal {
+  rpId: string;
+  credentialId: string;
+}
+
+/** Every passkey the server still accepts for the account; the provider may hide the others. */
+export interface AllAcceptedCredentialsSignal {
+  rpId: string;
+  /** The account's user handle (base64url). */
+  userId: string;
+  allAcceptedCredentialIds: string[];
+}
+
+/** The account's current name, so the provider can update what it shows. */
+export interface CurrentUserDetailsSignal {
+  rpId: string;
+  userId: string;
+  name: string;
+  displayName: string;
+}
+
+/**
+ * What the server sends along for the Signal API (added in 0.2.0): after a sign-in (without
+ * `name`) and with the passkey list (with `name` and `displayName`).
+ */
+export interface ServerSignal extends AllAcceptedCredentialsSignal {
+  name?: string;
+  displayName?: string;
 }
 
 /** A stored passkey as the server describes it. Never contains key material. */
