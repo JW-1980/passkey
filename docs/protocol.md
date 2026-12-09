@@ -23,6 +23,7 @@ Every refusal has an HTTP status and this body:
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
 | `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
 | `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
+| `second_factor_required` | 403 | Firebase mode: the account already has a passkey or Firebase MFA, and this sign-in did not use a second factor (SR-15; `register/options` and `register/verify`) |
 
 `message` is English and written for people, but applications with another interface language
 should show their own text per `code`.

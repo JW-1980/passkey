@@ -297,6 +297,7 @@ Each line of this table is demonstrated by an example or a test in the repositor
 | The server answers with a redirect | `network`; never followed |
 | The plugin was registered leniently with an invalid configuration | `unknown` with server code `invalid_configuration` on every call |
 | Registration is switched off at the server, or the server needs an account name | `server` with `registration_disabled` (403) or `account_name_required` (422) |
+| Firebase hub: the account already has a second factor and this sign-in did not use one (SR-15) | `server` with `second_factor_required` (403) |
 | Browser sign-in: the browser cannot be opened | `unknown` with the cause; the listener is closed |
 | A second browser sign-in while one waits | `unknown` (`busy`); the first continues |
 | Malformed answer from server or authenticator | `invalid_response`; never a panic |

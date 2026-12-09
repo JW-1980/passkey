@@ -3,19 +3,6 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
-## Unreleased (breaking, next minor: v0.2.0)
-
-Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16) and a switchable handoff in Firebase mode:
-- registration needs an admin client and a bound `PasskeyNotifier`; without them it refuses;
-- an existing second factor (passkey or Firebase MFA) must have been used to add a passkey;
-- the holder is notified before the passkey is stored; `revokeAfterRecovery()` for recovery flows;
-- Laravel: `AdminClient` is always resolved in Firebase mode; `check_user_exists` now only governs
-  the sign-in lookup; the Firebase-mode handoff routes exist only with `passkey.handoff.enabled`
-  (default off, so integrators that used the handoff in Firebase mode must switch it on).
-
-Run on 9 December 2026, Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests, 965 assertions, OK,
-2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not executed.
-
 ## Version
 
 The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** (27 November
@@ -41,7 +28,64 @@ the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windo
 > - `assetlinks.json` defaults to `get_login_creds` only.
 > - Tauri `passkey:default` no longer allows `create`/`get` (use `passkey:raw-authenticator`);
 >   `register` and `list` take `purpose`; new `reconfirm` command and permission.
+> - Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16; PR #4, merged into this branch):
+>   Firebase-hub registration needs the Admin client and a bound `PasskeyNotifier`, or it answers
+>   `500 configuration`; an account that already has a passkey or Firebase MFA adds a passkey only
+>   from a multi-factor session (`403 second_factor_required`); the holder is notified before the
+>   passkey is stored (`503` and nothing stored when that fails); `revokeAfterRecovery()`;
+>   `check_user_exists` governs only the sign-in lookup.
 > - Version numbers: tag `v0.2.0`; manifests were not bumped by this round.
+
+## Executed on 9 December 2026, Windows (after merging `main` with PR #4)
+
+Machine: Windows 11 x64, PHP 8.5.3, Node 24, Rust 1.97 (`x86_64-pc-windows-msvc`, targets
+`wasm32-unknown-unknown` and `aarch64-linux-android`), wasm-bindgen 0.2.130 (installed for this
+run), Playwright 1.65.2 with its Chromium, Android SDK with NDK 28.2, JDK 17, Gradle 9.5.0. Branch
+`ccr-cc1858b7-aj40ee` after merging `origin/main` at `e146001` (PR #4, passkey binding).
+
+**The merge.** Both sides had made the Firebase-mode handoff switchable; one `AuthHub` parameter
+and main's route pattern stay. `FirebasePasskeys` keeps both: the SR-15 binding (admin client,
+notifier, second-factor rule, notify before store, `revokeAfterRecovery`, `checkUserOnSignIn`) and
+this branch's account names (L7), purposes (L19), re-confirmation (L18), registration switch (L10)
+and `login_auth_time` (L24). The registration switch is checked first, then recency, then the
+binding rule. The constructor keeps main's positional `notifier` and `checkUserOnSignIn`, then
+`names` and `clock`. Tests of this branch that register a second passkey now use a multi-factor
+session, and `FirebaseConfigurationTest` binds a fake Admin client and a `RecordingNotifier`.
+
+Fixed in this round because they failed on Windows or after the merge:
+
+- `examples/tauri`: `icons/icon.ico` added (generated from `icon.png`); `tauri-build` needs it
+  for the Windows resource file, so the example did not build on Windows.
+- `examples/tauri` IPC test: it still expected `unsupported` from the raw `create`/`get`, which
+  L22 took out of `passkey:default`; it now expects them to be refused. Deliberate defect: with
+  `passkey:raw-authenticator` added to the example's capability the test fails.
+- `e2e/passkey.e2e.mjs` and `e2e/firebase.e2e.mjs` looked for the Rust example binaries without
+  `.exe`, so on Windows the three handoff tests were skipped ("build the desktop example first").
+- PHP tests: `migrate` runs with `--force`; the two production-environment tests of
+  `FirebaseConfigurationTest` stopped at migrate's confirmation question on this machine.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit 12.5.48 on Laravel 13.46 / Testbench 11.3.1, SQLite: 333 tests, 1793 assertions; 3 skipped (2 emulator tests, 1 POSIX-mode `FileKeyCache` test) | passed |
+| `packages/php` | Pint 1.32.3 `--test`; PHPStan 2.4.0 level 8 (`vendor/bin/phpstan`, the project's `phpstan.neon`) | clean; no errors |
+| `packages/js` | `tsc --noEmit`; Vitest 195 tests in 8 files; `check:dist` (24 files); `check:dropin` (`passkey.js`, 20 877 bytes); `build:example`, `build:tauri-example`; the Firebase example bundle with `esbuild` called directly (the npm script's `NODE_PATH=…` prefix is POSIX shell syntax and does not run under npm on Windows) | passed |
+| `packages/desktop` | fmt, clippy `--all-targets -D warnings`, `cargo test` (29), example `handoff` builds | passed |
+| `packages/firebase` | fmt; clippy all features, and without `verify`; `cargo test --all-features` (25; the 2 emulator tests return at once without `FIREBASE_AUTH_EMULATOR_HOST` and test nothing); example `desktop_sign_in` builds | passed |
+| `packages/client` | fmt; clippy native (`reqwest,handoff-code`) and for `wasm32-unknown-unknown` (`web,handoff-code`); `cargo test --features reqwest,handoff-code` (81 passed, 1 doctest ignored) | passed |
+| `examples/wasm` | fmt, clippy for `wasm32-unknown-unknown`, `build.sh` | passed |
+| `packages/tauri` | fmt, clippy `--all-targets -D warnings`, `cargo test` (71 passed, 2 doctests ignored); `cargo check --target aarch64-linux-android` with the NDK's clang | passed |
+| `packages/tauri/android` | Gradle 9.5.0 `testDebugUnitTest assembleRelease`: 9 Kotlin tests (4 `BrowserChoiceTest`, 5 `PasskeyErrorsTest`), release AAR | passed |
+| `packages/android` | Gradle 9.5.0 `testDebugUnitTest assembleRelease`: 3 Kotlin tests, release AAR. Gradle 9.8.1 refuses AGP 8.13.2 (an internal API removed in Gradle 9.6) | passed with 9.5.0 |
+| `examples/tauri/src-tauri` | fmt, clippy `--all-targets -D warnings`, `cargo test`: 7 IPC tests | passed after the two fixes above |
+| End to end | `e2e/passkey.e2e.mjs`: 9 tests, including the 3 handoff tests with the Rust example | passed (after the `.exe` fix) |
+| End to end | `e2e/dropin.e2e.mjs`: first run 10 of 12 (two tests timed out after 30 s waiting for the status text after *add passkey*, while a Rust build ran on the same machine); second run, unchanged tree, 12 of 12 | **flaky**: 1 of 2 runs passed |
+| End to end | `e2e/wasm.e2e.mjs`: 9 tests | passed |
+
+Not executed in this round: `tools/verify.sh` as one script (its steps were run one by one above);
+the Firebase emulator, so the 2 PHP emulator tests, the 2 Rust emulator tests and
+`e2e/firebase.e2e.mjs`; Laravel 12; MySQL and MariaDB; browsers other than Chromium; a real
+authenticator; a real Tauri window; Android on a device or emulator; the deliberate-defect sets of
+the earlier rounds (only the one defect named above). No independent review of the merge ran.
 
 ## Executed on 9 December 2026 (L7, L17 to L20, L22 to L26)
 
@@ -360,6 +404,19 @@ page-load wiring still never ran). The fixes of this round were not reviewed aga
 | The switches are normalised when the package boots. A value that another provider writes into the configuration later is not normalised; the strict comparison then reads text as off | LOW | REPORTED |
 | An empty environment value counts as `false`, not as "not set", for every switch (also `PASSKEY_REGISTRATION=`) | INFORMATIONAL | REPORTED |
 
+## Executed on 9 December 2026 (PR #4 on `main`: passkey binding)
+
+Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16) and a switchable handoff in Firebase mode:
+- registration needs an admin client and a bound `PasskeyNotifier`; without them it refuses;
+- an existing second factor (passkey or Firebase MFA) must have been used to add a passkey;
+- the holder is notified before the passkey is stored; `revokeAfterRecovery()` for recovery flows;
+- Laravel: `AdminClient` is always resolved in Firebase mode; `check_user_exists` now only governs
+  the sign-in lookup; the Firebase-mode handoff routes exist only with `passkey.handoff.enabled`
+  (default off, so integrators that used the handoff in Firebase mode must switch it on).
+
+Run on 9 December 2026, Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests, 965 assertions, OK,
+2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not executed.
+
 ## Executed on 27 November 2026 (before v0.1.1)
 
 Machine: Windows x64, PHP 8.5.3, Node 24.14.0.
@@ -475,4 +532,7 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | L19 covers the Firebase hub and its clients, not session mode; the drop-in script has no autofill | LOW | REPORTED |
 | No attestation verification (no restriction to authenticator models) | INFORMATIONAL | REPORTED |
 | No Swift helper; iOS goes through `react-native-passkey` only | INFORMATIONAL | REPORTED |
-| `packages/android` has no Gradle wrapper; it builds with a system Gradle 8.14 | LOW | REPORTED |
+| `packages/android` and `packages/tauri/android` have no Gradle wrapper; they build with Gradle 8.14 or 9.5, not with Gradle 9.6 or later (AGP 8.13.2 uses an API Gradle 9.6 removed) | LOW | REPORTED |
+| `e2e/dropin.e2e.mjs` failed 2 of 12 tests once on Windows under load (30 s timeout after *add passkey*) and passed on the next run; cause not found | LOW | REPORTED |
+| The npm script `build:firebase-example` uses a POSIX `NODE_PATH=…` prefix and does not run on Windows | LOW | REPORTED |
+| Q9: does a passkey of another purpose (L19, for example an app lock) count as an existing second factor for SR-15? The merged code counts every passkey of the uid, so an account with only an app-lock passkey can add a hub passkey only from a multi-factor session. Neither design says which is meant | UNKNOWN | REPORTED |

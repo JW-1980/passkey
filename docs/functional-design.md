@@ -315,7 +315,8 @@ for a passkey assertion or a Firebase re-authentication inside the registration 
 `{"error":{"code":"reauthentication_required",…}}`.
 
 Registration switched off by the deployment: `403` `{"error":{"code":"registration_disabled",…}}`
-on `register/options` and `register/verify`, checked before the recency of the sign-in.
+on `register/options` and `register/verify`, checked before the recency of the sign-in. After the
+recency check comes the binding rule of SR-15: `403` `{"error":{"code":"second_factor_required",…}}`.
 
 `register/options` may carry `{ "user": { "name", "displayName" } }` when the hub takes the name
 for the passkey prompt from the request; see `docs/protocol.md` for its bounds and for
