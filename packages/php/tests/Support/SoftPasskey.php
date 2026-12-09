@@ -51,11 +51,12 @@ final class SoftPasskey
 
     private OpenSSLAsymmetricKey|AkpKey $key;
 
-    /** @param int $algorithm COSE identifier: -7 ES256, -257 RS256, -48/-49/-50 ML-DSA */
+    /** @param int $algorithm COSE identifier: -7 ES256, -35 ES384, -257 RS256, -48/-49/-50 ML-DSA */
     public function __construct(?string $credentialId = null, public readonly int $algorithm = -7)
     {
         $this->key = match ($algorithm) {
             -7 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']),
+            -35 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'secp384r1']),
             -257 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]),
             -48, -49, -50 => self::mldsa($algorithm)->keyPairFromSeed(random_bytes(32)),
             default => throw new InvalidArgumentException("No software authenticator for algorithm {$algorithm}."),
@@ -147,7 +148,7 @@ final class SoftPasskey
         if ($this->key instanceof AkpKey) {
             return self::mldsa($this->algorithm)->sign($data, $this->key);
         }
-        openssl_sign($data, $signature, $this->key, OPENSSL_ALGO_SHA256);
+        openssl_sign($data, $signature, $this->key, $this->algorithm === -35 ? OPENSSL_ALGO_SHA384 : OPENSSL_ALGO_SHA256);
 
         return (string) $signature;
     }
@@ -169,13 +170,15 @@ final class SoftPasskey
                 ->add(NegativeIntegerObject::create(-1), ByteStringObject::create($details['rsa']['n']))
                 ->add(NegativeIntegerObject::create(-2), ByteStringObject::create($details['rsa']['e']));
         }
-        $x = str_pad($details['ec']['x'], 32, "\0", STR_PAD_LEFT);
-        $y = str_pad($details['ec']['y'], 32, "\0", STR_PAD_LEFT);
+        // P-256 (curve 1, 32-byte coordinates) or P-384 (curve 2, 48-byte coordinates).
+        $size = $this->algorithm === -35 ? 48 : 32;
+        $x = str_pad($details['ec']['x'], $size, "\0", STR_PAD_LEFT);
+        $y = str_pad($details['ec']['y'], $size, "\0", STR_PAD_LEFT);
 
         return (string) MapObject::create()
             ->add(UnsignedIntegerObject::create(1), UnsignedIntegerObject::create(2))
-            ->add(UnsignedIntegerObject::create(3), NegativeIntegerObject::create(-7))
-            ->add(NegativeIntegerObject::create(-1), UnsignedIntegerObject::create(1))
+            ->add(UnsignedIntegerObject::create(3), NegativeIntegerObject::create($this->algorithm))
+            ->add(NegativeIntegerObject::create(-1), UnsignedIntegerObject::create($this->algorithm === -35 ? 2 : 1))
             ->add(NegativeIntegerObject::create(-2), ByteStringObject::create($x))
             ->add(NegativeIntegerObject::create(-3), ByteStringObject::create($y));
     }

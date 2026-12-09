@@ -80,6 +80,8 @@ final class AlgorithmPolicyTest extends TestCase
     {
         yield 'ES256 when only RS256 is accepted' => [[-257], -7];
         yield 'RS256 when only ES256 is accepted' => [[-7], -257];
+        yield 'ES384 when only ES256 and RS256 are accepted' => [[-7, -257], -35];
+        yield 'ES256 when only ES384 is accepted' => [[-35], -7];
     }
 
     /** @param list<int> $accepted */
@@ -119,7 +121,7 @@ final class AlgorithmPolicyTest extends TestCase
     {
         yield 'empty' => [[], 'at least one'];
         yield 'EdDSA, not offered' => [[-7, -8], 'not supported'];
-        yield 'ES384, not offered' => [[-35], 'not supported'];
+        yield 'ES512, not offered' => [[-36], 'not supported'];
         yield 'reserved zero' => [[0], 'not supported'];
         yield 'duplicate' => [[-7, -257, -7], 'twice'];
         yield 'a string' => [['-7'], 'integer'];
@@ -134,6 +136,44 @@ final class AlgorithmPolicyTest extends TestCase
         $this->expectExceptionMessage($message);
 
         new AlgorithmPolicy($identifiers);
+    }
+
+    public function test_an_es384_passkey_registers_and_signs_in_and_es256_still_registers_as_fallback(): void
+    {
+        self::assertTrue(AlgorithmPolicy::isSupported(AlgorithmPolicy::ES384));
+        $server = $this->server([-35, -7, -257]);
+        self::assertSame(-35, $server->beginRegistration(Fixture::user('probe'))->publicKey['pubKeyCredParams'][0]['alg']);
+
+        $device = $this->fixture->enroll(device: new SoftPasskey(algorithm: -35), server: $server);
+        self::assertSame(-35, $this->fixture->credentials->find($device->credentialId)?->algorithm);
+
+        $ceremony = $server->beginAuthentication();
+        self::assertSame('user-1', $server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN))->userId);
+
+        // A changed signature byte is refused: the library really verifies the P-384 signature.
+        $ceremony = $server->beginAuthentication();
+        $response = $device->assert($ceremony->publicKey, Fixture::ORIGIN);
+        $signature = (string) Base64Url::decode($response['response']['signature']);
+        $signature[12] = chr(ord($signature[12]) ^ 0x01);
+        $response['response']['signature'] = Base64Url::encode($signature);
+        $this->refused('invalid_passkey', fn () => $server->finishAuthentication($ceremony->id, $response));
+
+        // An ES256-only authenticator (Apple, Google Password Manager) takes the next entry.
+        $this->fixture->enroll('user-2', server: $server);
+        self::assertSame([-35 => 1, -7 => 1], $this->fixture->credentials->countByAlgorithm());
+
+        // The default list does not accept the ES384 passkey.
+        $ceremony = $this->fixture->server->beginAuthentication();
+        $this->refused('invalid_passkey', fn () => $this->fixture->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN)));
+    }
+
+    public function test_the_recommended_list_puts_es384_before_es256_and_never_offers_eddsa(): void
+    {
+        $expected = AlgorithmPolicy::isSupported(AlgorithmPolicy::ML_DSA_65) ? [-49, -35, -7, -257] : [-35, -7, -257];
+        self::assertSame($expected, AlgorithmPolicy::recommended());
+        self::assertNotContains(-8, AlgorithmPolicy::recommended());
+        self::assertFalse(AlgorithmPolicy::isSupported(-8));
+        self::assertSame($expected, (new AlgorithmPolicy(AlgorithmPolicy::recommended()))->identifiers());
     }
 
     /** @return iterable<string, array{int}> */

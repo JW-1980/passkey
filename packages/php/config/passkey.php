@@ -36,11 +36,13 @@ return [
 
     /*
     | Accepted passkey signature algorithms as COSE identifiers, most preferred first (an
-    | authenticator takes the first one it supports). Default ES256 (-7) and RS256 (-257). ML-DSA-44
+    | authenticator takes the first one it supports). Default ES256 (-7) and RS256 (-257); ES384 (-35)
+    | can be added. Recommended in production: -49 (only where verifiable), -35, -7, -257. EdDSA (-8)
+    | is not offered (docs/security.md). ML-DSA-44
     | (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50) may only be listed where this PHP can verify them
     | (PHP 8.4+, OpenSSL 3.5+, web-auth/cose-lib 4.9+); anything else stops the application with a
     | configuration error. Removing an algorithm also stops sign-in with existing passkeys that use
-    | it: check CredentialStore::countByAlgorithm() first. Example: PASSKEY_ALGORITHMS=-49,-7,-257
+    | it: check CredentialStore::countByAlgorithm() first. Example: PASSKEY_ALGORITHMS=-35,-7,-257
     */
     'algorithms' => $list(env('PASSKEY_ALGORITHMS')) ?: [-7, -257],
 

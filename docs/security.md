@@ -15,8 +15,8 @@ What the library guarantees, what it leaves to the application, and why.
 | Cloned authenticator | When the authenticator uses a signature counter, a value that does not increase is refused. The stored counter never decreases under concurrent sign-ins |
 | Opaque user handle | The authenticator stores an HMAC-derived handle (64 hexadecimal characters), never the account ID or e-mail address. It is ASCII because iOS Safari is reported to alter handles of arbitrary bytes |
 | Server secrets at rest | The challenge table holds only the SHA-256 of ceremony IDs and handoff codes |
-| Passkey table | Public keys only. A leak of this table does not let anyone sign in with today's computers (see [Algorithms and post-quantum](#algorithms-and-post-quantum) for what changes with a quantum computer) |
-| Signature algorithms | An ordered allow-list, ES256 and RS256 by default. The same list drives the options, the registration check and the sign-in verifier; only algorithms the running PHP can verify can be listed |
+| Passkey table | Public keys only, never returned by a route. Treat the table and the registration traffic as **sensitive now**: since 2 December 2026 it is no longer safe to say that a leaked ES256 public key is harmless (see [December 2026 status](#december-2026-status-of-256-bit-curves)) |
+| Signature algorithms | An ordered allow-list, ES256 and RS256 by default; ES384 and (where verifiable) ML-DSA can be added. The same list drives the options, the registration check and the sign-in verifier; only algorithms the running PHP can verify can be listed |
 | Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback |
 | Abuse | Laravel routes are rate limited per address (default 30 per minute); at most 10 passkeys per account |
 
@@ -73,16 +73,29 @@ algorithms** the relying party accepts. It is an ordered list of COSE identifier
   verifier of sign-ins. A passkey whose algorithm is not on the list cannot register, and an
   existing passkey whose algorithm is **removed** from the list can no longer sign in (it answers
   `invalid_passkey`). Check the inventory before removing an algorithm.
-- Only identifiers this process can verify may be listed: ES256 (-7), RS256 (-257), and ML-DSA-44
+- Only identifiers this process can verify may be listed: ES256 (-7), ES384 (-35), RS256 (-257), and ML-DSA-44
   (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50) of RFC 9964. ML-DSA is accepted only when
   `web-auth/cose-lib` (4.9 or later) provides it **and** its runtime probe passes, which needs
   PHP 8.4 or later and an OpenSSL library of 3.5 or later. Any other identifier, or ML-DSA on a
   runtime without support, stops construction with an `InvalidArgumentException`. Nothing is
   dropped silently: advertising an algorithm the server cannot verify would let an authenticator
   create a passkey that can never be registered or used.
-- When the runtime supports it, the recommended order is `[-49, -7, -257]`: ML-DSA-65 for
-  authenticators that offer it, ES256 and RS256 for all others. Every server of a deployment needs
-  the same PHP and OpenSSL, or a passkey registered on one node fails on another.
+- **Recommended production order: `[-49 only where this runtime verifies it, -35, -7, -257]`**
+  (`AlgorithmPolicy::recommended()` builds it for the running process). ML-DSA-65 for the
+  authenticators that offer it, ES384 next, then ES256 and RS256 for all others. The default stays
+  `[-7, -257]` so nothing changes for existing users of the library; switch after a browser test on
+  Windows Hello, Apple and Android (which platform authenticators create ES384 keys was not found:
+  unknown). Every server of a deployment needs the same PHP and OpenSSL, or a passkey registered on
+  one node fails on another.
+- **ES256 stays offered and accepted.** Apple and Google Password Manager create ES256 keys only;
+  without ES256 their users cannot create a passkey at all. A test registers an ES384 authenticator
+  and an ES256-only authenticator against `[-35, -7, -257]` and signs in with both
+  (`test_an_es384_passkey_registers_and_signs_in_and_es256_still_registers_as_fallback`).
+- **EdDSA (-8) is not offered, on purpose.** WebAuthn Level 3 (25 August 2026) says relying parties
+  that want wide coverage SHOULD include -8. This library deviates: no mainstream authenticator is
+  EdDSA-only, so -8 gains no user, and the OWASP Passkey cheat sheet (December 2026) advises to stop
+  offering EdDSA and P-256 where users have a tested replacement; Ed25519 is in the same suspected
+  class of 256-bit curves as P-256 (see below). Configuring -8 is a configuration error.
 - Each passkey records its COSE algorithm (column `algorithm`). Passkeys stored before this column
   existed keep `NULL`: not recorded, not assumed to be ES256. `CredentialStore::countByAlgorithm()`
   gives the inventory per algorithm, with the unrecorded ones under `unknown`; that is the number a
@@ -92,6 +105,28 @@ The other secrets the repository creates are symmetric or hash based: 32 random 
 challenges, ceremony IDs, handoff codes, `state` and the PKCE verifier; SHA-256 for stored keys and
 PKCE; HMAC-SHA-256 for the user handle. A quantum computer does not break these in a useful way
 (Grover's algorithm leaves about 128 bits), so nothing changes there.
+
+### December 2026 status of 256-bit curves
+
+As reported, not verified here (the primary NSA document was not read):
+
+- On 2 December 2026 the NSA published advisory PP-26-4956 ("Immediate Actions to Push Toward
+  Post-Quantum") for national security systems. As reported by the press (CSO Online, 3 December;
+  Bitsight, 4 December), its inventory step flags "elliptic curves other than P-384 or P-521 for
+  ECDH or ECDSA, EdDSA". It names no broken algorithm. A joint ONCD/NSA/CISA statement says the
+  discoveries "do not present an immediate and widespread threat".
+- On 3 December 2026 NIST stated that it "remains confident in the security of our post-quantum
+  cryptography standards", asked organisations to "aggressively accelerate their planned
+  transition", and announced a "revised and more aggressive deprecation timeline". That timeline
+  was not published on 9 December 2026.
+- Some experts read the advisory as an unknown classical weakness of 256-bit curves (P-256 and
+  Curve25519). No public demonstration exists.
+
+What this means here: ES256 passkeys remain phishing-resistant, and forging an assertion still needs
+the credential's public key. Treat the passkey table and the registration traffic as sensitive now,
+offer ES384 (and ML-DSA where verifiable) before ES256, and keep a step-up factor that does not rest
+on P-256 (TOTP qualifies). Whether and when ES256 passkeys must be retired is unknown; the inventory
+`countByAlgorithm()` is the preparation.
 
 ### What Google fixes
 
