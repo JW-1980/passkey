@@ -1,6 +1,6 @@
 {
   "name": "@jw-1980/passkey",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Passkey client for the browser, React Native and bridged webviews; talks to the jw-1980/passkey server.",
   "license": "UNLICENSED",
   "private": true,
