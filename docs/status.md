@@ -11,6 +11,45 @@ The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** 
 the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windows x64 on 26 and
 27 November 2026.
 
+> **Breaking changes since `v0.1.2` (tag `v0.2.0`)**
+>
+> - Firebase hub: the desktop handoff is **off by default**; set `PASSKEY_HANDOFF=true`, or
+>   `handoff/authorize` and `handoff/exchange` answer `404` (also `handoff.enabled` now counts
+>   in Firebase mode).
+> - Firebase hub: the relying party is never derived from `APP_URL`; empty `PASSKEY_RP_ID` or
+>   `PASSKEY_ORIGINS` gives `500 configuration`. `PASSKEY_USER_HANDLE_SECRET` is required outside
+>   `local`/`testing`. Switch values are strict booleans.
+> - New fields: `HandoffConfig::page_lang` / `pageLang`; `PasskeyError.credentialId` /
+>   `credential_id`.
+> - Firebase `user.displayName` is empty unless supplied (it used to repeat the name); a default
+>   passkey name carries the date; the custom token carries `login_auth_time`.
+> - `login/options` reads its body; a bearer token means re-confirmation (a bad one is `401`).
+>   JS and Rust plain sign-ins strip `Authorization`.
+> - `assetlinks.json` defaults to `get_login_creds` only.
+> - Tauri `passkey:default` no longer allows `create`/`get` (use `passkey:raw-authenticator`);
+>   `register` and `list` take `purpose`; new `reconfirm` command and permission.
+> - Version numbers: tag `v0.2.0`; manifests were not bumped by this round.
+
+## Executed on 9 December 2026 (L7, L17 to L20, L22 to L26)
+
+Same machine, Linux. Built: L7, L17 (autofill client method), L18 (re-confirmation), L19
+(purposes), L20 (name from an application-supplied AAGUID table), L22, L23, L24, L25, L26.
+Already built before: L1, L2, L5, L8 to L16, L21, L27. **Not built: L6** (FIREBASE-17
+registration proof) needs a decision (Q8).
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit 316 tests, 1688 assertions, 2 skipped (emulator) | passed |
+| `packages/php` | Pint, PHPStan level 8 (phar 2.1.33) | clean, no errors |
+| `packages/js` | tsc, Vitest 195 tests in 8 files, `check:dist`, `check:dropin` | passed |
+| `packages/js` | Playwright `passkey.e2e` 9/9, `dropin.e2e` 12/12 | passed, run before the `tauri.ts` change |
+| `packages/client` | cargo test, clippy `-D warnings`, fmt | passed |
+| `packages/tauri` | cargo test (71), clippy `-D warnings`, fmt | passed |
+
+Not executed this round: `packages/desktop`, `packages/firebase`, `packages/android`, the whole
+`tools/verify.sh`, Laravel 12, MySQL/MariaDB, the Firebase emulator and `e2e/firebase.e2e.mjs`,
+wasm e2e, Windows, a real authenticator, the e2e after the `tauri.ts` change.
+
 ## Executed on 9 December 2026 (P3: drop-in browser script for Laravel)
 
 Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, headless Chromium (Playwright).
@@ -418,6 +457,9 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | Firebase hub: a registration that began with a name keeps it for the ceremony's lifetime even when the deployment's name settings change in between (at most `ceremony_ttl`, 300 s) | INFORMATIONAL | REPORTED |
 | An injected script tag that runs before the real one leaves `window.Passkey` without a base URL (denial of service, nothing leaves the site) | LOW | REPORTED |
 | The passkey limit per account can be exceeded by one under two simultaneous registrations | LOW | REPORTED |
+| L6 (registration proof, FIREBASE-17) is not built: it needs decision Q8 | MEDIUM | REPORTED |
+| L20: no AAGUID table is bundled (none may be invented); the application supplies one | INFORMATIONAL | REPORTED |
+| L19 covers the Firebase hub and its clients, not session mode; the drop-in script has no autofill | LOW | REPORTED |
 | No attestation verification (no restriction to authenticator models) | INFORMATIONAL | REPORTED |
 | No Swift helper; iOS goes through `react-native-passkey` only | INFORMATIONAL | REPORTED |
 | `packages/android` has no Gradle wrapper; it builds with a system Gradle 8.14 | LOW | REPORTED |

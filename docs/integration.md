@@ -104,6 +104,23 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   > upgrading, both routes answer `404` and every desktop sign-in through the hub fails until the
   > deployment sets **`PASSKEY_HANDOFF=true`** (or `passkey.handoff.enabled => true`). Session
   > mode is unchanged: it always needed the setting.
+- **A user-handle secret is required.** Outside the `local` and `testing` environments Firebase
+  mode refuses to start without `PASSKEY_USER_HANDLE_SECRET` (L25).
+- **Disabled accounts (L23).** Set `FIREBASE_WEB_API_KEY` (`passkey.firebase.web_api_key`) and the
+  hub checks every bearer token with `accounts:lookup`, without a service account. A disabled,
+  deleted or revoked user answers `401`; an unreachable or failing Firebase answers `503`
+  `unavailable`; it never lets a token through when it cannot tell. With a service account
+  the Admin client does the check.
+- **Authenticator names (L20).** `passkey.authenticator_names` takes a class implementing
+  `Jw1980\Passkey\AuthenticatorNames` (`nameFor(aaguid): ?string`). The library bundles no AAGUID
+  table; the application supplies its own data.
+- **Android relations (L26).** `passkey.android.relations` (default: `get_login_creds` only).
+- **Purposes and re-confirmation (L18, L19)** are described in [`protocol.md`](protocol.md). Clients:
+  JS `Passkey.reconfirm({ purpose?, headers })`, `Passkey.signInWithAutofill()` (L17, conditional
+  mediation with an `AbortSignal`; not in the drop-in script), `register({ purpose })`,
+  `list({ purpose })`; Rust `reconfirm`, `register_for`, `list_for`; Tauri command `reconfirm`.
+- **Tauri permissions (L22).** `passkey:default` no longer allows the raw `create` and `get`
+  commands. Grant `passkey:raw-authenticator` where a webview drives the authenticator itself.
 - **Switches take true or false.** `PASSKEY_REGISTRATION`, `PASSKEY_HANDOFF`, `PASSKEY_FIREBASE`,
   `PASSKEY_FIREBASE_NAME_EMAIL` and `PASSKEY_FIREBASE_NAME_FROM_REQUEST` accept `true`, `false`,
   `1`, `0`, `on`, `off`, `yes`, `no` (any letter case; an empty value is `false`). Any other value

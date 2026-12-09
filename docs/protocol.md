@@ -67,9 +67,26 @@ A deployment can switch registration off; both registration routes then answer
 
 ## Sign-in
 
-`POST login/options` (no body) → `200` `{ "ceremony": "<id>", "publicKey": { … } }`.
+`POST login/options` (body optional) → `200` `{ "ceremony": "<id>", "publicKey": { … } }`.
 For a guest, `allowCredentials` is empty (any discoverable passkey of the site may answer). For
 someone already signed in, it lists that account's passkeys and only those are accepted.
+
+Firebase mode additions (L18, L19):
+
+- **Re-confirmation.** With an `Authorization: Bearer <Firebase ID token>` the options list only
+  that member's own passkeys, and only those are accepted. A bad token answers `401`
+  `unauthenticated`. Without the header the request is a plain sign-in; the JS and Rust clients
+  strip `Authorization` from plain sign-ins so a stale token never turns one into the other.
+  The custom token that answers a successful `login/verify` carries `login_method: "passkey"`,
+  `login_mfa: true` and `login_auth_time` (seconds, server clock).
+- **Purpose.** `{ "purpose": "<p>" }` (1 to 32 of `a-z`, `0-9`, `-`, `_`, starting with a letter)
+  restricts the options to the passkeys registered for that purpose and requires a bearer token.
+  `register/options` takes the same field; the passkey then has its own `user.id` at the
+  authenticator (an HMAC of the secret, the purpose and the uid), so purposes never replace each
+  other. `GET passkeys?purpose=<p>` lists only those. A malformed purpose answers `invalid_request`.
+- **Names.** `user.displayName` is empty unless the client or the resolver gives one. A passkey
+  without a name is called `Passkey YYYY-MM-DD` (UTC), or the model's name when an
+  `AuthenticatorNames` implementation knows the AAGUID.
 
 `POST login/verify` with `{ "ceremony": "<id>", "credential": <AuthenticationResponseJSON> }` →
 `200` with the application's own answer. The Laravel default signs the session in and answers
@@ -166,8 +183,10 @@ Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
 
 ## Association files
 
-- `GET /.well-known/assetlinks.json` — Android (Digital Asset Links), relations
-  `delegate_permission/common.handle_all_urls` and `delegate_permission/common.get_login_creds`
+- `GET /.well-known/assetlinks.json` — Android (Digital Asset Links). Default relation:
+  `delegate_permission/common.get_login_creds` only (L26); add others with
+  `passkey.android.relations` (`PASSKEY_ANDROID_RELATIONS`), for example
+  `delegate_permission/common.handle_all_urls`
 - `GET /.well-known/apple-app-site-association` — iOS, `{ "webcredentials": { "apps": [ … ] } }`
 
 Both must be served over HTTPS from the relying-party domain, as JSON, without a redirect.
