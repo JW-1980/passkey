@@ -1,6 +1,6 @@
 import { bridgeAuthenticator, fromBridgeError } from './bridge.js';
 import { PasskeyError } from './errors.js';
-import type { RegisterInput } from './client.js';
+import type { ListInput, RegisterInput } from './client.js';
 import type { Authenticator, PasskeySummary } from './types.js';
 
 /**
@@ -32,6 +32,11 @@ export interface BrowserSignInOptions {
   onCode?: (code: string) => void;
 }
 
+export interface TauriReconfirmInput {
+  /** Only passkeys of this purpose may answer (L19). */
+  purpose?: string;
+}
+
 /** Passkeys in a Tauri application, through `tauri-plugin-passkey`. Every method rejects with a `PasskeyError`. */
 export interface TauriPasskeys {
   /** What works here, to show or hide the buttons beforehand. */
@@ -47,7 +52,15 @@ export interface TauriPasskeys {
    * on only when given.
    */
   register(input?: RegisterInput): Promise<PasskeySummary>;
-  list(): Promise<PasskeySummary[]>;
+  /**
+   * Re-confirms the signed-in account with one of its own passkeys (Android, L18): the plugin
+   * sends the `headers` of the options, which must hold the account's `Authorization` bearer
+   * token, so the server offers only that account's passkeys. `purpose` limits them to one
+   * purpose (L19). Resolves with the server's own answer.
+   */
+  reconfirm<T = unknown>(input?: TauriReconfirmInput): Promise<T>;
+  /** The account's passkeys; with `purpose` only those of that purpose (L19). */
+  list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   remove(id: string): Promise<void>;
   /**
@@ -177,10 +190,24 @@ export function tauriPasskeys(invoke?: TauriInvoke, options: TauriPasskeysOption
       if (input.user !== undefined) {
         args.user = input.user;
       }
+      if (input.purpose !== undefined) {
+        args.purpose = input.purpose;
+      }
       return summary(await call('register', await withHeaders(args)));
     },
-    async list() {
-      const answer = await call('list', await withHeaders());
+    async reconfirm<T = unknown>(input: TauriReconfirmInput = {}) {
+      const args: Record<string, unknown> = {};
+      if (input.purpose !== undefined) {
+        args.purpose = input.purpose;
+      }
+      return (await call('reconfirm', await withHeaders(args))) as T;
+    },
+    async list(input = {}) {
+      const args: Record<string, unknown> = {};
+      if (input.purpose !== undefined) {
+        args.purpose = input.purpose;
+      }
+      const answer = await call('list', await withHeaders(args));
       if (!Array.isArray(answer) || !answer.every(isSummary)) {
         throw unreadable();
       }

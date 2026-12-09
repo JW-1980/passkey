@@ -221,6 +221,30 @@ describe('tauriPasskeys', () => {
     ]);
   });
 
+  it('passes a purpose to register, list and reconfirm only when given, and reconfirm sends the headers (L18, L19)', async () => {
+    const { invoke, calls } = fakeInvoke({
+      'plugin:passkey|register': SUMMARY,
+      'plugin:passkey|list': [SUMMARY],
+      'plugin:passkey|reconfirm': { firebase: { customToken: 'x' } },
+    });
+    const passkeys = tauriPasskeys(invoke, { headers: () => ({ Authorization: 'Bearer id.token' }) });
+
+    await passkeys.register({ purpose: 'hub' });
+    await passkeys.list({ purpose: 'app-lock' });
+    await passkeys.list();
+    await expect(passkeys.reconfirm({ purpose: 'hub' })).resolves.toEqual({ firebase: { customToken: 'x' } });
+    await passkeys.reconfirm();
+
+    const headers = { Authorization: 'Bearer id.token' };
+    expect(calls.map((c) => [c.command, c.args])).toEqual([
+      ['plugin:passkey|register', { purpose: 'hub', headers }],
+      ['plugin:passkey|list', { purpose: 'app-lock', headers }],
+      ['plugin:passkey|list', { headers }],
+      ['plugin:passkey|reconfirm', { purpose: 'hub', headers }],
+      ['plugin:passkey|reconfirm', { headers }],
+    ]);
+  });
+
   it('gives the confirmation code before it waits for the browser', async () => {
     const order: string[] = [];
     const { invoke, calls } = fakeInvoke({
