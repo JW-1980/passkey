@@ -73,17 +73,28 @@ final class PasskeyController
             $result = $this->server->finishAuthentication(self::ceremony($request), self::credential($request));
             $this->events->dispatch(new PasskeyAuthenticated($result));
             $answer = $this->login->complete($request, $result);
+            if (! is_array($answer)) {
+                return $answer;
+            }
+            // Additive: lets the browser tell its passkey provider which passkeys still exist.
+            $answer['signal'] ??= $this->server->signals($result->userId);
 
-            return is_array($answer) ? new JsonResponse($answer) : $answer;
+            return new JsonResponse($answer);
         });
     }
 
     public function index(Request $request): JsonResponse
     {
-        return new JsonResponse(['passkeys' => array_map(
-            static fn (StoredPasskey $passkey): array => $passkey->toSummary(),
-            $this->server->passkeys($this->passkeyUser($request)->id),
-        )]);
+        $user = $this->passkeyUser($request);
+
+        return new JsonResponse([
+            'passkeys' => array_map(
+                static fn (StoredPasskey $passkey): array => $passkey->toSummary(),
+                $this->server->passkeys($user->id),
+            ),
+            // Additive: input for signalAllAcceptedCredentials and signalCurrentUserDetails.
+            'signal' => $this->server->signals($user->id) + ['name' => $user->name, 'displayName' => $user->displayName],
+        ]);
     }
 
     public function update(Request $request, string $passkey): JsonResponse

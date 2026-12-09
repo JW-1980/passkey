@@ -14,8 +14,11 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
+use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FileKeyCache;
@@ -24,7 +27,6 @@ use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
-use Jw1980\Passkey\Firebase\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\ProjectId;
 use Jw1980\Passkey\Firebase\ServiceAccount;
 use Jw1980\Passkey\Handoff\HandoffServer;
@@ -81,6 +83,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             self::userHandleSecret($app),
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
+            algorithms: self::algorithms($app),
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -203,7 +206,8 @@ final class PasskeyServiceProvider extends ServiceProvider
             // Registration always needs the admin client (existing second factor, NIST SP 800-63B-4).
             $app->make(AdminClient::class),
             (int) self::config($app)->get('passkey.firebase.recent_sign_in'),
-            $app->bound(PasskeyNotifier::class) ? $app->make(PasskeyNotifier::class) : null,
+            // Without a notifier registration refuses (NIST SP 800-63B-4).
+            self::notifier($app),
             self::config($app)->get('passkey.firebase.check_user_exists') === true,
         ));
 
@@ -215,6 +219,29 @@ final class PasskeyServiceProvider extends ServiceProvider
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
         ));
+    }
+
+    /**
+     * A `PasskeyNotifier` bound in the container wins; otherwise the class in
+     * `passkey.firebase.notifier` (default {@see EventNotifier}). Set that to null to run without a
+     * notifier: passkey registration then refuses.
+     */
+    private static function notifier(Application $app): ?PasskeyNotifier
+    {
+        if ($app->bound(PasskeyNotifier::class)) {
+            $notifier = $app->make(PasskeyNotifier::class);
+        } else {
+            $class = self::config($app)->get('passkey.firebase.notifier', EventNotifier::class);
+            if ($class === null) {
+                return null;
+            }
+            $notifier = is_string($class) ? $app->make($class) : null;
+        }
+        if (! $notifier instanceof PasskeyNotifier) {
+            throw FirebaseException::configuration('passkey.firebase.notifier must name a class implementing '.PasskeyNotifier::class.'.');
+        }
+
+        return $notifier;
     }
 
     private static function projectId(Application $app): string
@@ -245,6 +272,30 @@ final class PasskeyServiceProvider extends ServiceProvider
         $prefix = $app->make(DatabaseManager::class)->connection(self::config($app)->get('passkey.connection'))->getTablePrefix();
 
         return $prefix.self::config($app)->get("passkey.tables.{$which}");
+    }
+
+    /**
+     * `passkey.algorithms` as a policy. Numeric strings (from PASSKEY_ALGORITHMS) become integers;
+     * anything else is a configuration error, as is an identifier this runtime cannot verify.
+     */
+    private static function algorithms(Application $app): AlgorithmPolicy
+    {
+        $configured = self::config($app)->get('passkey.algorithms');
+        if (! is_array($configured)) {
+            throw new InvalidArgumentException('passkey.algorithms must be a list of COSE identifiers.');
+        }
+        $identifiers = [];
+        foreach ($configured as $value) {
+            if (is_string($value) && preg_match('/^-?[0-9]{1,10}$/', trim($value)) === 1) {
+                $value = (int) trim($value);
+            }
+            if (! is_int($value)) {
+                throw new InvalidArgumentException('passkey.algorithms must be a list of COSE identifiers, got '.get_debug_type($value).'.');
+            }
+            $identifiers[] = $value;
+        }
+
+        return new AlgorithmPolicy($identifiers);
     }
 
     private static function userHandleSecret(Application $app): string

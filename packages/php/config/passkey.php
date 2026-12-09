@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Jw1980\Passkey\Laravel\DefaultUserResolver;
+use Jw1980\Passkey\Laravel\EventNotifier;
 use Jw1980\Passkey\Laravel\SessionLogin;
 
 /** @return list<string> */
@@ -29,10 +30,22 @@ return [
     */
     'user_handle_secret' => env('PASSKEY_USER_HANDLE_SECRET'),
 
-    /* Seconds a started registration or sign-in stays valid. */
+    /* Seconds a started registration or sign-in stays valid: 30 to 600 (WebAuthn recommends 300-600). */
     'ceremony_ttl' => 300,
 
     'max_passkeys' => 10,
+
+    /*
+    | Accepted passkey signature algorithms as COSE identifiers, most preferred first (an
+    | authenticator takes the first one it supports). Default ES256 (-7) and RS256 (-257); ES384 (-35)
+    | can be added. Recommended in production: -49 (only where verifiable), -35, -7, -257. EdDSA (-8)
+    | is not offered (docs/security.md). ML-DSA-44
+    | (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50) may only be listed where this PHP can verify them
+    | (PHP 8.4+, OpenSSL 3.5+, web-auth/cose-lib 4.9+); anything else stops the application with a
+    | configuration error. Removing an algorithm also stops sign-in with existing passkeys that use
+    | it: check CredentialStore::countByAlgorithm() first. Example: PASSKEY_ALGORITHMS=-35,-7,-257
+    */
+    'algorithms' => $list(env('PASSKEY_ALGORITHMS')) ?: [-7, -257],
 
     /* Database connection (null: the default) and table names, without the connection's prefix. */
     'connection' => null,
@@ -118,8 +131,8 @@ return [
         'cors_origins' => $list(env('PASSKEY_CORS_ORIGINS')),
         /*
         | Ask Firebase whether the user still exists before minting a sign-in token. Registering a
-        | passkey always asks Firebase (existing second factor) and needs a `PasskeyNotifier`
-        | bound in the container; without one, registration refuses (NIST SP 800-63B-4).
+        | passkey always asks Firebase (existing second factor) and needs a notifier (see
+        | `notifier` below); without one, registration refuses (NIST SP 800-63B-4).
         */
         'check_user_exists' => true,
         /*
@@ -127,6 +140,14 @@ return [
         | must be in a directory only this application can write: the file is a trust anchor.
         */
         'key_cache' => env('FIREBASE_KEY_CACHE'),
+        /*
+        | Told about every added, removed and revoked passkey (Jw1980\Passkey\Contracts\PasskeyNotifier);
+        | a PasskeyNotifier bound in the container wins over this class. The default dispatches
+        | PasskeyRegistered (before the passkey is stored), PasskeyDeleted and PasskeysRevoked: listen
+        | to them to send the security e-mail through a channel independent of the request (NIST
+        | SP 800-63B-4 §4.1.2). Null: no notifier, and passkey registration refuses.
+        */
+        'notifier' => EventNotifier::class,
         'middleware' => [],
     ],
 ];

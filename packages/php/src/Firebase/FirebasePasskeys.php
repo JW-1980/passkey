@@ -6,11 +6,13 @@ namespace Jw1980\Passkey\Firebase;
 
 use InvalidArgumentException;
 use Jw1980\Passkey\Ceremony;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\StoredPasskey;
+use Throwable;
 
 /**
  * Passkeys for Firebase users: the auth hub's logic, without HTTP.
@@ -24,11 +26,17 @@ use Jw1980\Passkey\StoredPasskey;
  * Registering or deleting a passkey and authorizing a handoff need a recent sign-in (`auth_time`),
  * so that a stolen or forgotten session cannot add a permanent way in.
  *
- * Binding a passkey follows NIST SP 800-63B-4 (§4.1/§6.1):
+ * Adding a passkey also needs **proof inside the request** (boekhouderv3 FIREBASE-17, PK-AUDIT-B1):
+ * an account that already has a passkey confirms with one of them; an account without one sends an
+ * ID token of a Firebase sign-in that took place after the registration was started. A bearer token
+ * that a property backend received earlier therefore cannot add a passkey.
+ *
+ * Binding a passkey also follows NIST SP 800-63B-4 (§4.1/§6.1):
  * - when the account already has a second factor (a passkey or Firebase MFA), the sign-in that
  *   adds a passkey must have used one: a password alone cannot add a stronger factor;
- * - the holder is always notified ({@see PasskeyNotifier}) after the credential is verified and
- *   before it is stored; if that fails, nothing is stored, so a passkey never counts unannounced;
+ * - the holder is always notified ({@see PasskeyNotifier}) after the credential and the proof are
+ *   verified and before it is stored; if that fails, nothing is stored, so a passkey never counts
+ *   unannounced; removed passkeys are reported too;
  * - after an account recovery the integrating app calls {@see revokeAfterRecovery()}.
  * Registration therefore needs an admin client and a notifier; without them it refuses.
  */
@@ -66,32 +74,63 @@ final class FirebasePasskeys
         return $this->verifier->verify($match[1]);
     }
 
+    /**
+     * Starts adding a passkey. The answer's `proof` says what {@see finishRegistration()} needs:
+     * `{method: "passkey", ceremony, publicKey}` (sign this confirmation with an existing passkey of
+     * the account) or `{method: "reauthentication"}` (sign in to Firebase again, then send that ID
+     * token).
+     */
     public function beginRegistration(FirebaseIdentity $identity): Ceremony
     {
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
+        if ($this->passkeys->passkeys($identity->uid) !== []) {
+            $confirmation = $this->passkeys->beginConfirmation($identity->uid);
+            $ceremony = $this->passkeys->beginRegistration(self::user($identity), [
+                'proof' => 'passkey',
+                'confirmation' => hash('sha256', $confirmation->id),
+            ]);
 
-        return $this->passkeys->beginRegistration(self::user($identity));
+            return $ceremony->withProof(['method' => 'passkey', 'ceremony' => $confirmation->id, 'publicKey' => $confirmation->publicKey]);
+        }
+
+        return $this->passkeys->beginRegistration(self::user($identity), ['proof' => 'reauthentication'])
+            ->withProof(['method' => 'reauthentication']);
     }
 
-    /** @param array<array-key, mixed> $credential */
-    public function finishRegistration(FirebaseIdentity $identity, string $ceremonyId, array $credential, ?string $name = null): StoredPasskey
+    /**
+     * Verifies the proof and the registration, stores the passkey and notifies the account holder.
+     *
+     * @param  array<array-key, mixed>  $credential
+     * @param  array<array-key, mixed>  $proof  `{ceremony, credential}` (an `AuthenticationResponseJSON`
+     *                                          for the confirmation) or `{idToken}`, as asked by
+     *                                          {@see beginRegistration()}.
+     *
+     * @throws FirebaseException `reauthentication_required` when the proof is missing, of the wrong
+     *                           kind, of another user, or of a sign-in before the registration began
+     * @throws PasskeyException `invalid_passkey` when the confirmation does not verify
+     */
+    public function finishRegistration(FirebaseIdentity $identity, string $ceremonyId, array $credential, ?string $name = null, array $proof = []): StoredPasskey
     {
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
+        $proven = '';
+        $authorize = function (array $context, int $startedAt) use ($identity, $proof, &$proven): void {
+            $proven = $this->checkProof($identity, $context, $startedAt, $proof);
+        };
         // The holder is told before the passkey is stored: if the notice cannot be handed over,
         // nothing is stored, so no passkey ever signs in unannounced. (If storing then fails, the
         // holder got a notice for a passkey that does not exist; that errs on the safe side.)
-        $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, self::user($identity), $name,
-            function (StoredPasskey $passkey) use ($identity): void {
-                // Checked again: a factor may have been added between begin and finish.
-                $notifier = $this->requireBindingAllowed($identity);
-                try {
-                    $notifier->passkeyAdded($identity, $passkey);
-                } catch (\Throwable $failure) {
-                    throw FirebaseException::unavailable('notification', $failure);
-                }
-            });
+        $beforeStore = function (StoredPasskey $passkey) use ($identity, &$proven): void {
+            // Checked again: a factor may have been added between begin and finish.
+            $notifier = $this->requireBindingAllowed($identity);
+            try {
+                $notifier->passkeyAdded($identity->uid, $passkey, $proven);
+            } catch (Throwable $failure) {
+                throw FirebaseException::unavailable('notification', $failure);
+            }
+        };
+        $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, self::user($identity), $name, $authorize, $beforeStore);
         // Two parallel finishes of one session without a second factor could both have passed the
         // check; only the first passkey of such a session stays.
         if (! $identity->isMultiFactor()) {
@@ -106,13 +145,53 @@ final class FirebasePasskeys
     }
 
     /**
+     * @param  array<string, mixed>  $context
+     * @param  array<array-key, mixed>  $proof
+     * @return string how the person proved themselves
+     */
+    private function checkProof(FirebaseIdentity $identity, array $context, int $startedAt, array $proof): string
+    {
+        $demanded = $context['proof'] ?? null;
+        if ($demanded === 'passkey') {
+            $ceremony = $proof['ceremony'] ?? null;
+            $credential = $proof['credential'] ?? null;
+            if (! is_string($ceremony) || ! is_array($credential) || ! is_string($context['confirmation'] ?? null)
+                || ! hash_equals($context['confirmation'], hash('sha256', $ceremony))) {
+                throw FirebaseException::reauthenticationRequired();
+            }
+            $this->passkeys->finishConfirmation($ceremony, $credential, $identity->uid);
+
+            return 'passkey';
+        }
+        if ($demanded === 'reauthentication') {
+            $token = $proof['idToken'] ?? null;
+            if (! is_string($token) || $token === '') {
+                throw FirebaseException::reauthenticationRequired();
+            }
+            try {
+                $fresh = $this->verifier->verify($token);
+            } catch (FirebaseException) {
+                throw FirebaseException::reauthenticationRequired();
+            }
+            if (! hash_equals($identity->uid, $fresh->uid) || $fresh->effectiveAuthTime() < $startedAt) {
+                throw FirebaseException::reauthenticationRequired();
+            }
+
+            return $fresh->secondFactor !== null ? 'reauthentication-mfa' : 'reauthentication';
+        }
+
+        // A ceremony started without a demand (by another caller of PasskeyServer) is not accepted here.
+        throw PasskeyException::ceremonyExpired();
+    }
+
+    /**
      * Revokes every passkey of `$uid` after an account recovery (password reset, support
-     * recovery), and tells the holder. Call it from the recovery flow before the new session is
-     * handed out. Returns how many passkeys were removed.
+     * recovery), and tells the holder once. Call it from the recovery flow before the new session
+     * is handed out. Returns how many passkeys were removed.
      */
     public function revokeAfterRecovery(string $uid): int
     {
-        $count = $this->deleteUser($uid);
+        $count = $this->removeAll($uid, false);
         if ($this->notifier !== null) {
             $this->notifier->passkeysRevoked($uid, $count);
         }
@@ -139,7 +218,8 @@ final class FirebasePasskeys
             $user = $this->admin->lookup($result->userId);
             if ($user === null) {
                 $this->deleteUser($result->userId);
-                throw PasskeyException::invalidPasskey();
+                // The passkey is gone now: the client may tell its provider so.
+                throw PasskeyException::invalidPasskey(null, true);
             }
             if ($user['disabled']) {
                 throw PasskeyException::invalidPasskey();
@@ -147,6 +227,16 @@ final class FirebasePasskeys
         }
 
         return $this->grant($result->userId, ['login_method' => 'passkey', 'login_mfa' => true]);
+    }
+
+    /**
+     * Input for WebAuthn's Signal API for a Firebase user (see {@see PasskeyServer::signals()}).
+     *
+     * @return array{rpId: string, userId: string, allAcceptedCredentialIds: list<string>}
+     */
+    public function signals(string $uid): array
+    {
+        return $this->passkeys->signals($uid);
     }
 
     /** @return list<StoredPasskey> */
@@ -164,6 +254,16 @@ final class FirebasePasskeys
     {
         $this->requireRecent($identity);
         $this->passkeys->delete($identity->uid, $id);
+        $this->notifyRemoved($identity->uid, $id);
+    }
+
+    private function notifyRemoved(string $uid, string $id): void
+    {
+        try {
+            $this->notifier?->passkeyRemoved($uid, $id);
+        } catch (Throwable $failure) {
+            error_log('passkey hub: removal notification failed: '.$failure::class.': '.$failure->getMessage());
+        }
     }
 
     /** Browser side of the desktop handoff; returns the loopback address. */
@@ -195,10 +295,18 @@ final class FirebasePasskeys
     /** Removes every passkey of a Firebase user; call it when the user is deleted. Returns the count. */
     public function deleteUser(string $uid): int
     {
+        return $this->removeAll($uid, true);
+    }
+
+    private function removeAll(string $uid, bool $notifyEach): int
+    {
         $count = 0;
         foreach ($this->passkeys->passkeys($uid) as $passkey) {
             try {
                 $this->passkeys->delete($uid, $passkey->id());
+                if ($notifyEach) {
+                    $this->notifyRemoved($uid, $passkey->id());
+                }
                 $count++;
             } catch (PasskeyException) {
                 // Removed concurrently: the goal is reached either way.

@@ -32,4 +32,14 @@ interface CredentialStore
 
     /** Returns false when the account has no such passkey. */
     public function delete(string $userId, string $credentialId): bool;
+
+    /**
+     * How many stored passkeys use each signature algorithm, over all accounts: the inventory for
+     * deciding when an algorithm can be dropped from the allow-list. Keys are COSE identifiers in
+     * ascending order; passkeys whose algorithm was never recorded are counted under `unknown`
+     * (present only when there are any).
+     *
+     * @return array<int|'unknown', int>
+     */
+    public function countByAlgorithm(): array;
 }

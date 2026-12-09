@@ -31,7 +31,11 @@ final class PasskeyRoutesTest extends TestCase
         $this->signOut();
         $this->assertGuest();
 
-        $this->signIn($device)->assertOk()->assertExactJson(['ok' => true]);
+        $this->signIn($device)->assertOk()->assertExactJson(['ok' => true, 'signal' => [
+            'rpId' => 'app.example',
+            'userId' => Base64Url::encode($device->userHandle ?? ''),
+            'allAcceptedCredentialIds' => [Base64Url::encode($device->credentialId)],
+        ]]);
 
         $this->assertAuthenticatedAs($user);
         self::assertIsInt(session(SessionLogin::CONFIRMED_AT));
@@ -70,7 +74,8 @@ final class PasskeyRoutesTest extends TestCase
         $stranger->userHandle = random_bytes(32);
         $this->signIn($stranger)
             ->assertUnauthorized()
-            ->assertExactJson(['error' => ['code' => 'invalid_passkey', 'message' => 'This passkey is not valid.']]);
+            // The client may tell its passkey provider that this credential is unknown here.
+            ->assertExactJson(['error' => ['code' => 'invalid_passkey', 'message' => 'This passkey is not valid.', 'unknownCredential' => true]]);
 
         $this->assertGuest();
         Event::assertNotDispatched(PasskeyAuthenticated::class);
@@ -97,7 +102,7 @@ final class PasskeyRoutesTest extends TestCase
         $this->signOut();
         $user->delete();
 
-        $this->signIn($device)->assertUnauthorized()->assertJsonPath('error.code', 'invalid_passkey');
+        $this->signIn($device)->assertUnauthorized()->assertJsonPath('error.code', 'invalid_passkey')->assertJsonMissingPath('error.unknownCredential');
         $this->assertGuest();
     }
 
@@ -125,7 +130,7 @@ final class PasskeyRoutesTest extends TestCase
         $this->actingAs($ada)->postJson('/passkey/login/verify', [
             'ceremony' => $options['ceremony'],
             'credential' => $gracesDevice->assert($options['publicKey'], self::ORIGIN),
-        ])->assertUnauthorized();
+        ])->assertUnauthorized()->assertJsonMissingPath('error.unknownCredential');
         $this->assertAuthenticatedAs($ada);
 
         $again = $this->actingAs($ada)->postJson('/passkey/login/options')->json();
@@ -187,7 +192,8 @@ final class PasskeyRoutesTest extends TestCase
         $device = $this->enroll($user);
         $this->signOut();
 
-        $this->signIn($device)->assertOk()->assertExactJson(['next' => 'second_factor', 'account' => (string) $user->id]);
+        $this->signIn($device)->assertOk()->assertJsonPath('next', 'second_factor')->assertJsonPath('account', (string) $user->id)
+            ->assertJsonPath('signal.allAcceptedCredentialIds', [Base64Url::encode($device->credentialId)]);
         $this->assertGuest();
     }
 

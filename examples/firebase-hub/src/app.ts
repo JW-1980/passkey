@@ -4,8 +4,10 @@ import { initializeApp } from 'firebase/app';
 import {
   connectAuthEmulator,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   signInWithCustomToken,
   signInWithEmailAndPassword,
   signOut,
@@ -57,7 +59,15 @@ const password = () => $<HTMLInputElement>('password').value;
 $('sign-up').onclick = () => createUserWithEmailAndPassword(auth, email(), password()).catch(report);
 $('sign-in').onclick = () => signInWithEmailAndPassword(auth, email(), password()).catch(report);
 $('passkey-sign-in').onclick = () => passkeys.signIn().catch(report);
-$('add-passkey').onclick = () => passkeys.register({ name: 'This device' }).then(show).catch(report);
+// The hub wants proof inside the request: a user who already has a passkey confirms with it (the
+// client does that itself); a first passkey needs a fresh Firebase sign-in, here with the password.
+async function reauthenticate(): Promise<string> {
+  const user = auth.currentUser;
+  if (user === null) throw new Error('Sign in first.');
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(email(), password()));
+  return user.getIdToken(true);
+}
+$('add-passkey').onclick = () => passkeys.register({ name: 'This device', reauthenticate }).then(show).catch(report);
 $('sign-out').onclick = async () => {
   await fetch('/session', { method: 'DELETE' });
   await signOut(auth);

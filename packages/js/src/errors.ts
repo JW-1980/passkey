@@ -39,6 +39,11 @@ export interface PasskeyErrorDetails {
   status?: number;
   /** The server's own error code of a `server` error, such as `ceremony_expired`. */
   serverCode?: string;
+  /**
+   * The server does not hold the credential that was used (`invalid_passkey` with
+   * `unknownCredential`); the client has already told the passkey provider where it could.
+   */
+  unknownCredential?: boolean;
   cause?: unknown;
 }
 
@@ -46,6 +51,7 @@ export class PasskeyError extends Error {
   readonly code: PasskeyErrorCode;
   readonly status: number | undefined;
   readonly serverCode: string | undefined;
+  readonly unknownCredential: boolean;
 
   constructor(code: PasskeyErrorCode, message: string, details: PasskeyErrorDetails = {}) {
     super(message, details.cause === undefined ? undefined : { cause: details.cause });
@@ -53,6 +59,7 @@ export class PasskeyError extends Error {
     this.code = code;
     this.status = details.status;
     this.serverCode = details.serverCode;
+    this.unknownCredential = details.unknownCredential === true;
   }
 }
 

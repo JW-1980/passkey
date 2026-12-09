@@ -16,9 +16,7 @@ declare(strict_types=1);
  * of ServiceAccount::forEmulator(), IdTokenVerifier::forProject() instead of forEmulator().
  */
 
-use Jw1980\Passkey\Firebase\FirebaseIdentity;
-use Jw1980\Passkey\Firebase\PasskeyNotifier;
-use Jw1980\Passkey\StoredPasskey;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -34,6 +32,7 @@ use Jw1980\Passkey\Storage\PdoChallengeStore;
 use Jw1980\Passkey\Storage\PdoCredentialStore;
 use Jw1980\Passkey\Storage\PdoRateLimiter;
 use Jw1980\Passkey\Storage\Schema;
+use Jw1980\Passkey\StoredPasskey;
 
 require __DIR__.'/../../../packages/php/vendor/autoload.php';
 
@@ -91,6 +90,7 @@ $pdo = new PDO('sqlite:'.$database);
 foreach ([...Schema::statements('sqlite'), ...PdoRateLimiter::statements('sqlite')] as $statement) {
     $pdo->exec($statement);
 }
+Schema::upgrade($pdo, 'sqlite');
 $secretFile = $database.'.secret';
 if (! is_file($secretFile)) {
     file_put_contents($secretFile, bin2hex(random_bytes(32)));
@@ -143,14 +143,19 @@ $hub = new AuthHub(
         // sends an e-mail to the account holder (NIST SP 800-63B-4).
         new class implements PasskeyNotifier
         {
-            public function passkeyAdded(FirebaseIdentity $identity, StoredPasskey $passkey): void
+            public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
             {
-                error_log("passkey added for {$identity->uid}: {$passkey->name}");
+                error_log("passkey added for {$userId}: {$passkey->name} (proof: {$proof})");
             }
 
-            public function passkeysRevoked(string $uid, int $count): void
+            public function passkeyRemoved(string $userId, string $credentialId): void
             {
-                error_log("{$count} passkey(s) revoked for {$uid}");
+                error_log("passkey removed for {$userId}");
+            }
+
+            public function passkeysRevoked(string $userId, int $count): void
+            {
+                error_log("{$count} passkey(s) revoked for {$userId}");
             }
         },
     ),

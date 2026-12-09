@@ -39,7 +39,12 @@ as a workspace package.
    every origin in `PASSKEY_ORIGINS`.
 3. Set `PASSKEY_USER_HANDLE_SECRET` to 32 or more random bytes. Without it the secret is derived
    from `APP_KEY`.
-4. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
+4. Leave `passkey.algorithms` at its default (ES256, RS256) unless the hub runs PHP 8.4+ with
+   OpenSSL 3.5+ and should also accept ML-DSA passkeys: then `PASSKEY_ALGORITHMS=-49,-7,-257`. An
+   algorithm this PHP cannot verify is a configuration error, not a skipped entry; see
+   [`security.md`](security.md#algorithms-and-post-quantum). Run `php artisan migrate` after every
+   update of the package: the migration of 9 December 2026 adds the `algorithm` column.
+5. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
    For a token API set `passkey.routes.middleware` to `['api']`, `auth_middleware` to
    `['auth:sanctum']` and `passkey.login` to a class that issues the token.
 
@@ -60,15 +65,21 @@ final class ContinueWithSecondFactor implements \Jw1980\Passkey\Laravel\Contract
 Listen to `PasskeyRegistered`, `PasskeyAuthenticated`, `PasskeyDeleted` and `PasskeyRejected` for
 the audit log.
 
-Registering a passkey needs a `Jw1980\Passkey\Firebase\PasskeyNotifier` bound in the container
-(an e-mail to the account holder for every new passkey, and after `revokeAfterRecovery`); without
-one the hub refuses registration (SR-15). Call `FirebasePasskeys::revokeAfterRecovery($uid)` from the
+Registering a passkey needs a notifier (`Jw1980\Passkey\Contracts\PasskeyNotifier`): one bound in
+the container, otherwise the class in `passkey.firebase.notifier` (default `EventNotifier`, which
+dispatches `PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`; listen to them to send the
+e-mail to the account holder). With `passkey.firebase.notifier` set to null and nothing bound the
+hub refuses registration (SR-15). Call `FirebasePasskeys::revokeAfterRecovery($uid)` from the
 password-reset or support-recovery flow (SR-16).
 
 ### PHP without a framework
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole
 server side in one file, including the CSRF check and session handling the application owns.
+Run `Schema::upgrade($pdo, $driver)` after `Schema::statements()`: it adds columns that later
+versions introduced (the `algorithm` column) to a table created by an earlier version, and does
+nothing on a current table. The algorithm list is the last constructor argument of
+`PasskeyServer` (`algorithms: new AlgorithmPolicy([-7, -257])`, the default).
 
 ## 3. Browser
 
@@ -80,6 +91,27 @@ if (await passkeys.isSupported()) { showPasskeyButton(); }
 
 For passkeys in the username field's autofill, give the input `autocomplete="username webauthn"`
 and call `passkeys.signIn({ autofill: true })` when the page loads (check `supportsAutofill()`).
+
+**Signal API.** `browserAuthenticator()` sends WebAuthn signals where the browser supports them:
+after a sign-in and after `remove()` the passkey provider learns which passkeys still exist, and a
+sign-in with a deleted passkey tells the provider to hide it. Call `passkeys.signalAccount()` after
+the account's name or e-mail address changed. Nothing is needed otherwise; unsupported browsers
+are skipped silently. The helpers `signalUnknownCredential`, `signalAllAcceptedCredentials` and
+`signalCurrentUserDetails` are exported from `@jw-1980/passkey/browser` for other flows.
+
+**Adding a passkey with the Firebase hub.** Pass `reauthenticate` to `register()`: it is called when
+the user has no passkey yet and must sign in to Firebase again, and resolves with the new ID token
+(`reauthenticateWithPopup(user, provider)` or `reauthenticateWithCredential(…)`, then
+`user.getIdToken(true)`). A user who has a passkey confirms with it; the client asks for that prompt
+itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, listen to
+`PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`) to send the security e-mail. When the
+account already has a second factor, the session must have used one: otherwise `register()` fails
+with `second_factor_required` (403) and the user signs in again with that factor (SR-15).
+
+**For the product (not in the library).** Before removing the last passkey, check that another
+sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest
+adding a second passkey or a recovery method. Map `aaguid` to a provider name with a list you keep
+current.
 
 ## 4. Android
 
