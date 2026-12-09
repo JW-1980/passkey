@@ -484,8 +484,8 @@ fn the_answer_page_keeps_its_defaults() {
             ),
         ]
     });
-    let failure = "<p>Sign-in did not complete. Return to the app and try again.</p></body>";
-    let success = "<p>Signed in. You can close this tab and return to the app.</p></body>";
+    let failure = "<p>Sign-in did not complete. Return to the app and try again.</p></main></body>";
+    let success = "<p>Signed in. You can close this tab and return to the app.</p></main></body>";
     assert!(body_of(&answers[0]).contains(failure));
     assert!(body_of(&answers[1]).contains(success));
     for answer in &answers {
@@ -524,7 +524,7 @@ fn the_answer_page_has_a_text_per_outcome_and_escapes_all_of_it() {
     let host = |port: u16| format!("127.0.0.1:{port}");
     let title =
         "<title>Aanmelden &lt;/title&gt;&lt;script&gt;t()&lt;/script&gt; &amp; &quot;co&quot;</title>";
-    let invalid = "<p>Ongeldig of verlopen &lt;img src=x onerror=a()&gt;</p></body>";
+    let invalid = "<p>Ongeldig of verlopen &lt;img src=x onerror=a()&gt;</p></main></body>";
     let note = "<p>U bent in deze browser weer afgemeld. &lt;script&gt;n()&lt;/script&gt;</p>";
 
     // Success, after a wrong path and a wrong state.
@@ -545,7 +545,7 @@ fn the_answer_page_has_a_text_per_outcome_and_escapes_all_of_it() {
     assert!(body_of(&answers[0]).contains(invalid));
     assert!(body_of(&answers[1]).contains(invalid));
     assert!(body_of(&answers[2]).contains(&format!(
-        "<p>Gelukt &lt;b&gt;&amp;&lt;/b&gt; &#39;klaar&#39;</p>{note}</body>"
+        "<p>Gelukt &lt;b&gt;&amp;&lt;/b&gt; &#39;klaar&#39;</p>{note}</main></body>"
     )));
 
     // Declined.
@@ -557,7 +557,7 @@ fn the_answer_page_has_a_text_per_outcome_and_escapes_all_of_it() {
         )]
     });
     assert_eq!(result, Err(HandoffError::Denied));
-    assert!(body_of(&declined[0]).contains("<p>Geweigerd &lt;i&gt;</p></body>"));
+    assert!(body_of(&declined[0]).contains("<p>Geweigerd &lt;i&gt;</p></main></body>"));
 
     // The right state with malformed parameters.
     let (result, malformed) = run(Handoff::start(config()).unwrap(), |port, state| {
@@ -714,4 +714,79 @@ fn only_a_few_connections_are_read_at_a_time_and_their_number_is_bounded() {
         Vec::new()
     });
     assert_eq!(result, Err(HandoffError::InvalidCallback));
+}
+
+#[test]
+fn the_answer_page_names_its_language_and_has_a_main_landmark() {
+    let config = HandoffConfig {
+        timeout: Duration::from_secs(10),
+        page_lang: "nl-NL".to_owned(),
+        ..HandoffConfig::default()
+    };
+    let (result, answers) = run(Handoff::start(config).unwrap(), |port, state| {
+        vec![get(
+            port,
+            &format!("/callback?code={CODE}&state={state}"),
+            &format!("127.0.0.1:{port}"),
+        )]
+    });
+    assert!(result.is_ok());
+    let body = body_of(&answers[0]);
+    assert!(
+        body.starts_with("<!doctype html><html lang=\"nl-NL\"><head>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<main><p>") && body.contains("</p></main></body>"),
+        "{body}"
+    );
+    assert_eq!(body.matches("<main>").count(), 1);
+}
+
+#[test]
+fn the_default_page_language_is_english() {
+    assert_eq!(HandoffConfig::default().page_lang, "en");
+}
+
+#[test]
+fn an_invalid_page_language_is_refused_at_start() {
+    for lang in [
+        "",
+        "n",
+        "nl_NL",
+        "nl-",
+        "-nl",
+        "nl--NL",
+        "1nl",
+        "nl-NLNLNLNLN",
+        "\"><script>x()</script>",
+        "nl\" onload=\"x()",
+        "nl NL",
+        "né",
+        "abcdefgh-abcdefgh-abcdefgh-abcdefgh-a",
+    ] {
+        let config = HandoffConfig {
+            page_lang: lang.to_owned(),
+            ..HandoffConfig::default()
+        };
+        assert!(
+            matches!(Handoff::start(config), Err(HandoffError::Setup(_))),
+            "accepted {lang:?}"
+        );
+    }
+}
+
+#[test]
+fn valid_page_languages_are_accepted() {
+    for lang in [
+        "en",
+        "nl",
+        "nl-NL",
+        "zh-Hant-TW",
+        "de-CH-1996",
+        "es-419",
+        "nl-x-intern",
+    ] {
+        assert!(is_page_lang(lang), "refused {lang:?}");
+    }
 }

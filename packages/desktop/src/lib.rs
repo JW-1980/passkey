@@ -108,6 +108,10 @@ pub struct HandoffConfig {
     pub timeout: Duration,
     /// Title of the page the browser shows after the callback. Default `Sign-in`.
     pub page_title: String,
+    /// Language of that page, as a BCP 47 tag (`lang` of the `html` element, WCAG 3.1.1).
+    /// Default `en`, the language of the default texts. Set it together with the texts. It must
+    /// pass [`is_page_lang`]; [`Handoff::start`] refuses anything else.
+    pub page_lang: String,
     /// Text of the page the browser shows after a successful callback.
     pub success_text: String,
     /// Text of the page the browser shows when no more specific text is set: after a decline
@@ -142,6 +146,7 @@ impl Default for HandoffConfig {
             callback_path: "/callback".to_owned(),
             timeout: Duration::from_secs(300),
             page_title: "Sign-in".to_owned(),
+            page_lang: "en".to_owned(),
             success_text: "Signed in. You can close this tab and return to the app.".to_owned(),
             failure_text: "Sign-in did not complete. Return to the app and try again.".to_owned(),
             denied_text: None,
@@ -218,6 +223,12 @@ impl Handoff {
         if !is_callback_path(&config.callback_path) {
             return Err(HandoffError::Setup(
                 "the callback path must start with '/' and hold only letters, digits, '/', '_' and '-'"
+                    .to_owned(),
+            ));
+        }
+        if !is_page_lang(&config.page_lang) {
+            return Err(HandoffError::Setup(
+                "the page language must be a language tag such as 'en' or 'nl-NL': subtags of 1 to 8 ASCII letters or digits joined by '-', the first of 2 to 8 letters"
                     .to_owned(),
             ));
         }
@@ -482,6 +493,20 @@ fn is_callback_path(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-'))
 }
 
+/// Whether `tag` has the shape of a BCP 47 language tag: at most 35 characters, subtags of 1 to 8
+/// ASCII letters or digits joined by `-`, the first of 2 to 8 letters. It does not check the
+/// registry; it guarantees that the tag cannot break out of the `lang` attribute.
+pub fn is_page_lang(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let first_ok = subtags
+        .next()
+        .is_some_and(|s| (2..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic()));
+    tag.len() <= 35
+        && first_ok
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Reads one request head. Gives up after [`HEAD_TIMEOUT`], at the deadline of the handoff and
 /// as soon as the handoff is cancelled: it never blocks longer than [`READ_SLICE`] at a time.
 fn read_head(stream: &mut TcpStream, cancelled: &AtomicBool, deadline: Instant) -> Option<String> {
@@ -589,17 +614,20 @@ fn escape_html(text: &str) -> String {
 }
 
 /// The page the browser shows. Every configured text is escaped; the page follows the system
-/// theme (`color-scheme: light dark`) and loads nothing.
+/// theme (`color-scheme: light dark`), names its language and loads nothing. The texts stand in a
+/// `main` landmark; there is no visible heading, so no configured text changes its role.
 fn page(config: &HandoffConfig, text: &str, note: Option<&str>) -> String {
     let title = escape_html(&config.page_title);
+    // Checked by `Handoff::start`; escaped as well, so the page stays sound if that ever changes.
+    let lang = escape_html(&config.page_lang);
     let text = escape_html(text);
     let note = note
         .map(|note| format!("<p>{}</p>", escape_html(note)))
         .unwrap_or_default();
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
          <meta name=\"color-scheme\" content=\"light dark\"><title>{title}</title></head>\
-         <body style=\"color-scheme:light dark;font-family:system-ui,sans-serif;margin:3rem\"><p>{text}</p>{note}</body></html>"
+         <body style=\"color-scheme:light dark;font-family:system-ui,sans-serif;margin:3rem\"><main><p>{text}</p>{note}</main></body></html>"
     )
 }
 
