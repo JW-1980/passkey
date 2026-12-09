@@ -84,6 +84,13 @@ return [
     /* Requests per minute per address on every passkey route. */
     'rate_limit' => 30,
 
+    /*
+    | A class implementing Jw1980\Passkey\AuthenticatorNames: names a passkey that was registered
+    | without a name after its authenticator's AAGUID. Without it such a passkey is called
+    | "Passkey" and the date.
+    */
+    'authenticator_names' => null,
+
     /* Turns the signed-in account into what the passkey prompt shows. */
     'user_resolver' => DefaultUserResolver::class,
 
@@ -100,6 +107,12 @@ return [
     'android' => [
         'package' => env('PASSKEY_ANDROID_PACKAGE'),
         'fingerprints' => $list(env('PASSKEY_ANDROID_FINGERPRINTS')),
+        /*
+        | The Digital Asset Links relations of assetlinks.json. Passkeys need only
+        | delegate_permission/common.get_login_creds; add delegate_permission/common.handle_all_urls
+        | only when the same app also claims web links of this host.
+        */
+        'relations' => $list(env('PASSKEY_ANDROID_RELATIONS', 'delegate_permission/common.get_login_creds')),
     ],
 
     /* Native iOS apps as <Team ID>.<bundle id> (comma separated). Serves the association file. */
@@ -140,6 +153,12 @@ return [
         'project_id' => env('FIREBASE_PROJECT_ID'),
         'credentials' => env('FIREBASE_CREDENTIALS'),
         'emulator_host' => env('FIREBASE_AUTH_EMULATOR_HOST'),
+        /*
+        | The project's Web API key (Firebase console, project settings). Without a service account
+        | it lets the middleware `firebase:active` ask Firebase whether the token's user is still
+        | active (accounts:lookup). Not a secret, but restrict it to the Identity Toolkit API.
+        */
+        'web_api_key' => env('FIREBASE_WEB_API_KEY'),
         'recent_sign_in' => 600,
         'custom_token_ttl' => 300,
         /* Web origins whose pages may call the hub (CORS, without cookies). */

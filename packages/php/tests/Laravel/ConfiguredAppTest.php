@@ -53,7 +53,7 @@ final class ConfiguredAppTest extends TestCase
         $this->getJson('/.well-known/assetlinks.json')->assertOk()
             ->assertJsonPath('0.target.package_name', 'nl.example.app')
             ->assertJsonPath('0.target.sha256_cert_fingerprints.0', self::FINGERPRINT)
-            ->assertJsonPath('0.relation.1', 'delegate_permission/common.get_login_creds');
+            ->assertJsonPath('0.relation', ['delegate_permission/common.get_login_creds']);
         $this->getJson('/.well-known/apple-app-site-association')->assertOk()
             ->assertExactJson(['webcredentials' => ['apps' => ['A1B2C3D4E5.nl.example.app']]]);
 

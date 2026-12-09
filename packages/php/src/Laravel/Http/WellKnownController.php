@@ -15,6 +15,8 @@ final class WellKnownController
         return new JsonResponse(WellKnown::assetLinks(
             (string) config('passkey.android.package'),
             array_values((array) config('passkey.android.fingerprints')),
+            // A published config from before L26 has no `relations`: the default then.
+            array_values(array_map('strval', (array) config('passkey.android.relations', []))) ?: ['delegate_permission/common.get_login_creds'],
         ));
     }
 

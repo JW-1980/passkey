@@ -116,7 +116,16 @@ final class AuthHub
         if ($method === 'POST') {
             switch ($route) {
                 case 'login/options':
-                    return HubResponse::json($this->passkeys->beginSignIn()->toArray());
+                    // A bearer token means re-confirmation of that member (L18): the header is checked,
+                    // and a wrong one is refused instead of falling back to a discoverable sign-in.
+                    $body = self::body($request);
+                    $identity = $request->header('authorization') === null ? null : $this->identity($request);
+                    $purpose = self::purpose($body);
+                    if ($purpose !== null && $identity === null) {
+                        throw PasskeyException::invalidRequest('A purpose needs a signed-in account.');
+                    }
+
+                    return HubResponse::json($this->passkeys->beginSignIn($identity, $purpose)->toArray());
                 case 'login/verify':
                     $body = self::body($request);
 
@@ -125,7 +134,7 @@ final class AuthHub
                     $identity = $this->identity($request);
                     [$accountName, $displayName] = self::accountName(self::body($request));
 
-                    return HubResponse::json($this->passkeys->beginRegistration($identity, $accountName, $displayName)->toArray());
+                    return HubResponse::json($this->passkeys->beginRegistration($identity, $accountName, $displayName, self::purpose(self::body($request)))->toArray());
                 case 'register/verify':
                     $identity = $this->identity($request);
                     $body = self::body($request);
@@ -155,7 +164,12 @@ final class AuthHub
         if ($route === 'passkeys' && $method === 'GET') {
             $identity = $this->identity($request);
 
-            return HubResponse::json(['passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity))]);
+            $purpose = $request->query['purpose'] ?? null;
+            if ($purpose !== null && preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $purpose) !== 1) {
+                throw PasskeyException::invalidRequest('A purpose is 1 to 32 characters: lower-case letters, digits, - and _, starting with a letter.');
+            }
+
+            return HubResponse::json(['passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity, $purpose))]);
         }
         if (preg_match('#^passkeys/([A-Za-z0-9_-]{1,1400})$#', $route, $match) === 1) {
             if ($method === 'PATCH') {
@@ -198,6 +212,21 @@ final class AuthHub
         }
 
         return [$name, $displayName];
+    }
+
+    /**
+     * The optional `purpose` of a request (L19): text, checked by the server.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private static function purpose(array $body): ?string
+    {
+        $purpose = $body['purpose'] ?? null;
+        if ($purpose !== null && ! is_string($purpose)) {
+            throw PasskeyException::invalidRequest('The purpose must be text.');
+        }
+
+        return $purpose;
     }
 
     private function identity(HubRequest $request): FirebaseIdentity

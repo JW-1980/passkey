@@ -20,7 +20,7 @@ final class FirebaseHubController
         }
         $answer = $hub->handle(new HubRequest(
             strtoupper($request->getMethod()),
-            '/'.ltrim($request->path(), '/'),
+            '/'.ltrim($request->path(), '/').($request->getQueryString() === null ? '' : '?'.$request->getQueryString()),
             $headers,
             (string) $request->getContent(),
             (string) $request->ip(),

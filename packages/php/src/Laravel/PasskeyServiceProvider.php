@@ -15,10 +15,12 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
+use Jw1980\Passkey\AuthenticatorNames;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
 use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
+use Jw1980\Passkey\Firebase\ApiKeyUserCheck;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FileKeyCache;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -101,6 +103,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
             registrationEnabled: self::config($app)->get('passkey.registration.enabled') === true,
+            authenticators: self::authenticatorNames($app),
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -259,7 +262,13 @@ final class PasskeyServiceProvider extends ServiceProvider
         $this->app->singleton(VerifyFirebaseToken::class, static function (Application $app): VerifyFirebaseToken {
             $hasAdmin = self::config($app)->get('passkey.firebase.credentials') || self::config($app)->get('passkey.firebase.emulator_host');
 
-            return new VerifyFirebaseToken($app->make(IdTokenVerifier::class), $hasAdmin ? $app->make(AdminClient::class) : null);
+            $key = self::config($app)->get('passkey.firebase.web_api_key');
+
+            return new VerifyFirebaseToken(
+                $app->make(IdTokenVerifier::class),
+                $hasAdmin ? $app->make(AdminClient::class) : null,
+                ! $hasAdmin && is_string($key) && $key !== '' ? new ApiKeyUserCheck($key) : null,
+            );
         });
 
         $this->app->singleton(FirebasePasskeys::class, static fn (Application $app): FirebasePasskeys => new FirebasePasskeys(
@@ -331,11 +340,29 @@ final class PasskeyServiceProvider extends ServiceProvider
         return $prefix.self::config($app)->get("passkey.tables.{$which}");
     }
 
+    private static function authenticatorNames(Application $app): ?AuthenticatorNames
+    {
+        $class = self::config($app)->get('passkey.authenticator_names');
+        if ($class === null || $class === '') {
+            return null;
+        }
+        if (! is_string($class) || ! is_subclass_of($class, AuthenticatorNames::class)) {
+            throw new LogicException('passkey.authenticator_names must be a class implementing '.AuthenticatorNames::class.'.');
+        }
+
+        return $app->make($class);
+    }
+
     private static function userHandleSecret(Application $app): string
     {
         $secret = self::config($app)->get('passkey.user_handle_secret');
         if (is_string($secret) && $secret !== '') {
             return $secret;
+        }
+        if (self::config($app)->get('passkey.firebase.enabled') === true && ! $app->environment('local', 'testing')) {
+            // The handle is the `user.id` every authenticator keeps; tying it to APP_KEY would make it
+            // change with a key rotation of the application (L25). No silent fallback in production.
+            throw FirebaseException::configuration('Set PASSKEY_USER_HANDLE_SECRET (at least 32 bytes): the Firebase hub does not fall back on APP_KEY outside a local or testing environment.');
         }
         $key = (string) self::config($app)->get('app.key');
         if ($key === '') {

@@ -69,7 +69,7 @@ final class PasskeyServerTest extends TestCase
             new PasskeyUser('user-1', 'FINISH-NAME-MARKER', 'FINISH-DISPLAY-MARKER'),
         );
 
-        self::assertSame('Passkey', $stored->name, 'without a name from the caller the passkey gets the fixed text');
+        self::assertMatchesRegularExpression('/^Passkey \d{4}-\d{2}-\d{2}$/', $stored->name, 'without a name from the caller the passkey is called Passkey and the date (L20)');
         $rows = $this->fixture->pdo->query('SELECT * FROM passkeys')->fetchAll(\PDO::FETCH_ASSOC);
         self::assertCount(1, $rows);
         self::assertSame('user-1', $rows[0]['user_id']);

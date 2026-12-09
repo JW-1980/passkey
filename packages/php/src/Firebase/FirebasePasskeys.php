@@ -11,6 +11,8 @@ use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\StoredPasskey;
+use Psr\Clock\ClockInterface;
+use Symfony\Component\Clock\NativeClock;
 
 /**
  * Passkeys for Firebase users: the auth hub's logic, without HTTP.
@@ -28,6 +30,8 @@ final class FirebasePasskeys
 {
     private readonly AccountNames $names;
 
+    private readonly ClockInterface $clock;
+
     public function __construct(
         private readonly PasskeyServer $passkeys,
         private readonly HandoffServer $handoff,
@@ -36,7 +40,9 @@ final class FirebasePasskeys
         private readonly ?AdminClient $admin = null,
         private readonly int $recentSignInSeconds = 600,
         ?AccountNames $names = null,
+        ?ClockInterface $clock = null,
     ) {
+        $this->clock = $clock ?? new NativeClock;
         $this->names = $names ?? new AccountNames;
         if ($recentSignInSeconds < 60 || $recentSignInSeconds > 3600) {
             throw new InvalidArgumentException('The recent sign-in window must be 60 to 3600 seconds.');
@@ -64,13 +70,14 @@ final class FirebasePasskeys
      * @param  string|null  $name  The account name the client asks for in the passkey prompt
      *                             (`user.name`); see {@see AccountNames} for when it is taken.
      * @param  string|null  $displayName  Likewise `user.displayName`.
+     * @param  string|null  $purpose  What the passkey is for (L19): each purpose gets its own `user.id`.
      */
-    public function beginRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null): Ceremony
+    public function beginRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null, ?string $purpose = null): Ceremony
     {
         $this->requireRegistration();
         $this->requireRecent($identity);
 
-        return $this->passkeys->beginRegistration($this->names->user($identity, $name, $displayName));
+        return $this->passkeys->beginRegistration($this->names->user($identity, $name, $displayName), $purpose);
     }
 
     /** @param array<array-key, mixed> $credential */
@@ -83,9 +90,16 @@ final class FirebasePasskeys
         return $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name);
     }
 
-    public function beginSignIn(): Ceremony
+    /**
+     * Starts a sign-in. Without an identity every discoverable passkey of the relying party may
+     * answer. With one (re-confirmation of a signed-in member, L18) `allowCredentials` lists that
+     * member's passkeys, never empty, and an assertion of another member's passkey is refused.
+     *
+     * @param  string|null  $purpose  Limits the passkeys to those of one purpose (L19).
+     */
+    public function beginSignIn(?FirebaseIdentity $identity = null, ?string $purpose = null): Ceremony
     {
-        return $this->passkeys->beginAuthentication();
+        return $this->passkeys->beginAuthentication($identity?->uid, $purpose);
     }
 
     /**
@@ -109,13 +123,19 @@ final class FirebasePasskeys
             }
         }
 
-        return $this->grant($result->userId, ['login_method' => 'passkey', 'login_mfa' => true]);
+        // The moment of the assertion travels in the token, so that recency checks use it and not
+        // the (later) moment the app exchanges its custom token (L24).
+        return $this->grant($result->userId, [
+            'login_method' => 'passkey',
+            'login_mfa' => true,
+            'login_auth_time' => $this->clock->now()->getTimestamp(),
+        ]);
     }
 
     /** @return list<StoredPasskey> */
-    public function passkeys(FirebaseIdentity $identity): array
+    public function passkeys(FirebaseIdentity $identity, ?string $purpose = null): array
     {
-        return $this->passkeys->passkeys($identity->uid);
+        return $this->passkeys->passkeysForPurpose($identity->uid, $purpose);
     }
 
     public function rename(FirebaseIdentity $identity, string $id, string $name): StoredPasskey

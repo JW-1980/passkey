@@ -9,6 +9,7 @@ use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
+use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\RelyingParty;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
@@ -33,6 +34,9 @@ final class FirebaseConfigurationTest extends TestCase
         'test_the_resolver_of_the_application_names_the_passkey' => 'withAResolver',
         'test_a_resolver_of_the_wrong_kind_is_a_configuration_error' => 'withAWrongResolver',
         'test_a_configuration_without_the_new_keys_behaves_as_before' => 'publishedBeforeTheseKeys',
+        'test_in_production_the_handle_secret_is_required_and_app_key_is_no_fallback' => 'inProduction',
+        'test_in_production_a_handle_secret_of_its_own_is_enough' => 'inProductionWithASecret',
+        'test_the_handle_secret_of_a_local_environment_may_fall_back_on_the_app_key' => 'inLocal',
     ];
 
     protected function defineEnvironment($app): void
@@ -76,6 +80,24 @@ final class FirebaseConfigurationTest extends TestCase
         }
     }
 
+    private function inProduction($app): void
+    {
+        $app['env'] = 'production';
+        $app['config']->set('passkey.user_handle_secret', null);
+    }
+
+    private function inProductionWithASecret($app): void
+    {
+        $app['env'] = 'production';
+        $app['config']->set('passkey.user_handle_secret', str_repeat('s', 40));
+    }
+
+    private function inLocal($app): void
+    {
+        $app['env'] = 'local';
+        $app['config']->set('passkey.user_handle_secret', null);
+    }
+
     private function withoutRelyingPartyId($app): void
     {
         $app['config']->set('passkey.relying_party.id', null);
@@ -107,6 +129,30 @@ final class FirebaseConfigurationTest extends TestCase
     {
         $app['config']->set('passkey.routes.enabled', false);
         $app['config']->set('passkey.relying_party.id', null);
+    }
+
+    /** L25 */
+    public function test_in_production_the_handle_secret_is_required_and_app_key_is_no_fallback(): void
+    {
+        $this->assertHubRefusesItsConfiguration();
+        try {
+            $this->app->make(PasskeyServer::class);
+            self::fail('The handle secret fell back on APP_KEY.');
+        } catch (FirebaseException $refusal) {
+            self::assertSame(FirebaseException::CONFIGURATION, $refusal->errorCode);
+            self::assertStringContainsString('PASSKEY_USER_HANDLE_SECRET', $refusal->getMessage());
+        }
+    }
+
+    public function test_in_production_a_handle_secret_of_its_own_is_enough(): void
+    {
+        $server = $this->app->make(PasskeyServer::class);
+        self::assertSame(hash_hmac('sha256', "passkey-user-handle\0u-1", str_repeat('s', 40)), $server->userHandle('u-1'), 'the handle comes from that secret');
+    }
+
+    public function test_the_handle_secret_of_a_local_environment_may_fall_back_on_the_app_key(): void
+    {
+        $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk();
     }
 
     public function test_an_empty_relying_party_id_is_not_replaced_by_the_host_of_the_application_url(): void

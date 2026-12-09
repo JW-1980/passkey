@@ -9,7 +9,7 @@ final class AccountName
 {
     /**
      * @param  string  $name  What tells accounts apart in the passkey picker (`user.name`).
-     * @param  string|null  $displayName  The person's name (`user.displayName`); null: the same as `$name`.
+     * @param  string|null  $displayName  The person's name (`user.displayName`); null: an empty text.
      */
     public function __construct(
         public readonly string $name,

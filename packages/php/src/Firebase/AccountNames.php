@@ -6,6 +6,7 @@ namespace Jw1980\Passkey\Firebase;
 
 use InvalidArgumentException;
 use Jw1980\Passkey\PasskeyException;
+use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 
 /**
@@ -23,6 +24,10 @@ use Jw1980\Passkey\PasskeyUser;
  *    without `$useEmail`: the `name` claim of the ID token, else `$default`, else the registration
  *    is refused with `account_name_required`. The e-mail address is never used, and no source may
  *    supply text with an `@` in it.
+ *
+ * `user.displayName` is an empty text unless the client or the resolver supplies one explicitly: it
+ * never falls back to the e-mail address, the token's name or the uid (L7). `user.id` is the opaque
+ * handle of {@see PasskeyServer::userHandle()}, an HMAC that holds no personal data.
  *
  * A name from the client must be 1 to 64 characters out of letters, digits, spaces and `.,'_()&+@-`;
  * anything else is refused. Text of the application and of the token is cleaned to the same
@@ -67,19 +72,19 @@ final class AccountNames
                     : 'The account name must be 1 to 64 letters, digits, spaces or .,\'_()&+- and no e-mail address.');
             }
 
-            return new PasskeyUser($identity->uid, $name, $displayName ?? $name);
+            return new PasskeyUser($identity->uid, $name, $displayName ?? '');
         }
 
         $resolved = $this->resolver?->resolve($identity);
         $resolvedName = $resolved === null ? null : $this->clean($resolved->name);
         if ($resolved !== null && $resolvedName !== null) {
-            return new PasskeyUser($identity->uid, $resolvedName, $this->clean($resolved->displayName) ?? $resolvedName);
+            return new PasskeyUser($identity->uid, $resolvedName, $this->clean($resolved->displayName) ?? '');
         }
 
         if ($this->useEmail) {
             $label = $identity->label();
 
-            return new PasskeyUser($identity->uid, $label, $identity->name ?? $label);
+            return new PasskeyUser($identity->uid, $label, '');
         }
 
         $fallback = $this->clean($identity->name) ?? $this->default;
@@ -87,7 +92,7 @@ final class AccountNames
             throw PasskeyException::accountNameRequired();
         }
 
-        return new PasskeyUser($identity->uid, $fallback, $fallback);
+        return new PasskeyUser($identity->uid, $fallback, '');
     }
 
     private function acceptable(string $text): bool
