@@ -11,6 +11,34 @@ The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** 
 the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windows x64 on 26 and
 27 November 2026.
 
+## Executed on 9 December 2026, second round (ES384, registration proof, Signal API; not tagged)
+
+Machine and packages as in the entry below (PHP 8.3.6, OpenSSL 3.0.13, webauthn-lib 5.3.18,
+cose-lib 4.9.0, PHPUnit 12.5.48, Node with vitest 3.2.7, Rust with `--offline`).
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | `vendor/bin/phpunit`: 246 tests, 1159 assertions (Unit 139, Firebase 75, Laravel 32); 3 skipped (2 emulator, ML-DSA-65 round trip) | passed |
+| `packages/php` | `vendor/bin/pint --test` | clean |
+| `packages/php` | PHPStan | **not executed**: no PHPStan binary on this machine (Composer could not reach GitHub) |
+| `packages/php` | Deliberate defect: the "sign-in after the registration started" check removed | 1 test failed |
+| `packages/js` | `npm run typecheck`, `npm run build`, `npx vitest run`: 89 tests in 5 files | passed |
+| `packages/firebase` | `cargo test --offline --all-features` (23 tests), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo fmt --check` | passed. Plain `cargo test` without features fails to build the `desktop_sign_in` example (also before this change) |
+
+New behaviour covered: ES384 registration and sign-in with a software P-384 authenticator, a
+tampered P-384 signature refused, an ES256-only authenticator registering against the recommended
+list; a changed backup-eligible flag refused both ways; the ceremony lifetime capped at 600 s; the
+AAGUID in the summary; the registration proof at the hub (missing, foreign, forged, too old,
+wrong kind, another registration's confirmation, without user verification; the notifier told
+how; a failed notification undoes the passkey); confirmation ceremonies bound to account and
+purpose; `unknownCredential` only for a credential the server does not hold; the Signal data after
+sign-in and in the list; the JS signals feature-detected and never failing a ceremony.
+
+Not executed: PHPStan; the ML-DSA round trip; MariaDB and MySQL; `packages/desktop` and Android (not
+changed); both end-to-end suites (the Firebase example now re-authenticates with the password before
+adding a first passkey, which the e2e suite has not run against); a real browser's Signal API; which
+platform authenticators create ES384 keys.
+
 ## Executed on 9 December 2026 (algorithm allow-list and hybrid TLS, not tagged)
 
 Machine: Linux x86-64 (cloud container), PHP 8.3.6 with OpenSSL 3.0.13, Rust 1.97. Resolved PHP
