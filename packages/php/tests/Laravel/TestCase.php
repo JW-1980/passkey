@@ -63,7 +63,8 @@ abstract class TestCase extends Testbench
             $table->string('email')->unique();
             $table->string('password')->nullable();
         });
-        $this->artisan('migrate')->run();
+        // --force: some tests run the application in the production environment, where migrate asks.
+        $this->artisan('migrate', ['--force' => true])->run();
     }
 
     protected function user(string $name = 'Ada'): TestUser
