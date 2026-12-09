@@ -1,4 +1,5 @@
 import type { HandoffRequest } from './client.js';
+export { handoffConfirmationCode } from './handoff-code.js';
 /**
  * Reads the desktop app's handoff request from the address of the browser page: `challenge`,
  * `port` and `state`, either in the query (`/desktop-sign-in?challenge=…`) or behind a hash route

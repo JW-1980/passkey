@@ -2,6 +2,7 @@ package com.jw1980.passkey.tauri
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -146,6 +147,10 @@ class PasskeyPlugin(private val activity: Activity) : Plugin(activity) {
         onUiThread(invoke) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addCategory(Intent.CATEGORY_BROWSABLE)
+            // Aim at the person's default browser. Without a target, an app that claims the
+            // page's address (an App Link, also this app's own) would receive the handoff
+            // parameters instead of the browser.
+            BrowserChoice.pick(defaultBrowserPackage(), activity.packageName)?.let { intent.setPackage(it) }
             try {
                 activity.startActivity(intent)
                 invoke.resolve()
@@ -154,6 +159,22 @@ class PasskeyPlugin(private val activity: Activity) : Plugin(activity) {
                 reject(invoke, "unknown", "No app on this device can open a web address.")
             }
         }
+    }
+
+    /**
+     * The package that opens a plain web address by default: the default browser, or the
+     * system's chooser (`android`) when the person has none. Visible to this app through the
+     * `<queries>` entry of the plugin's manifest.
+     */
+    private fun defaultBrowserPackage(): String? = try {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse(BrowserChoice.PROBE_ADDRESS))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        activity.packageManager
+            .resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo
+            ?.packageName
+    } catch (_: Exception) {
+        null
     }
 
     /** The options of a `nativeCreate`/`nativeGet` call, or null after rejecting the call. */

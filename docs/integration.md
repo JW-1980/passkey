@@ -159,6 +159,8 @@ document.getElementById('add').addEventListener('click', () => Passkey.register(
 `denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given;
 `callbackPath` defaults to `/callback` and must equal the server's `passkey.handoff.callback_path`
 and the path the desktop app listens on: letters, digits, `/`, `_` and `-` only),
+`handoffConfirmationCode(request?)` (the code to show next to the approve button; the desktop app
+shows the same one, `docs/protocol.md`, *Confirmation code*),
 `isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials? })`, the read-only `baseUrl` and
 the `PasskeyError` class. Everything that can fail rejects with a `PasskeyError` with one of the nine
 codes; the script shows no text and touches no element of the page.
@@ -293,10 +295,14 @@ server needs no extra origin. There is no Swift helper in this repository.
    `CompletesHandoff`. `approve()` runs when the browser asks for a code (refuse there when the
    browser session is too weak); `complete()` issues the desktop session at the exchange.
 2. Web: a page (for example `/desktop-sign-in`) that requires sign-in, shows who is signing in to
-   the desktop app, and calls `authorizeHandoff(readHandoffRequest(location.href))` on approval.
-3. Desktop: `passkey_desktop::Handoff` as in the README; open the URL with the shell's opener and
-   post the grant with the app's own HTTP client. Keep the resulting session in memory or in the
-   operating system's credential store.
+   the desktop app and the confirmation code (`handoffConfirmationCode(request.state)`), and calls
+   `authorizeHandoff(readHandoffRequest(location.href))` on approval.
+3. Desktop: `passkey_desktop::Handoff` as in the README; show `handoff.confirmation_code()`, open
+   the URL with the shell's opener and post the grant with the app's own HTTP client. Keep the
+   resulting session in memory or in the operating system's credential store.
+
+A Tauri application uses `tauri-plugin-passkey` instead, which does all of step 3 (and native
+passkeys on Android): `packages/tauri/README.md`.
 
 ---
 

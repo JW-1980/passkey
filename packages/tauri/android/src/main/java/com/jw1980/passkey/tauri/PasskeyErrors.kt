@@ -93,3 +93,26 @@ internal object WebAddress {
         }
     }
 }
+
+/** Which app a browser sign-in's page is opened in. */
+internal object BrowserChoice {
+    /**
+     * An address no app claims as its own link, so that whatever handles it is the browser. The
+     * reserved domain of RFC 2606; nothing is requested from it.
+     */
+    const val PROBE_ADDRESS = "https://example.invalid/"
+
+    /**
+     * The package to aim the view intent at, or null to leave the choice to the system.
+     *
+     * [resolved] is what the system would open a plain web address with. It is not used when it
+     * is missing, when it is the system's chooser (`android`: the person has no default browser,
+     * so the chooser must be shown), or when it is this app itself ([own]).
+     */
+    fun pick(resolved: String?, own: String): String? = when {
+        resolved.isNullOrEmpty() -> null
+        resolved == "android" -> null
+        resolved == own -> null
+        else -> resolved
+    }
+}

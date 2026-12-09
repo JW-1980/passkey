@@ -1,6 +1,8 @@
 import { bridgeAuthenticator, fromBridgeError } from './bridge.js';
 import { PasskeyError } from './errors.js';
 const PLUGIN = 'plugin:passkey|';
+/** The fixed form of a confirmation code (`docs/protocol.md`). */
+const CODE = /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -23,7 +25,7 @@ function globalInvoke() {
 }
 /**
  * What the plugin rejected with, as a `PasskeyError`. The plugin's own failures are
- * `{ code, message, status?, serverCode? }`; Tauri itself rejects with text (a command that the
+ * `{ code, message, status?, serverCode?, credentialId? }`; Tauri itself rejects with text (a command that the
  * application's capabilities do not allow, for example), which becomes `unknown` with that text.
  */
 function fromInvokeError(error) {
@@ -58,7 +60,20 @@ function caller(invoke) {
  */
 export function tauriPasskeys(invoke, options = {}) {
     const call = caller(invoke);
-    const withHeaders = async (args = {}) => options.headers === undefined ? args : { ...args, headers: await options.headers() };
+    const withHeaders = async (args = {}) => {
+        if (options.headers === undefined) {
+            return args;
+        }
+        let headers;
+        try {
+            headers = await options.headers();
+        }
+        catch (error) {
+            // The application's own function failed: still a PasskeyError, as every rejection here.
+            throw new PasskeyError('unknown', 'The headers for the passkey request could not be read.', { cause: error });
+        }
+        return { ...args, headers };
+    };
     const summary = (value) => {
         if (!isSummary(value)) {
             throw unreadable();
@@ -77,7 +92,13 @@ export function tauriPasskeys(invoke, options = {}) {
             return (await call('sign_in', await withHeaders()));
         },
         async register(input = {}) {
-            const args = input.name === undefined ? {} : { name: input.name };
+            const args = {};
+            if (input.name !== undefined) {
+                args.name = input.name;
+            }
+            if (input.user !== undefined) {
+                args.user = input.user;
+            }
             return summary(await call('register', await withHeaders(args)));
         },
         async list() {
@@ -93,8 +114,25 @@ export function tauriPasskeys(invoke, options = {}) {
         async remove(id) {
             await call('remove', await withHeaders({ id }));
         },
-        async signInWithBrowser() {
-            return (await call('browser_sign_in'));
+        async signInWithBrowser(signInOptions = {}) {
+            const onCode = signInOptions.onCode;
+            if (onCode === undefined) {
+                return (await call('browser_sign_in'));
+            }
+            const begun = await call('begin_browser_sign_in');
+            if (!isRecord(begun) || typeof begun.confirmationCode !== 'string' || !CODE.test(begun.confirmationCode)) {
+                await call('cancel_browser_sign_in').catch(() => false);
+                throw unreadable();
+            }
+            try {
+                onCode(begun.confirmationCode);
+            }
+            catch (error) {
+                // Nobody would wait for the answer: the sign-in is ended rather than left open.
+                await call('cancel_browser_sign_in').catch(() => false);
+                throw new PasskeyError('unknown', 'The confirmation code could not be shown.', { cause: error });
+            }
+            return (await call('finish_browser_sign_in'));
         },
         async cancelBrowserSignIn() {
             return (await call('cancel_browser_sign_in')) === true;

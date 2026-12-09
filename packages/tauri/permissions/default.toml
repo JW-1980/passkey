@@ -15,6 +15,8 @@ permissions = [
     "allow-rename",
     "allow-remove",
     "allow-browser-sign-in",
+    "allow-begin-browser-sign-in",
+    "allow-finish-browser-sign-in",
     "allow-cancel-browser-sign-in",
     "allow-create",
     "allow-get",

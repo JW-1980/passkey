@@ -238,10 +238,15 @@ fn serve(mut stream: TcpStream, book: &Book, requests: &Mutex<Vec<Recorded>>, ov
     };
     requests.lock().unwrap().push(recorded.clone());
     let (status, body) = overrides(&recorded).unwrap_or_else(|| standard(&recorded, book));
-    let response = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    // For a redirect the "body" of the answer is its Location.
+    let response = if (300..400).contains(&status) {
+        format!("HTTP/1.1 {status} X\r\nLocation: {body}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    } else {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
 }

@@ -11,3 +11,4 @@ publish = false
 base64 = "0.22"
 getrandom = "0.2"
 sha2 = "0.10"
+zeroize = "1"

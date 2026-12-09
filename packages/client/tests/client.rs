@@ -92,6 +92,211 @@ async fn register_without_a_name_sends_no_name() {
 }
 
 #[tokio::test]
+async fn the_account_name_goes_to_register_options_only_when_given() {
+    use passkey_client::AccountName;
+
+    let script = || {
+        ScriptedTransport::new()
+            .json(
+                200,
+                json!({ "ceremony": "cer-1", "publicKey": creation_options() }),
+            )
+            .json(201, json!({ "passkey": summary_json("Y3JlZA", "Laptop") }))
+    };
+    let authenticator = ScriptedAuthenticator::working();
+
+    // Name and display name.
+    let transport = script();
+    let user = AccountName {
+        name: "ada@example.com".into(),
+        display_name: Some("Ada".into()),
+    };
+    client(&transport, &authenticator)
+        .register_as(Some("Laptop"), Some(&user))
+        .await
+        .unwrap();
+    let requests = transport.requests();
+    assert_eq!(
+        body(&requests[0]),
+        json!({ "user": { "name": "ada@example.com", "displayName": "Ada" } })
+    );
+    assert_eq!(header(&requests[0], "Content-Type"), ["application/json"]);
+    assert_eq!(
+        body(&requests[1]),
+        json!({ "ceremony": "cer-1", "credential": registration_response(), "name": "Laptop" }),
+        "the account name is not repeated at verify"
+    );
+
+    // Without a display name the field is absent, not null.
+    let transport = script();
+    let user = AccountName {
+        name: "ada".into(),
+        display_name: None,
+    };
+    let start = client(&transport, &authenticator)
+        .begin_registration_as(Some(&user))
+        .await
+        .unwrap();
+    assert_eq!(start.ceremony, "cer-1");
+    assert_eq!(
+        transport.requests()[0].body.as_deref(),
+        Some(r#"{"user":{"name":"ada"}}"#)
+    );
+
+    // Not given: no body at all, exactly as `register`.
+    let transport = script();
+    client(&transport, &authenticator)
+        .register_as(None, None)
+        .await
+        .unwrap();
+    assert_eq!(transport.requests()[0].body, None);
+    assert!(header(&transport.requests()[0], "Content-Type").is_empty());
+
+    // The server's refusals arrive with their codes.
+    for (status, code) in [
+        (403, "registration_disabled"),
+        (422, "account_name_required"),
+    ] {
+        let transport = ScriptedTransport::new().json(
+            status,
+            json!({ "error": { "code": code, "message": "No." } }),
+        );
+        let error = client(&transport, &authenticator)
+            .register_as(None, Some(&user))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.status, error.server_code.as_deref()),
+            (ErrorCode::Server, Some(status), Some(code))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_tells_which_passkey_was_chosen() {
+    let refusal = || {
+        ScriptedTransport::new()
+            .json(
+                200,
+                json!({ "ceremony": "cer-2", "publicKey": request_options() }),
+            )
+            .json(
+                401,
+                json!({ "error": { "code": "unknown_credential", "message": "Unknown." } }),
+            )
+    };
+    let chosen = authentication_response()["id"].as_str().unwrap().to_owned();
+
+    // Both forms of sign_in.
+    let authenticator = ScriptedAuthenticator::working();
+    let transport = refusal();
+    let plain = client(&transport, &authenticator)
+        .sign_in()
+        .await
+        .unwrap_err();
+    let transport = refusal();
+    let secret = client(&transport, &authenticator)
+        .sign_in_secret()
+        .await
+        .unwrap_err();
+    for error in [&plain, &secret] {
+        assert_eq!(error.credential_id.as_deref(), Some(chosen.as_str()));
+        assert_eq!(
+            (error.code, error.status, error.server_code.as_deref()),
+            (ErrorCode::Server, Some(401), Some("unknown_credential"))
+        );
+        assert_eq!(error.message, "Unknown.");
+        let wire = serde_json::to_value(error).unwrap();
+        assert_eq!(wire["credentialId"], json!(chosen));
+        let back: PasskeyError = serde_json::from_value(wire).unwrap();
+        assert_eq!(&back, error);
+    }
+
+    // A failure of the connection after the authenticator answered knows the passkey too.
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "cer-2", "publicKey": request_options() }),
+        )
+        .unreachable("down");
+    let error = client(&transport, &authenticator)
+        .sign_in()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(error.credential_id.as_deref(), Some(chosen.as_str()));
+
+    // An `id` that is not base64url of 1 to 1400 characters is left out.
+    let long = "A".repeat(1401);
+    for id in [
+        "",
+        "has space",
+        "a+b",
+        "a/b",
+        "a=",
+        "caf\u{e9}",
+        long.as_str(),
+    ] {
+        let mut answer = authentication_response();
+        answer["id"] = json!(id);
+        answer["rawId"] = json!(id);
+        let authenticator = ScriptedAuthenticator::getting(Ok(answer));
+        let transport = refusal();
+        let error = client(&transport, &authenticator)
+            .sign_in()
+            .await
+            .unwrap_err();
+        assert_eq!(error.credential_id, None, "{:?}", &id[..id.len().min(12)]);
+        assert!(serde_json::to_value(&error)
+            .unwrap()
+            .get("credentialId")
+            .is_none());
+    }
+    let longest = "A".repeat(1400);
+    assert_eq!(
+        PasskeyError::new(ErrorCode::Unknown, "x")
+            .with_credential_id(Some(&longest))
+            .credential_id
+            .map(|id| id.len()),
+        Some(1400)
+    );
+
+    // Before the authenticator answered there is no passkey to name, and neither when the
+    // caller drives the halves itself.
+    let no = json!({ "error": { "code": "unauthenticated", "message": "No." } });
+    let transport = ScriptedTransport::new().json(401, no.clone()).json(401, no);
+    let authenticator = ScriptedAuthenticator::working();
+    let client = client(&transport, &authenticator);
+    assert_eq!(client.sign_in().await.unwrap_err().credential_id, None);
+    let error = client
+        .finish_sign_in("cer", authentication_response())
+        .await
+        .unwrap_err();
+    assert_eq!(error.credential_id, None);
+}
+
+#[tokio::test]
+async fn a_redirect_is_network_whatever_it_carries() {
+    for status in [300, 301, 302, 303, 307, 308, 399] {
+        let transport = ScriptedTransport::new().raw(
+            status,
+            r#"{"error":{"code":"moved","message":"session-token-41"},"token":"session-token-41"}"#,
+        );
+        let authenticator = ScriptedAuthenticator::working();
+        let error = client(&transport, &authenticator)
+            .exchange_handoff("c", "v")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.status, error.server_code.as_deref()),
+            (ErrorCode::Network, None, None),
+            "{status}"
+        );
+        assert!(!format!("{error} {error:?}").contains("session-token-41"));
+    }
+}
+
+#[tokio::test]
 async fn sign_in_returns_the_servers_answer_unchanged() {
     let session = json!({ "token": "t-123", "next": ["second-factor"], "nested": { "n": 1.5, "nothing": null } });
     let transport = ScriptedTransport::new()
@@ -260,7 +465,9 @@ async fn a_credential_id_is_one_path_segment_whatever_it_holds() {
         ("a+b=c d", "a%2Bb%3Dc%20d"),
         ("100%", "100%25"),
         ("é\\@:", "%C3%A9%5C%40%3A"),
-        ("", ""),
+        // Dots inside a longer ID are ordinary characters; `.` and `..` alone are refused (below).
+        (".a", ".a"),
+        ("..a", "..a"),
     ];
     for (id, encoded) in cases {
         let transport = ScriptedTransport::new()
@@ -275,6 +482,31 @@ async fn a_credential_id_is_one_path_segment_whatever_it_holds() {
             assert_eq!(request.url, expected, "id {id:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn an_id_that_a_url_parser_would_remove_is_refused_before_anything_is_sent() {
+    for id in ["", ".", ".."] {
+        let transport = ScriptedTransport::new();
+        let authenticator = ScriptedAuthenticator::working();
+        let client = client(&transport, &authenticator);
+        let renamed = client.rename(id, "x").await.unwrap_err();
+        let removed = client.remove(id).await.unwrap_err();
+        assert_eq!(renamed.code, ErrorCode::Unknown, "{id:?}");
+        assert_eq!(removed.code, ErrorCode::Unknown, "{id:?}");
+        assert!(transport.requests().is_empty(), "{id:?}");
+    }
+    // Dots inside a longer ID are ordinary characters.
+    let transport = ScriptedTransport::new().raw(204, "");
+    let authenticator = ScriptedAuthenticator::working();
+    client(&transport, &authenticator)
+        .remove("...")
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.requests()[0].url,
+        "https://app.example/passkey/passkeys/..."
+    );
 }
 
 #[tokio::test]
@@ -496,6 +728,12 @@ async fn an_extra_header_that_is_not_valid_http_stops_the_call_before_it_is_sent
         ("X-Token", "abc\ndef"),
         ("X-Token", "abc\u{0}"),
         ("X-Token", "abc\u{7f}"),
+        // Not ASCII: a browser's fetch refuses these later, and a native stack sends raw bytes.
+        ("X-Token", "abc caf\u{e9}"),
+        ("X-Token", "abc\u{a0}def"),
+        ("X-Token", "abc \u{65e5}\u{672c}"),
+        ("X-Token", "abc\u{85}"),
+        ("X-Token", "abc\u{2028}"),
         ("X Token", "abc"),
         ("X-Token:", "abc"),
         ("X-Token\r\nX-Injected", "abc"),
@@ -515,16 +753,20 @@ async fn an_extra_header_that_is_not_valid_http_stops_the_call_before_it_is_sent
         assert!(!error.message.contains("abc"), "the value is not repeated");
         assert!(transport.requests().is_empty(), "{name:?}: {value:?}");
     }
-    // A tab and non-ASCII text in a value are fine.
+    // Visible ASCII, a space and a tab in a value are fine.
     let transport = ScriptedTransport::new().json(200, json!({ "passkeys": [] }));
     let authenticator = ScriptedAuthenticator::working();
-    let provider: HeaderProvider = Arc::new(|| vec![("X-Note".to_owned(), "a\tb é".to_owned())]);
+    let provider: HeaderProvider =
+        Arc::new(|| vec![("X-Note".to_owned(), "a\tb c ~!\"=;".to_owned())]);
     client(&transport, &authenticator)
         .with_headers(provider)
         .list()
         .await
         .unwrap();
-    assert_eq!(header(&transport.requests()[0], "X-Note"), ["a\tb é"]);
+    assert_eq!(
+        header(&transport.requests()[0], "X-Note"),
+        ["a\tb c ~!\"=;"]
+    );
 }
 
 // --- Error mapping -----------------------------------------------------------------------------
@@ -604,7 +846,6 @@ async fn a_refusal_is_server_with_status_server_code_and_the_servers_message() {
         (400, "invalid_handoff", "The code is not valid."),
         (419, "csrf", "The page has expired. Reload it."),
         (500, "boom", "Server error."),
-        (302, "moved", "Elsewhere."),
         (199, "odd", "Odd."),
     ];
     for (status, code, message) in refusals {
@@ -623,6 +864,7 @@ async fn a_refusal_is_server_with_status_server_code_and_the_servers_message() {
                         message: message.to_owned(),
                         status: Some(status),
                         server_code: Some(code.to_owned()),
+                        credential_id: None,
                     },
                     "{name}"
                 );
@@ -659,6 +901,7 @@ async fn a_refusal_without_the_documented_body_is_still_server_with_its_status()
                         message: "The server answered with status 503.".into(),
                         status: Some(503),
                         server_code: None,
+                        credential_id: None,
                     },
                     "{name} with body {body:?}"
                 );
@@ -1218,6 +1461,134 @@ async fn debug_output_and_errors_hold_no_secrets() {
     }
 }
 
+#[tokio::test]
+async fn a_sign_in_answer_is_available_as_a_value_that_shows_nothing_and_wipes_itself() {
+    use passkey_client::{SecretAnswer, SecretString};
+
+    let body = r#"{"firebase":{"customToken":"aaa.bbb.session-token-41","uid":7},"list":["x"],"token":"plain-token-9"}"#;
+    let transport = ScriptedTransport::new()
+        .raw(200, body)
+        .json(
+            200,
+            json!({ "ceremony": "c-1", "publicKey": request_options() }),
+        )
+        .raw(200, body);
+    let authenticator = ScriptedAuthenticator::working();
+    let client = client(&transport, &authenticator);
+
+    let exchanged: SecretAnswer = client
+        .exchange_handoff_secret("the-code", "the-verifier")
+        .await
+        .unwrap();
+    let signed_in: SecretAnswer = client.sign_in_secret().await.unwrap();
+
+    for answer in [&exchanged, &signed_in] {
+        // The server's own text, unchanged.
+        assert_eq!(answer.expose_json(), body);
+        // Nothing of it in Debug output.
+        let shown = format!("{answer:?} {answer:#?}");
+        assert_eq!(shown, "SecretAnswer(<redacted>) SecretAnswer(<redacted>)");
+        // A text by its path, again without Debug output.
+        let token: SecretString = answer.text("/firebase/customToken").expect("a token");
+        assert_eq!(token.expose(), "aaa.bbb.session-token-41");
+        assert_eq!(format!("{token:?}"), "SecretString(<redacted>)");
+        assert_eq!(answer.text("/token").unwrap().expose(), "plain-token-9");
+        for missing in [
+            "",
+            "/",
+            "token",
+            "/firebase",
+            "/firebase/uid",
+            "/firebase/customToken/x",
+            "/firebase/missing",
+            "/list",
+            "/list/0",
+            "/Token",
+        ] {
+            assert!(answer.text(missing).is_none(), "{missing:?}");
+        }
+        // The application's own type, with a field that wipes itself.
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            firebase: Firebase,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Firebase {
+            custom_token: SecretString,
+        }
+        let parsed: Answer = answer.parse().unwrap();
+        assert_eq!(
+            parsed.firebase.custom_token.expose(),
+            "aaa.bbb.session-token-41"
+        );
+        // A type the answer does not fit: an error that does not quote the answer.
+        let error = answer.parse::<Vec<String>>().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidResponse);
+        assert!(!format!("{error:?}").contains("session-token-41"));
+        // And, for callers that want it, the ordinary value.
+        assert_eq!(answer.to_value().unwrap()["token"], "plain-token-9");
+    }
+    // The secret forms send exactly what the plain forms send.
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].url.ends_with("/handoff/exchange"));
+    assert_eq!(requests[0].headers.len(), 2, "the exchange stays anonymous");
+    assert!(requests[2].url.ends_with("/login/verify"));
+}
+
+#[tokio::test]
+async fn a_secret_answer_follows_the_rules_of_the_plain_one() {
+    // Not JSON: invalid_response, and the text is not repeated.
+    let transport = ScriptedTransport::new().raw(200, "not json: session-token-41");
+    let authenticator = ScriptedAuthenticator::working();
+    let error = client(&transport, &authenticator)
+        .exchange_handoff_secret("c", "v")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidResponse);
+    assert!(!format!("{error} {error:?}").contains("session-token-41"));
+
+    // A refusal: server, with status and code.
+    let transport = ScriptedTransport::new().raw(
+        400,
+        r#"{"error":{"code":"invalid_handoff","message":"The code is not valid."}}"#,
+    );
+    let error = client(&transport, &authenticator)
+        .exchange_handoff_secret("c", "v")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.status, error.server_code.as_deref()),
+        (ErrorCode::Server, Some(400), Some("invalid_handoff"))
+    );
+
+    // An empty 204 is JSON null in both forms.
+    let transport = ScriptedTransport::new().raw(204, "").raw(204, "");
+    let client = client(&transport, &authenticator);
+    assert_eq!(
+        client
+            .exchange_handoff_secret("c", "v")
+            .await
+            .unwrap()
+            .expose_json(),
+        "null"
+    );
+    assert_eq!(
+        client.exchange_handoff("c", "v").await.unwrap(),
+        Value::Null
+    );
+
+    // The types cannot be cloned (a copy would not be wiped with the original).
+    trait NotClone<A> {
+        fn check() {}
+    }
+    impl<T> NotClone<()> for T {}
+    impl<T: Clone> NotClone<u8> for T {}
+    <passkey_client::SecretAnswer as NotClone<_>>::check();
+    <passkey_client::SecretString as NotClone<_>>::check();
+}
+
 // --- Threads -----------------------------------------------------------------------------------
 
 #[test]
@@ -1234,4 +1605,6 @@ fn with_a_send_transport_and_authenticator_the_futures_are_send() {
     assert_send(&client.remove("a"));
     assert_send(&client.authorize_handoff(&handoff_request()));
     assert_send(&client.exchange_handoff("c", "v"));
+    assert_send(&client.exchange_handoff_secret("c", "v"));
+    assert_send(&client.sign_in_secret());
 }

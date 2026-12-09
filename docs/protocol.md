@@ -98,6 +98,41 @@ someone already signed in, it lists that account's passkeys and only those are a
 The server builds the loopback address itself; a client cannot supply a redirect address. The code
 is single-use (also after a failed exchange) and lives 60 seconds by default.
 
+### Confirmation code
+
+A short code that the desktop app and the approval page show at the same time, so the person can
+see that the page in the browser belongs to the sign-in their own app started (and not to a link
+someone sent them). Both sides derive it from `state`; nothing is added to the routes.
+
+- Input: the bytes of `passkey-handoff-code-v1:` followed by the bytes of `state` (UTF-8).
+- SHA-256 of that; the first 40 bits, most significant bit first, in eight groups of 5 bits.
+- Each group is one character of `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no `0`, `1`, `I`, `O`).
+- Written as `XXXX-XXXX`.
+
+| `state` | Code |
+|---|---|
+| `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk` | `6W58-LQ43` |
+| `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` (43 × `A`) | `ZMHL-BWNW` |
+| `E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM` | `QA48-VEKV` |
+| (empty) | `P7M6-R6DG` |
+| `état` | `MX4L-V8ZA` |
+
+Implementations: `passkey_desktop::confirmation_code` and `Handoff::confirmation_code` (Rust),
+`passkey_client::handoff::HandoffRequest::confirmation_code` (Rust, feature `handoff-code`, also
+for WebAssembly),
+`handoffConfirmationCode` (JavaScript; `Passkey.handoffConfirmationCode()` in the drop-in script).
+The same vectors are in the tests of each. The app must have the code on screen **before** it
+starts waiting for the browser; the page shows it next to the approve button. The code is a
+comparison aid of 40 bits, not a secret and not a proof: the protection of the code exchange is
+PKCE.
+
+### What the app's listener accepts
+
+- Only `GET <callback path>` with the exact `state` ends the wait (as a grant, or as `denied`).
+- A request with a wrong or missing `state`, another path or another method is answered and
+  ignored: the wait goes on. After 32 such requests (`MAX_IGNORED_REQUESTS`) the app gives up with
+  `invalid_callback`, so a local program cannot keep it busy for the whole timeout.
+
 Both routes exist only when the deployment has the handoff enabled (`passkey.handoff.enabled` in
 Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
 
@@ -110,7 +145,18 @@ Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
 - **Which passkey was refused.** `invalid_passkey` says nothing about the passkey, on purpose. The
   client knows which one the person chose, because the authenticator's answer holds its credential
   ID; the JavaScript client puts it on the error (`PasskeyError.credentialId`) for every failure of
-  `login/verify`. The server's answer is the same as before.
+  `login/verify`. The server's answer is the same as before. The Rust client does the same
+  (`PasskeyError::credential_id`, serialized as `credentialId`), with the same rule: only a
+  base64url value of 1 to 1400 characters is kept.
+- **Header values.** The Rust client refuses a header value with anything but visible ASCII,
+  space and tab, before any request (`unknown`).
+- **Host.** The Rust client accepts only an ASCII host in the base URL (an internationalized name
+  is written in its `xn--` form).
+- **Answer size.** The Rust transports read at most 1 MiB of an answer, natively and in the
+  browser (`fetch`); more is a transport error (`network`).
+- **Handoff page in Rust.** `passkey_client::handoff::HandoffRequest::from_query` reads
+  `challenge`, `port` and `state` with the rules of this document, and `denied_url` builds the
+  refusal address on `127.0.0.1`; a page written in Rust (WebAssembly) needs no JavaScript for it.
 
 ## Association files
 

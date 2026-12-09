@@ -4,6 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::Mutex;
 
+use zeroize::{Zeroize, Zeroizing};
+
 use crate::{Error, FirebaseClient};
 
 /// A Firebase session: the user, a short-lived ID token and the long-lived refresh token.
@@ -40,6 +42,66 @@ impl Session {
         self.expires_at
             .duration_since(SystemTime::now())
             .map_or(true, |left| left <= margin)
+    }
+
+    /// Keeps only the ID token: the refresh token is overwritten with zeros and dropped. For an
+    /// app that needs one hour of access (or one call) and must not hold a long-lived secret.
+    pub fn into_id_token_only(mut self) -> IdTokenSession {
+        self.strip()
+    }
+
+    /// Moves the uid and the ID token out and wipes the refresh token in place.
+    fn strip(&mut self) -> IdTokenSession {
+        self.refresh_token.zeroize();
+        IdTokenSession {
+            uid: std::mem::take(&mut self.uid),
+            id_token: Zeroizing::new(std::mem::take(&mut self.id_token)),
+            expires_at: self.expires_at,
+        }
+    }
+}
+
+/// A Firebase sign-in without a refresh token: the user and one ID token (about one hour).
+///
+/// - The ID token is overwritten with zeros when the value is dropped.
+/// - The type has no `Clone`, and `Debug` prints neither token.
+/// - It cannot be refreshed: when it expires, the person signs in again.
+pub struct IdTokenSession {
+    uid: String,
+    id_token: Zeroizing<String>,
+    expires_at: SystemTime,
+}
+
+impl IdTokenSession {
+    /// Firebase uid.
+    pub fn uid(&self) -> &str {
+        &self.uid
+    }
+
+    /// The ID token. Do not copy it into a `String` that outlives this value.
+    pub fn id_token(&self) -> &str {
+        &self.id_token
+    }
+
+    /// When the ID token expires.
+    pub fn expires_at(&self) -> SystemTime {
+        self.expires_at
+    }
+
+    /// True when the ID token expires within `margin`.
+    pub fn expires_within(&self, margin: Duration) -> bool {
+        self.expires_at
+            .duration_since(SystemTime::now())
+            .map_or(true, |left| left <= margin)
+    }
+}
+
+impl fmt::Debug for IdTokenSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdTokenSession")
+            .field("uid", &self.uid)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
     }
 }
 
@@ -207,5 +269,45 @@ impl SessionManager {
             }
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session::new(
+            "uid-1".into(),
+            "ID.TOKEN.VALUE".into(),
+            "REFRESH-TOKEN-VALUE".into(),
+            SystemTime::now() + Duration::from_secs(3600),
+        )
+    }
+
+    #[test]
+    fn keeping_only_the_id_token_wipes_the_refresh_token() {
+        let mut full = session();
+        let expires_at = full.expires_at;
+        let kept = full.strip();
+        assert_eq!(full.refresh_token, "", "the refresh token is wiped");
+        assert_eq!(
+            full.id_token, "",
+            "the ID token moved, no copy stays behind"
+        );
+        assert_eq!(kept.uid(), "uid-1");
+        assert_eq!(kept.id_token(), "ID.TOKEN.VALUE");
+        assert_eq!(kept.expires_at(), expires_at);
+        assert!(!kept.expires_within(Duration::from_secs(60)));
+        assert!(kept.expires_within(Duration::from_secs(7200)));
+    }
+
+    #[test]
+    fn an_id_token_session_does_not_print_its_token() {
+        let kept = session().into_id_token_only();
+        let printed = format!("{kept:?}");
+        assert!(printed.contains("uid-1"), "{printed}");
+        assert!(!printed.contains("ID.TOKEN"), "{printed}");
+        assert!(!printed.contains("REFRESH"), "{printed}");
     }
 }

@@ -43,6 +43,7 @@
     "build:dropin": "node scripts/build-dropin.mjs",
     "check:dropin": "node scripts/build-dropin.mjs --check",
     "build:example": "esbuild ../../examples/plain-php/src/app.ts --bundle --format=esm --target=es2022 --outfile=../../examples/plain-php/public/app.js",
+    "build:tauri-example": "esbuild ../../examples/tauri/src/main.ts --bundle --format=esm --target=es2022 --outfile=../../examples/tauri/ui/app.js",
     "build:firebase-example": "NODE_PATH=node_modules esbuild ../../examples/firebase-hub/src/app.ts --bundle --format=esm --target=es2022 --outfile=../../examples/firebase-hub/public/app.js"
   },
   "dependencies": {

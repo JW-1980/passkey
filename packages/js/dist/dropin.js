@@ -1,5 +1,6 @@
 import { createPasskeyClient, laravelCsrfHeaders } from './client.js';
 import { isPasskeyError, PasskeyError } from './errors.js';
+import { handoffConfirmationCode } from './handoff-code.js';
 import { handoffDeniedUrl, readHandoffRequest } from './handoff.js';
 /** The file name under which the Laravel route serves the script; its directory is the base URL. */
 const ROUTE_FILE = 'client.js';
@@ -163,6 +164,7 @@ export function createDropIn(environment) {
         handoffRequest: () => readHandoffRequest(environment.pageUrl()),
         authorizeHandoff: async (request) => server().authorizeHandoff(request ?? requestFromPage()),
         denyHandoffUrl: (request, callbackPath) => handoffDeniedUrl(request ?? requestFromPage(), callbackPath),
+        handoffConfirmationCode: async (request) => handoffConfirmationCode((request ?? requestFromPage()).state),
         isPasskeyError,
         configure(config) {
             if (typeof config !== 'object' || config === null) {

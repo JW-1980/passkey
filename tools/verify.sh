@@ -48,6 +48,8 @@ if [[ -d packages/js/node_modules ]]; then
     run "js: build" packages/js npm run -s build
     run "js: example bundle" packages/js npm run -s build:example
     run "js: firebase example bundle" packages/js npm run -s build:firebase-example
+    # The webview script of the Tauri example (examples/tauri/ui/app.js, not committed).
+    run "js: tauri example bundle" packages/js npm run -s build:tauri-example
     # The drop-in script of the Laravel package is committed; it must equal a fresh build.
     run "js: drop-in script is current" packages/js npm run -s check:dropin
 else
@@ -63,12 +65,14 @@ if command -v cargo >/dev/null; then
     run "rust firebase: format" packages/firebase cargo fmt --check
     run "rust firebase: lints" packages/firebase cargo clippy --all-features --all-targets -- -D warnings
     run "rust firebase: tests" packages/firebase cargo test --all-features
+    # The crate must build for an app that verifies no ID tokens itself (no `verify` feature).
+    run "rust firebase: without verify" packages/firebase cargo clippy --no-default-features --features desktop --all-targets -- -D warnings
     run "rust firebase: example" packages/firebase cargo build --features desktop --example desktop_sign_in
     run "rust client: format" packages/client cargo fmt --check
-    run "rust client: lints" packages/client cargo clippy --all-targets --features reqwest -- -D warnings
-    run "rust client: tests" packages/client cargo test --features reqwest
+    run "rust client: lints" packages/client cargo clippy --all-targets --features reqwest,handoff-code -- -D warnings
+    run "rust client: tests" packages/client cargo test --features reqwest,handoff-code
     if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
-        run "rust client: lints (wasm)" packages/client cargo clippy --target wasm32-unknown-unknown --features web -- -D warnings
+        run "rust client: lints (wasm)" packages/client cargo clippy --target wasm32-unknown-unknown --features web,handoff-code -- -D warnings
         run "wasm example: format" examples/wasm cargo fmt --check
         run "wasm example: lints" examples/wasm cargo clippy --target wasm32-unknown-unknown -- -D warnings
         # build.sh itself refuses a wasm-bindgen command of another version than Cargo.lock's crate.

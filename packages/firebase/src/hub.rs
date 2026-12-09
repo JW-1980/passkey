@@ -54,6 +54,7 @@ impl HubClient {
     }
 
     /// Step 6 of the desktop handoff: redeems the code with the PKCE verifier for a custom token.
+    /// A hub that has not enabled the handoff (`passkey.handoff.enabled`) answers `404`.
     pub async fn exchange_handoff(
         &self,
         code: &str,

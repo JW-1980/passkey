@@ -154,6 +154,7 @@ try {
               </section>
               <section id="handoff" hidden>
                 <p>The desktop app asks to sign in as <strong id="handoff-who"></strong>.</p>
+                <p>Allow only when the app shows this code: <strong id="handoff-code"></strong></p>
                 <button id="approve" type="button">Allow</button>
                 <button id="deny" type="button">Deny</button>
               </section>

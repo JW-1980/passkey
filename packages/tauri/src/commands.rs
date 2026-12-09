@@ -1,11 +1,19 @@
 //! The webview commands (functional design §8.2). Each one is the method of the same name on
 //! [`Passkey`](crate::Passkey); none of them accepts an address.
 
-use passkey_client::{PasskeyError, PasskeySummary};
+use passkey_client::{AccountName, PasskeyError, PasskeySummary};
 use serde_json::Value;
-use tauri::{command, AppHandle, Runtime};
+use tauri::{command, AppHandle, Runtime, Webview};
 
-use crate::{Headers, PasskeyExt, Support};
+use crate::{BrowserSignIn, Headers, Owner, PasskeyExt, Support};
+
+/// The webview that called: a browser sign-in it starts ends with it, and only it can finish it.
+fn owner<R: Runtime>(webview: &Webview<R>) -> Owner {
+    Owner {
+        window: webview.window().label().to_owned(),
+        webview: webview.label().to_owned(),
+    }
+}
 
 #[command]
 pub(crate) async fn support<R: Runtime>(app: AppHandle<R>) -> Support {
@@ -24,10 +32,11 @@ pub(crate) async fn sign_in<R: Runtime>(
 pub(crate) async fn register<R: Runtime>(
     app: AppHandle<R>,
     name: Option<String>,
+    user: Option<AccountName>,
     headers: Option<Headers>,
 ) -> Result<PasskeySummary, PasskeyError> {
     app.passkey()
-        .register(name.as_deref(), &headers.unwrap_or_default())
+        .register_as(name.as_deref(), user.as_ref(), &headers.unwrap_or_default())
         .await
 }
 
@@ -63,8 +72,38 @@ pub(crate) async fn remove<R: Runtime>(
 }
 
 #[command]
-pub(crate) async fn browser_sign_in<R: Runtime>(app: AppHandle<R>) -> Result<Value, PasskeyError> {
-    app.passkey().browser_sign_in().await
+pub(crate) async fn browser_sign_in<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+) -> Result<Value, PasskeyError> {
+    app.passkey()
+        .platform_core()?
+        .browser_sign_in_for(Some(owner(&webview)))
+        .await?
+        .to_value()
+}
+
+#[command]
+pub(crate) async fn begin_browser_sign_in<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+) -> Result<BrowserSignIn, PasskeyError> {
+    app.passkey()
+        .platform_core()?
+        .begin_browser_sign_in_for(Some(owner(&webview)))
+        .await
+}
+
+#[command]
+pub(crate) async fn finish_browser_sign_in<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+) -> Result<Value, PasskeyError> {
+    app.passkey()
+        .platform_core()?
+        .finish_browser_sign_in_for(Some(&owner(&webview)))
+        .await?
+        .to_value()
 }
 
 #[command]

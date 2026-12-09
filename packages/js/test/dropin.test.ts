@@ -315,6 +315,13 @@ describe('createDropIn', () => {
     expect(calls[0]).toMatchObject({ url: 'https://app.example/passkey/handoff/authorize', body: { challenge: TOKEN, port: 51234, state: TOKEN } });
     expect(passkey.denyHandoffUrl()).toBe(`http://127.0.0.1:51234/callback?error=denied&state=${TOKEN}`);
     expect(passkey.denyHandoffUrl({ challenge: TOKEN, port: 40000, state: TOKEN }, '/done')).toBe(`http://127.0.0.1:40000/done?error=denied&state=${TOKEN}`);
+
+    // The confirmation code of the page's request, and of a given one: the vectors of docs/protocol.md.
+    const page2 = `https://app.example/desktop-sign-in?challenge=${TOKEN}&port=51234&state=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk`;
+    const second = dropIn([], { pageUrl: () => page2 });
+    await expect(second.passkey.handoffConfirmationCode()).resolves.toBe('6W58-LQ43');
+    await expect(second.passkey.handoffConfirmationCode({ challenge: TOKEN, port: 40000, state: 'A'.repeat(43) })).resolves.toBe('ZMHL-BWNW');
+    expect(second.calls).toEqual([]);
   });
 
   it('refuses a handoff redirect to another host', async () => {
@@ -330,6 +337,7 @@ describe('createDropIn', () => {
     expect(passkey.handoffRequest()).toBeNull();
     expect((await refusal(() => passkey.authorizeHandoff())).code).toBe('unknown');
     expect(() => passkey.denyHandoffUrl()).toThrowError(PasskeyError);
+    expect((await refusal(() => passkey.handoffConfirmationCode())).code).toBe('unknown');
     expect(calls).toEqual([]);
   });
 

@@ -1,6 +1,7 @@
 import { createPasskeyClient, laravelCsrfHeaders } from './client.js';
 import type { HandoffRequest, PasskeyClient, RegisterInput } from './client.js';
 import { isPasskeyError, PasskeyError } from './errors.js';
+import { handoffConfirmationCode } from './handoff-code.js';
 import { handoffDeniedUrl, readHandoffRequest } from './handoff.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 
@@ -62,6 +63,11 @@ export interface PasskeyDropIn {
   authorizeHandoff(request?: HandoffRequest): Promise<string>;
   /** The loopback address that tells the desktop app the person declined. */
   denyHandoffUrl(request?: HandoffRequest, callbackPath?: string): string;
+  /**
+   * The confirmation code of the desktop sign-in (for example `6W58-LQ43`), to show next to the
+   * question: the desktop app shows the same code while it waits.
+   */
+  handoffConfirmationCode(request?: HandoffRequest): Promise<string>;
   isPasskeyError(value: unknown): value is PasskeyError;
   configure(config: DropInConfig): PasskeyDropIn;
   /** The address the requests go to, `null` while it is not known. */
@@ -252,6 +258,7 @@ export function createDropIn(environment: DropInEnvironment): PasskeyDropIn {
     handoffRequest: () => readHandoffRequest(environment.pageUrl()),
     authorizeHandoff: async (request) => server().authorizeHandoff(request ?? requestFromPage()),
     denyHandoffUrl: (request, callbackPath) => handoffDeniedUrl(request ?? requestFromPage(), callbackPath),
+    handoffConfirmationCode: async (request) => handoffConfirmationCode((request ?? requestFromPage()).state),
 
     isPasskeyError,
 

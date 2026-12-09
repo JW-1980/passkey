@@ -151,6 +151,10 @@ pub(crate) struct PlatformOpener<R: Runtime> {
 }
 
 impl<R: Runtime> Opener for PlatformOpener<R> {
+    fn is_available(&self) -> bool {
+        Self::has_a_way(self.custom.is_some(), cfg!(target_os = "ios"))
+    }
+
     async fn open(&self, url: &str) -> Result<(), String> {
         if let Some(custom) = &self.custom {
             return custom(url);
@@ -161,7 +165,10 @@ impl<R: Runtime> Opener for PlatformOpener<R> {
         }
         #[cfg(desktop)]
         {
-            open_with_system_handler(url)
+            // The launcher can take a moment (the `open` crate waits up to 250 ms to see whether
+            // it fails at once): not on a thread of the asynchronous runtime.
+            let url = url.to_owned();
+            off_the_runtime(move || open_with_system_handler(&url)).await
         }
         #[cfg(target_os = "ios")]
         {
@@ -169,6 +176,24 @@ impl<R: Runtime> Opener for PlatformOpener<R> {
             Err("this platform has no default way to open the browser; set Builder::opener".into())
         }
     }
+}
+
+impl<R: Runtime> PlatformOpener<R> {
+    /// iOS has no native part and so no default way to open the browser.
+    pub(crate) fn has_a_way(custom: bool, ios: bool) -> bool {
+        custom || !ios
+    }
+}
+
+/// Runs a blocking step on the runtime's thread pool for blocking work.
+#[cfg_attr(not(any(desktop, test)), allow(dead_code))]
+pub(crate) async fn off_the_runtime<F>(step: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(step)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The operating system's default handler for the address (`xdg-open` and friends, `open`,

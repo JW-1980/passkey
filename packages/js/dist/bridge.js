@@ -49,6 +49,11 @@ export function fromBridgeError(error) {
         if (typeof record.serverCode === 'string' && record.serverCode !== '') {
             details.serverCode = record.serverCode;
         }
+        // Which passkey the person chose, when a sign-in failed after the device answered. Anything
+        // that is not an ID is left out, as in the client itself.
+        if (typeof record.credentialId === 'string' && /^[A-Za-z0-9_-]{1,1400}$/.test(record.credentialId)) {
+            details.credentialId = record.credentialId;
+        }
         return new PasskeyError(record.code, message, details);
     }
     if (typeof record.error === 'string') {

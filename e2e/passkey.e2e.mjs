@@ -48,6 +48,8 @@ before(async () => {
 });
 
 after(async () => {
+  // A desktop app whose test failed is still waiting for the browser; it must not keep the run alive.
+  for (const app of desktopApps) app.kill();
   await browser?.close();
   server?.kill();
   if (workDir) rmSync(workDir, { recursive: true, force: true });
@@ -174,12 +176,22 @@ test('state-changing requests without the CSRF token are refused', async () => {
 
 const handoffBinary = join(root, 'packages/desktop/target/debug/examples/handoff');
 
+const desktopApps = [];
+
 /** Starts the desktop side (the Rust crate) and resolves with its lines of output. */
 function desktopApp() {
   const child = spawn(handoffBinary, [`${ORIGIN}/desktop-sign-in`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  desktopApps.push(child);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const next = async () => (await lines.next()).value;
-  return { child, next };
+  /** The first two lines: the address to open and the confirmation code the app shows. */
+  const start = async () => {
+    const open = await next();
+    const code = await next();
+    assert.match(code, /^CODE [2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/);
+    return { open, code: code.slice('CODE '.length) };
+  };
+  return { child, next, start };
 }
 
 test('a desktop app signs in through the browser with the passkey', { skip: !existsSync(handoffBinary) && 'build the desktop example first' }, async () => {
@@ -190,7 +202,7 @@ test('a desktop app signs in through the browser with the passkey', { skip: !exi
   await page.waitForSelector('#guest:not([hidden])');
 
   const desktop = desktopApp();
-  const open = await desktop.next();
+  const { open, code } = await desktop.start();
   assert.match(open, /^OPEN http:\/\/localhost:8765\/desktop-sign-in\?challenge=[\w-]{43}&port=\d+&state=[\w-]{43}$/);
 
   // The "system browser": sign in with the passkey on the real origin, then approve.
@@ -198,6 +210,8 @@ test('a desktop app signs in through the browser with the passkey', { skip: !exi
   await page.click('#sign-in');
   await page.waitForSelector('#handoff:not([hidden])');
   assert.equal(await page.textContent('#handoff-who'), 'Katherine');
+  // The page (JavaScript, WebCrypto) shows the code the desktop app (Rust) printed.
+  assert.equal(await page.textContent('#handoff-code'), code);
   await page.click('#approve');
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?code=/);
   assert.match(await page.textContent('body'), /Signed in\. You can close this tab/);
@@ -221,7 +235,7 @@ test('a code intercepted from the callback is worthless without the verifier', {
   await createAccount(page, 'Dorothy');
 
   const desktop = desktopApp();
-  const open = (await desktop.next()).slice('OPEN '.length);
+  const open = (await desktop.start()).open.slice('OPEN '.length);
   await page.goto(open);
   await page.waitForSelector('#handoff:not([hidden])');
   await page.click('#approve');
@@ -244,7 +258,7 @@ test('declining in the browser tells the desktop app', { skip: !existsSync(hando
   await createAccount(page, 'Joan');
 
   const desktop = desktopApp();
-  await page.goto((await desktop.next()).slice('OPEN '.length));
+  await page.goto((await desktop.start()).open.slice('OPEN '.length));
   await page.waitForSelector('#handoff:not([hidden])');
   await page.click('#deny');
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/callback\?error=denied/);

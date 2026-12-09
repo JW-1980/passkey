@@ -37,10 +37,21 @@ const TABLE: &[(&str, bool, Option<&str>)] = &[
         false,
         Some("https://sub.app-1.example_x.nl/p"),
     ),
+    // A host is ASCII: an internationalized name goes in its punycode form.
     (
-        "https://bücher.example/passkey",
+        "https://xn--bcher-kva.example/passkey",
         false,
-        Some("https://bücher.example/passkey"),
+        Some("https://xn--bcher-kva.example/passkey"),
+    ),
+    ("https://bücher.example/passkey", false, None),
+    // Cyrillic letters that look like Latin ones, an ideographic full stop, fullwidth digits.
+    ("https://\u{430}pp.example/passkey", false, None),
+    ("http://l\u{43e}calhost/passkey", false, None),
+    ("https://app.example\u{3002}evil.test/passkey", false, None),
+    (
+        "https://\u{ff11}\u{ff12}\u{ff17}.0.0.1/passkey",
+        false,
+        None,
     ),
     (
         "https://192.0.2.7/passkey",
@@ -242,4 +253,54 @@ fn a_checked_base_can_be_handed_to_the_client() {
     let base = BaseUrl::parse("/passkey", true).unwrap();
     let client = PasskeyClient::with_base(base.clone(), NeverCalled, NoAuthenticator);
     assert_eq!(client.base_url(), &base);
+}
+
+#[test]
+fn same_origin_compares_scheme_host_and_port() {
+    let same = |base: &str, relative: bool, page: &str| {
+        BaseUrl::parse(base, relative)
+            .expect("a valid base")
+            .is_same_origin(page)
+    };
+    // A relative base is the page's own server, whatever the page is.
+    assert!(same("/passkey", true, "https://app.example"));
+    assert!(same("/", true, "https://app.example"));
+    assert!(same("/passkey", true, "null"));
+    // The same origin, written differently.
+    for (base, page) in [
+        ("https://app.example/passkey", "https://app.example"),
+        ("https://APP.example/passkey", "https://app.example"),
+        ("https://app.example:443/passkey", "https://app.example"),
+        ("https://app.example/passkey", "https://app.example:443"),
+        ("http://localhost:8080/passkey", "http://localhost:8080"),
+        ("http://localhost/passkey", "http://localhost:80"),
+        ("https://[2001:db8::1]:8443/p", "https://[2001:DB8::1]:8443"),
+    ] {
+        assert!(same(base, false, page), "{base} is on {page}");
+    }
+    // Another host, port or scheme, a look-alike, or no origin at all.
+    for (base, page) in [
+        ("https://api.example/passkey", "https://app.example"),
+        (
+            "https://app.example.evil.test/passkey",
+            "https://app.example",
+        ),
+        (
+            "https://app.example/passkey",
+            "https://app.example.evil.test",
+        ),
+        ("https://app.example:8443/passkey", "https://app.example"),
+        ("https://app.example/passkey", "https://app.example:8443"),
+        ("https://app.example/passkey", "http://app.example"),
+        ("http://localhost:8080/passkey", "http://localhost:8081"),
+        ("http://localhost:8080/passkey", "http://127.0.0.1:8080"),
+        ("https://app.example/passkey", "null"),
+        ("https://app.example/passkey", ""),
+        ("https://app.example/passkey", "app.example"),
+        ("https://app.example/passkey", "https://user@app.example"),
+        ("https://app.example/passkey", "file://"),
+        ("https://app.example/passkey", "https://app.example:x"),
+    ] {
+        assert!(!same(base, false, page), "{base} is not on {page}");
+    }
 }

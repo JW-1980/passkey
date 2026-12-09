@@ -22,6 +22,10 @@ async function signIn(run: () => Promise<unknown>): Promise<void> {
 const support = await passkeys.support();
 button('browser').hidden = !support.browser;
 button('native').hidden = !support.native;
-button('browser').addEventListener('click', () => void signIn(() => passkeys.signInWithBrowser()));
+// The code is shown while the person is in the browser; the page there shows the same one.
+const showCode = (code: string) => {
+  status.textContent = `Waiting for the browser. Allow there only when it shows the code ${code}.`;
+};
+button('browser').addEventListener('click', () => void signIn(() => passkeys.signInWithBrowser({ onCode: showCode })));
 button('native').addEventListener('click', () => void signIn(() => passkeys.signIn()));
 button('cancel').addEventListener('click', () => void passkeys.cancelBrowserSignIn());

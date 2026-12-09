@@ -14,6 +14,8 @@ The address the system browser opens is the plugin's configuration; no command a
 - `allow-rename`
 - `allow-remove`
 - `allow-browser-sign-in`
+- `allow-begin-browser-sign-in`
+- `allow-finish-browser-sign-in`
 - `allow-cancel-browser-sign-in`
 - `allow-create`
 - `allow-get`
@@ -26,6 +28,32 @@ The address the system browser opens is the plugin's configuration; no command a
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`passkey:allow-begin-browser-sign-in`
+
+</td>
+<td>
+
+Enables the begin_browser_sign_in command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`passkey:deny-begin-browser-sign-in`
+
+</td>
+<td>
+
+Denies the begin_browser_sign_in command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -101,6 +129,32 @@ Enables the create command without any pre-configured scope.
 <td>
 
 Denies the create command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`passkey:allow-finish-browser-sign-in`
+
+</td>
+<td>
+
+Enables the finish_browser_sign_in command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`passkey:deny-finish-browser-sign-in`
+
+</td>
+<td>
+
+Denies the finish_browser_sign_in command without any pre-configured scope.
 
 </td>
 </tr>

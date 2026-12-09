@@ -1,3 +1,4 @@
+import type { RegisterInput } from './client.js';
 import type { Authenticator, PasskeySummary } from './types.js';
 /**
  * Tauri's `invoke`. The default is the global one of the webview
@@ -20,6 +21,10 @@ export interface TauriPasskeysOptions {
      */
     headers?: () => Record<string, string> | Promise<Record<string, string>>;
 }
+export interface BrowserSignInOptions {
+    /** Receives the confirmation code to show while the person is in the browser. */
+    onCode?: (code: string) => void;
+}
 /** Passkeys in a Tauri application, through `tauri-plugin-passkey`. Every method rejects with a `PasskeyError`. */
 export interface TauriPasskeys {
     /** What works here, to show or hide the buttons beforehand. */
@@ -29,10 +34,12 @@ export interface TauriPasskeys {
      * successful sign-in. On a desktop this is `unsupported`: use `signInWithBrowser`.
      */
     signIn<T = unknown>(): Promise<T>;
-    /** Creates a passkey for the signed-in account and stores it at the server (Android). */
-    register(input?: {
-        name?: string;
-    }): Promise<PasskeySummary>;
+    /**
+     * Creates a passkey for the signed-in account and stores it at the server (Android). `user` is
+     * the account name for the passkey, for servers that accept it from the client; it is passed
+     * on only when given.
+     */
+    register(input?: RegisterInput): Promise<PasskeySummary>;
     list(): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     remove(id: string): Promise<void>;
@@ -41,8 +48,14 @@ export interface TauriPasskeys {
      * the person finishes there, and resolves with the server's own answer. Declining in the
      * browser, a timeout and `cancelBrowserSignIn` reject with `cancelled` (`serverCode` `denied`,
      * `timeout` or none); a second call while one waits rejects with `unknown` (`serverCode` `busy`).
+     *
+     * With `onCode` the application receives the confirmation code of this sign-in (for example
+     * `6W58-LQ43`) as soon as the browser is open and before anything is waited for: show it, the
+     * browser page shows the same code. This uses the commands `begin_browser_sign_in` and
+     * `finish_browser_sign_in` instead of `browser_sign_in`. The sign-in ends when the page that
+     * started it is reloaded or its window is closed.
      */
-    signInWithBrowser<T = unknown>(): Promise<T>;
+    signInWithBrowser<T = unknown>(options?: BrowserSignInOptions): Promise<T>;
     /** Ends a waiting `signInWithBrowser`. Resolves with whether one was waiting. */
     cancelBrowserSignIn(): Promise<boolean>;
 }

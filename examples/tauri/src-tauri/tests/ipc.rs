@@ -7,14 +7,16 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse};
 use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
 use tauri::webview::InvokeRequest;
-use tauri::{WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_passkey::PasskeyExt;
 
 const PAGE: &str = "https://app.example/desktop-sign-in";
@@ -119,21 +121,35 @@ struct Fixture {
     main: WebviewWindow<MockRuntime>,
     other: WebviewWindow<MockRuntime>,
     opened: Arc<Mutex<Vec<String>>>,
+    /// Whether the "browser" approves what the plugin opens. Off: the sign-in keeps waiting.
+    approves: Arc<AtomicBool>,
+    codes: Codes,
+}
+
+impl Fixture {
+    /// The person approves, later, the page the plugin opened.
+    fn approve_now(&self, url: &str) {
+        approve(url, &self.codes);
+    }
 }
 
 fn fixture() -> Fixture {
+    let approves = Arc::new(AtomicBool::new(true));
     let codes = Codes::default();
+    let fixture_codes = codes.clone();
     let base = server(codes.clone());
     let opened = Arc::new(Mutex::new(Vec::new()));
     let plugin = tauri_plugin_passkey::Builder::new()
         .base_url(base)
         .handoff_page(PAGE)
         .opener({
-            let opened = opened.clone();
+            let (opened, approves) = (opened.clone(), approves.clone());
             move |url| {
                 opened.lock().unwrap().push(url.to_owned());
-                let (url, codes) = (url.to_owned(), codes.clone());
-                std::thread::spawn(move || approve(&url, &codes));
+                if approves.load(Ordering::SeqCst) {
+                    let (url, codes) = (url.to_owned(), codes.clone());
+                    std::thread::spawn(move || approve(&url, &codes));
+                }
                 Ok(())
             }
         })
@@ -153,30 +169,53 @@ fn fixture() -> Fixture {
         main,
         other,
         opened,
+        approves,
+        codes: fixture_codes,
     }
+}
+
+fn request(command: &str, args: Value) -> InvokeRequest {
+    InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        }
+        .parse()
+        .unwrap(),
+        body: InvokeBody::Json(args),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    }
+}
+
+/// `invoke(command, args)` without waiting for its answer: the answer arrives on the receiver.
+fn invoke_later(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+) -> Receiver<Result<Value, Value>> {
+    let (sender, receiver) = sync_channel(1);
+    let webview: &tauri::Webview<MockRuntime> = window.as_ref();
+    webview.clone().on_message(
+        request(command, args),
+        Box::new(move |_window, _cmd, response, _callback, _error| {
+            let _ = sender.send(match response {
+                InvokeResponse::Ok(body) => Ok(body.deserialize::<Value>().unwrap()),
+                InvokeResponse::Err(error) => Err(error.0),
+            });
+        }),
+    );
+    receiver
 }
 
 /// What the page gets from `invoke(command, args)`.
 fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Result<Value, Value> {
-    get_ipc_response(
-        window,
-        InvokeRequest {
-            cmd: command.into(),
-            callback: CallbackFn(0),
-            error: CallbackFn(1),
-            url: if cfg!(any(windows, target_os = "android")) {
-                "http://tauri.localhost"
-            } else {
-                "tauri://localhost"
-            }
-            .parse()
-            .unwrap(),
-            body: InvokeBody::Json(args),
-            headers: Default::default(),
-            invoke_key: INVOKE_KEY.to_string(),
-        },
-    )
-    .map(|body| body.deserialize::<Value>().unwrap())
+    get_ipc_response(window, request(command, args))
+        .map(|body| body.deserialize::<Value>().unwrap())
 }
 
 #[test]
@@ -273,10 +312,7 @@ fn the_page_cannot_reach_what_has_no_permission() {
             json!({ "url": "https://evil.example/" }),
         );
         let text = refused.expect_err(command).to_string();
-        assert!(
-            text.contains("not allowed") || text.contains("not found"),
-            "{command}: {text}"
-        );
+        assert!(text.contains("not allowed"), "{command}: {text}");
     }
     // A window the capability does not name gets nothing.
     let refused = invoke(&fixture.other, "plugin:passkey|support", json!({}))
@@ -287,7 +323,136 @@ fn the_page_cannot_reach_what_has_no_permission() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("not allowed"), "{refused}");
+    for command in ["begin_browser_sign_in", "finish_browser_sign_in"] {
+        let refused = invoke(
+            &fixture.other,
+            &format!("plugin:passkey|{command}"),
+            json!({}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("not allowed"), "{command}: {refused}");
+    }
     assert!(fixture.opened.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_rust_api_needs_no_permission() {
+    let fixture = fixture();
+    // The window `other` has no capability: its page can call nothing (see above). Rust code can
+    // use the plugin from the same window, and from the application handle.
+    let support = tauri::async_runtime::block_on(fixture.other.passkey().support());
+    assert!(support.browser);
+    let session =
+        tauri::async_runtime::block_on(fixture.other.app_handle().passkey().browser_sign_in())
+            .unwrap();
+    assert_eq!(session, json!({ "token": "desktop-session" }));
+}
+
+#[test]
+fn the_page_gets_the_confirmation_code_before_it_waits() {
+    let fixture = fixture();
+    fixture.approves.store(false, Ordering::SeqCst);
+
+    // Nothing was begun: nothing to finish.
+    let error = invoke(
+        &fixture.main,
+        "plugin:passkey|finish_browser_sign_in",
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(error["serverCode"], "not_started");
+
+    let begun = invoke(
+        &fixture.main,
+        "plugin:passkey|begin_browser_sign_in",
+        json!({ "url": "https://evil.example/" }),
+    )
+    .unwrap();
+    let opened = fixture.opened.lock().unwrap()[0].clone();
+    assert!(opened.starts_with("https://app.example/desktop-sign-in?challenge="));
+    let state = opened.rsplit("state=").next().unwrap();
+    assert_eq!(
+        begun,
+        json!({ "confirmationCode": passkey_desktop::confirmation_code(state) })
+    );
+
+    // The person approves in the browser; the page's second call returns the session.
+    let finishing = invoke_later(
+        &fixture.main,
+        "plugin:passkey|finish_browser_sign_in",
+        json!({}),
+    );
+    fixture.approve_now(&opened);
+    assert_eq!(
+        finishing.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Ok(json!({ "token": "desktop-session" }))
+    );
+}
+
+#[test]
+fn a_sign_in_of_a_page_ends_when_its_window_or_page_goes() {
+    let fixture = fixture();
+    fixture.approves.store(false, Ordering::SeqCst);
+    let port = |fixture: &Fixture, index: usize| -> String {
+        let opened = fixture.opened.lock().unwrap()[index].clone();
+        let query = opened.rsplit('?').next().unwrap().to_owned();
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("port="))
+            .unwrap()
+            .to_owned()
+    };
+    let wait_for_opened = |count: usize| {
+        for _ in 0..500 {
+            if fixture.opened.lock().unwrap().len() == count {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the browser was not opened");
+    };
+
+    // The page waits in one call. Its command is a detached task: it does not end by itself.
+    let waiting = invoke_later(&fixture.main, "plugin:passkey|browser_sign_in", json!({}));
+    wait_for_opened(1);
+    assert!(TcpStream::connect(format!("127.0.0.1:{}", port(&fixture, 0))).is_ok());
+
+    // Another window going away changes nothing.
+    let passkey = fixture.main.app_handle().passkey();
+    assert!(!passkey.cancel_browser_sign_in_of_window("other"));
+    assert!(waiting.try_recv().is_err(), "still waiting");
+
+    // What the plugin does when the window `main` is destroyed.
+    assert!(passkey.cancel_browser_sign_in_of_window("main"));
+    let error = waiting
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the sign-in ends promptly")
+        .unwrap_err();
+    assert_eq!(error["code"], "cancelled");
+
+    // A begun sign-in, and what the plugin does when the webview loads a new page.
+    invoke(
+        &fixture.main,
+        "plugin:passkey|begin_browser_sign_in",
+        json!({}),
+    )
+    .unwrap();
+    assert!(passkey.cancel_browser_sign_in_of_webview("main"));
+    let error = invoke(
+        &fixture.main,
+        "plugin:passkey|finish_browser_sign_in",
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(error["serverCode"], "not_started");
+
+    // The place is free: the next sign-in of the page works.
+    fixture.approves.store(true, Ordering::SeqCst);
+    assert_eq!(
+        invoke(&fixture.main, "plugin:passkey|browser_sign_in", json!({})),
+        Ok(json!({ "token": "desktop-session" }))
+    );
 }
 
 #[test]

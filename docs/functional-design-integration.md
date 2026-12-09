@@ -127,13 +127,18 @@ The flows are those of `protocol.md`. This section says which part runs which st
    never from the webview (TR-6).
 3. In the browser the person signs in (with a passkey or any other method the site offers) and
    approves. The page calls `handoff/authorize` and navigates to the loopback address.
+   While the person is in the browser, the app shows the **confirmation code** of this sign-in
+   (`docs/protocol.md`, *Confirmation code*); the approval page shows the same code. The plugin
+   hands the code to the caller before it starts waiting.
 4. The plugin checks `state`, then calls `POST {base}/handoff/exchange` with
    `{ code, code_verifier }` from Rust and receives the **session answer**.
 5. The plugin returns the session answer to the caller (the Rust application code, or the webview
    through the command).
 
 The person can cancel in the app (the listener closes) or decline in the browser (`denied`). The
-wait ends after the configured timeout (default five minutes).
+wait ends after the configured timeout (default five minutes). A request to the listener that is
+not the callback with the right `state` is ignored, at most 32 times. A sign-in started by a page
+also ends when its window is destroyed or its webview loads another page.
 
 ## 6. P3 — Drop-in browser script for Laravel
 
@@ -164,22 +169,23 @@ a Tauri plugin and any other Rust program.
 | trait `Transport` | Sends one JSON request and returns status and body. Implementations: `ReqwestTransport` (feature `reqwest`, native), `FetchTransport` (feature `web`, WASM). Applications may supply their own (for example a client with pinned TLS) |
 | trait `Authenticator` | `is_supported`, `create(options) → response`, `get(options) → response`, on WebAuthn's JSON forms. Implementations: `WebAuthenticator` (feature `web`), `NoAuthenticator` (always `unsupported`), and any closure-based bridge an application supplies (the Tauri plugin's Android side) |
 | `PasskeyError`, `ErrorCode` | The nine codes, plus HTTP status and the server's own code for `server` |
-| `PasskeySummary`, `HandoffRequest` | The contract's data shapes |
+| `PasskeySummary`, `HandoffRequest`, `AccountName` | The contract's data shapes. `HandoffRequest::from_query` reads the handoff page's address, `denied_url` builds the refusal address, `confirmation_code` (feature `handoff-code`) the code of §5.4 |
+| `SecretAnswer`, `SecretString` | A session answer and a secret text that are overwritten with zeros when dropped, are not `Clone` and print as redacted |
 
 ### 7.2 Requirements
 
 | ID | Requirement |
 |---|---|
 | CR-1 | The crate compiles for native targets and for `wasm32-unknown-unknown`; without features it has no HTTP stack and no platform code (types, traits, client logic only) |
-| CR-2 | `PasskeyClient` offers `is_supported`, `register(name)`, `sign_in() → session answer (JSON value)`, `list`, `rename`, `remove`, `authorize_handoff(request) → loopback URL`, `exchange_handoff(code, verifier) → session answer` |
-| CR-3 | Extra request headers (bearer token, CSRF token) come from a provider the application sets; they are added to every request |
-| CR-4 | The base URL must be `https://`, or `http://` on a loopback host; in a browser a relative base (`/passkey`) is also accepted. Anything else is a configuration error at construction |
-| CR-5 | An answer that is not the documented shape is `invalid_response`; an HTTP error is `server` with status and server code; a failed connection is `network`. The server's `message` is kept for logs, never required for display |
+| CR-2 | `PasskeyClient` offers `is_supported`, `register(name)`, `register_as(name, account name)` (for a server that takes the account's name from the client, `register/options` with `user`), `sign_in() → session answer (JSON value)`, `list`, `rename`, `remove`, `authorize_handoff(request) → loopback URL`, `exchange_handoff(code, verifier) → session answer`. `sign_in_secret`, `finish_sign_in_secret` and `exchange_handoff_secret` give the session answer as a `SecretAnswer` |
+| CR-3 | Extra request headers (bearer token, CSRF token) come from a provider the application sets; they are added to every request. A value with anything but visible ASCII, space and tab is refused before the request. In the browser `with_laravel_csrf` echoes the `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`, only to the page's own origin, reading the cookie through `Document.prototype` |
+| CR-4 | The base URL must be `https://`, or `http://` on a loopback host; in a browser a relative base (`/passkey`) is also accepted. Anything else is a configuration error at construction, as is a host that is not ASCII |
+| CR-5 | An answer that is not the documented shape is `invalid_response`; an HTTP error is `server` with status and server code; a failed connection, a redirect (never followed) and an answer of more than 1 MiB are `network`. The server's `message` is kept for logs, never required for display. A refused `login/verify` carries the credential ID the authenticator reported (`credential_id`, base64url of 1 to 1400 characters) |
 | CR-6 | `authorize_handoff` refuses a redirect that is not `http://127.0.0.1:<the requested port>/…` (as P2 does) |
 | CR-7 | Secrets (handoff code, verifier, bearer headers) never appear in `Debug` output or error messages |
 | CR-8 | `WebAuthenticator` calls `navigator.credentials.create/get` with the options converted from the JSON forms (base64url → bytes) and converts the result back (bytes → base64url), including `transports`, `authenticatorAttachment`, `clientExtensionResults` and `userHandle`. It does not depend on `parseCreationOptionsFromJSON` (not in all supported browsers) |
 | CR-9 | `WebAuthenticator` maps DOM errors to codes: `NotAllowedError`/`AbortError` → `cancelled`, `InvalidStateError` → `already_registered`, `SecurityError` → `security`, `NotSupportedError` → `unsupported`, missing API → `unsupported` |
-| CR-10 | `FetchTransport` uses the global `fetch` (window or worker), `cache: no-store`, and a configurable cookie policy (default `same-origin`) |
+| CR-10 | `FetchTransport` uses the global `fetch` (window or worker), `cache: no-store`, `redirect: error`, and a configurable cookie policy (default `same-origin`). It reads at most 1 MiB of an answer from the response stream and cancels the download at the limit |
 | CR-11 | `#![forbid(unsafe_code)]`; no panics on malformed input from server or authenticator |
 
 Conditional mediation (passkeys in autofill) is offered by `WebAuthenticator::get_with_autofill`
@@ -201,6 +207,11 @@ Set in `tauri.conf.json` under `plugins.passkey`, or in Rust with the builder (t
 | `callbackPath` | Loopback path; must match the server (`passkey.handoff.callback_path`) | `/callback` |
 | `timeoutSeconds` | How long a browser sign-in waits | 300 (10–900) |
 | `successText`, `failureText` | What the browser tab shows after the redirect | English defaults; applications set their own language |
+| `pageTitle` | Title of that page | `Sign-in` |
+| `deniedText`, `invalidText` | Text after a refusal in the browser, and for a request that is not a valid callback | `failureText` |
+| `successNote` | An extra sentence after a successful sign-in | none |
+
+Every text is HTML-escaped; the page declares `color-scheme: light dark`.
 
 ### 8.2 Commands (webview) and Rust API
 
@@ -211,9 +222,11 @@ command with a permission of the same name; the default permission set allows al
 |---|---|---|---|
 | `support` | Says what works here: `{ native, browser }` | `native: false` | `native: true` on Android 9+ |
 | `sign_in` | §5.1 end to end; returns the session answer | `unsupported` | Credential Manager |
-| `register` | §5.2 end to end; takes `name?` and `headers` | `unsupported` | Credential Manager |
+| `register` | §5.2 end to end; takes `name?`, `user?` (`{ name, displayName? }`, for a server that takes the account's name from the client) and `headers` | `unsupported` | Credential Manager |
 | `list`, `rename`, `remove` | §5.3; take `headers` | yes | yes |
 | `browser_sign_in` | §5.4 end to end; returns the session answer | yes | yes |
+| `begin_browser_sign_in` | §5.4 steps 1–2: opens the browser and returns `{ confirmationCode }` for the application to show | yes | yes |
+| `finish_browser_sign_in` | §5.4 steps 4–5 for the sign-in begun by the same webview; returns the session answer | yes | yes |
 | `cancel_browser_sign_in` | Ends a waiting browser sign-in (`cancelled`) | yes | yes |
 | `create`, `get` | Authenticator only: WebAuthn JSON in, JSON out, for applications that speak to the server themselves | `unsupported` | Credential Manager |
 
@@ -221,24 +234,24 @@ command with a permission of the same name; the default permission set allows al
 
 | ID | Requirement |
 |---|---|
-| TR-1 | Registration is one line: `.plugin(tauri_plugin_passkey::init())`, with the configuration of §8.1 |
+| TR-1 | Registration is one line: `.plugin(tauri_plugin_passkey::init())`, with the configuration of §8.1. The Rust API (`app.passkey()`) needs no webview permission |
 | TR-2 | All server calls are made from Rust (P4 with `reqwest` and rustls). The webview needs no CORS access to the server and no connect permission in its CSP |
 | TR-3 | The plugin holds no session and stores nothing. The session answer is returned once to the caller |
 | TR-4 | `headers` passed by the webview are sent only to the configured base URL. Header names and values are validated (no control characters); `Host`, `Content-Length`, `Content-Type` and `Accept` cannot be overridden |
-| TR-5 | At most one browser sign-in runs at a time; a second call fails with `busy` state reported as code `unknown` and message, without disturbing the first |
+| TR-5 | At most one browser sign-in runs at a time; a second call fails with `busy` state reported as code `unknown` and message, without disturbing the first. A sign-in begun by a page ends when its window is destroyed or its webview loads another page; one that was begun and never finished gives way to a new one after a short grace period |
 | TR-6 | The address opened in the system browser is the configured `handoffPage` plus the three handoff parameters. No command accepts an address |
 | TR-7 | Errors cross the bridge as `{ code, message, status?, serverCode? }` with the nine codes; the JavaScript side turns them into `PasskeyError` |
 | TR-8 | Android: the Kotlin part calls Credential Manager with an Activity context, maps its failures to the codes exactly as `packages/android` does, and opens the browser for §5.4 with a view intent. Minimum SDK 28 for passkeys; on older versions `support.native` is false |
-| TR-9 | Desktop: the browser is opened with the operating system's default handler. A failure to open is an error (`unknown`), never silent |
-| TR-10 | The loopback listener follows P6: `127.0.0.1` only, one valid callback, `state` compared in constant time, closed on cancel, timeout or result |
-| TR-11 | An invalid configuration (no base URL, an address that is not https or loopback http) fails at start-up of the application, not at the first sign-in |
+| TR-9 | Desktop: the browser is opened with the operating system's default handler, off the async runtime. A failure to open is an error (`unknown`), never silent. Android: the view intent is aimed at the default browser, so an app that claims the handoff page's address (App Links) does not take it |
+| TR-10 | The loopback listener follows P6: `127.0.0.1` only, one valid callback, `state` compared in constant time, closed on cancel, timeout or result. A request with a wrong or missing `state` is ignored, at most 32 times. The code exchange after the callback is bounded (60 seconds) |
+| TR-11 | An invalid configuration (no base URL, an address that is not https or loopback http) fails at start-up of the application, not at the first sign-in. An application that must start anyway registers with `Builder::build_lenient()`: then every call answers `unknown` with server code `invalid_configuration`, and `app.passkey().configuration()` gives the reason |
 | TR-12 | `#![forbid(unsafe_code)]` in the plugin's own Rust code |
 
 ### 8.4 JavaScript side (`@jw-1980/passkey/tauri`)
 
 | Function | Does |
 |---|---|
-| `tauriPasskeys(invoke?)` | Returns `{ support, signIn, register, list, rename, remove, signInWithBrowser, cancelBrowserSignIn }`, each calling the command of the same name and throwing `PasskeyError` |
+| `tauriPasskeys(invoke?)` | Returns `{ support, signIn, register, list, rename, remove, signInWithBrowser, cancelBrowserSignIn }`, each calling the command of the same name and throwing `PasskeyError`. `signInWithBrowser({ onCode })` uses `begin_browser_sign_in` and `finish_browser_sign_in`: `onCode` receives the confirmation code before the wait starts. `register` takes `{ name?, user? }` |
 | `tauriAuthenticator(invoke?)` | An `Authenticator` for `createPasskeyClient` (commands `create`/`get`), for applications that prefer to make the server calls from the webview |
 
 `invoke` defaults to Tauri's global (`window.__TAURI_INTERNALS__.invoke`), so the package does not
@@ -259,7 +272,7 @@ depend on `@tauri-apps/api`; an application may pass its own.
 |---|---|
 | Laravel, Blade page with sign-in and "add a passkey" | `composer require`, `php artisan migrate`, one `<script>` tag and two calls on `window.Passkey` |
 | Laravel, token API for apps | Three configuration values and one class implementing `CompletesLogin` |
-| Tauri, browser sign-in on desktop | One dependency, one `.plugin(…)` line, a configuration block of two values, one call `signInWithBrowser()` |
+| Tauri, browser sign-in on desktop | One dependency, one `.plugin(…)` line, a configuration block of two values, one call `signInWithBrowser({ onCode })` |
 | Tauri, native passkeys on Android | The same, plus the two server settings of §9; one call `signIn()` |
 | WASM | One dependency with feature `web`; `PasskeyClient::for_browser("/passkey")`, then `sign_in().await` |
 
@@ -277,7 +290,12 @@ Each line of this table is demonstrated by an example or a test in the repositor
 | Server refuses | `server` with status and server code (`invalid_passkey`, `ceremony_expired`, …) |
 | Browser sign-in: declined in the browser | `cancelled` with server code `denied` |
 | Browser sign-in: no callback in time | `cancelled` with server code `timeout` |
-| Browser sign-in: callback with a wrong `state` | `security`; the handoff ends, the code is not exchanged |
+| Browser sign-in: callback with a wrong or missing `state` | Ignored, the wait goes on. After 32 such requests: `security` with server code `invalid_callback`; the code is not exchanged |
+| Browser sign-in: the window that started it is destroyed, or its page is replaced | The sign-in ends (`cancelled`); the listener closes |
+| Browser sign-in: the code exchange does not answer | `network` after 60 seconds |
+| The server answers with a redirect | `network`; never followed |
+| The plugin was registered leniently with an invalid configuration | `unknown` with server code `invalid_configuration` on every call |
+| Registration is switched off at the server, or the server needs an account name | `server` with `registration_disabled` (403) or `account_name_required` (422) |
 | Browser sign-in: the browser cannot be opened | `unknown` with the cause; the listener is closed |
 | A second browser sign-in while one waits | `unknown` (`busy`); the first continues |
 | Malformed answer from server or authenticator | `invalid_response`; never a panic |

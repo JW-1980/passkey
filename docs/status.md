@@ -101,6 +101,126 @@ the tree as it stood, including `tauri.ts` and `bridge.ts` that other work was s
 must be rebuilt (`npm run build`) when that work is done, or `check:dist` fails. No independent
 review of this round has run yet.
 
+## Executed on 9 December 2026 (P4: Rust client, and the desktop crate)
+
+Same machine (Linux x86-64, cloud container; Rust stable with the targets
+`wasm32-unknown-unknown` and `aarch64-linux-android`, wasm-bindgen, headless Chromium). Not
+released and not committed by the author: the working tree after commit `bbf63a8`. P4 of
+[`functional-design-integration.md`](functional-design-integration.md) §7, with the points of a
+review (R3, R5, R8, R9, R10) and the library requirements L7, L9, L12, L13, L14 and L15 on the
+Rust side.
+
+Built in this round: the CSRF header of the browser client only to the page's own origin, with
+the cookie read through `Document.prototype` (R3); header values of visible ASCII, space and tab
+(R5); ASCII host only (R8); `HandoffRequest::from_query` and `denied_url` (R9); the 1 MiB limit in
+`FetchTransport` (R10); `PasskeyClient::for_browser`; the confirmation code (L9: Rust native, Rust
+for WebAssembly, JavaScript, the same five vectors in each); a wrong or missing `state` ignored at
+most 32 times (L12); `SecretAnswer`, `SecretString`, a grant that wipes itself, and
+`IdTokenSession` in `firebase-login` (L14); the account name on `register/options` (L7); the
+credential ID of a refused sign-in (L13); the texts of the answer page (L15); a redirect is
+`network` for every transport.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/client` | `cargo fmt --check`; clippy `-D warnings` native (`reqwest,handoff-code`) and for `wasm32-unknown-unknown` (`web,handoff-code`); `cargo test --features reqwest,handoff-code`: 76 tests (4 unit, 5 base URL, 39 client, 8 errors, 9 handoff, 11 with the real `reqwest` transport against a local server), 1 doctest ignored | passed |
+| `packages/desktop` | fmt, clippy `-D warnings`, `cargo test`: 22 tests; the example `handoff` builds | passed |
+| `packages/firebase` | fmt; clippy `-D warnings` with all features, without default features, and with `desktop` only; `cargo test --all-features`: 25 tests (2 unit, 9 client, 3 desktop, 2 emulator, 9 verify). The 2 emulator tests return at once without `FIREBASE_AUTH_EMULATOR_HOST`: **they did not test anything here** | passed |
+| `examples/wasm` | fmt, clippy for `wasm32-unknown-unknown`, `build.sh` | passed |
+| End to end (WASM) | `e2e/wasm.e2e.mjs`, 9 tests (2 new: the Laravel CSRF header with `document.cookie` shadowed by an element, to the page's own origin and not to another; an endless answer, an announced answer of 1 MiB + 1, exactly 1 MiB and 1 MiB + 1 against the real `fetch` response streams of Chromium) | passed |
+| End to end (handoff) | `e2e/passkey.e2e.mjs`, 9 tests; the desktop example (Rust) prints its confirmation code and the test compares it with the code the page computed with WebCrypto | passed |
+| Deliberate defects | 40 in this round, each restored afterwards. Client, unit (16): CSRF origin rule; header value rule; host rule; handoff path, token and port rules; `Debug` of a secret; the address check of an answer; the redirect policy of the builder; dot segments in a credential ID; bit order of the code; account name not sent; credential ID not attached, attached unchecked, attached on success; a redirect read as an answer. Client, in the browser (6): origin rule; cookie read from `document.cookie`; limit raised; announced size ignored; download not cancelled; limit off by one. Desktop (14): among them the state check, the bound of 32, cancel and deadline during a slow request, the callback path rule, escaping of each configured text, the grant not wiped. Firebase (4): refresh token not wiped; ID token in `Debug`; a wrong confirmation code; the ID-token-only finish | each made at least one test fail |
+| Earlier defects | The first builder of P4 recorded 13 unit and 4 end-to-end defects (commit `5d5eb78`); not repeated in this round | not re-executed |
+
+A fifth Firebase defect was first written wrongly (it printed the wiped wrapper, whose own `Debug`
+is already redacted, so nothing failed); it was replaced by one that prints the token itself.
+
+One end-to-end defect showed a fault in the test file: a failing handoff test left the desktop
+example running and the run never ended. The example processes are now stopped in the `after` hook.
+
+**Behaviour that changed for Rust callers.**
+
+- `PasskeyError` has a new public field `credential_id`, and `HandoffConfig` four (`page_title`,
+  `denied_text`, `invalid_text`, `success_note`): a struct literal without `..Default::default()`
+  (or without the new field, for the error) no longer compiles.
+- `web::laravel_csrf_headers` takes the client's base URL.
+- Any `3xx` answer is `network` (before: `server` or `invalid_response`, depending on the body).
+- A callback with a wrong `state` no longer ends the handoff at once (L12).
+- `HandoffGrant` implements `Drop`: its fields can be borrowed, not moved out.
+- `firebase-login`: the example `desktop_sign_in` needs the features `desktop` and `verify`; the
+  test files for the verifier are compiled only with `verify`.
+
+Not executed for P4: browsers other than Chromium (the response-stream path and the
+`Document.prototype` getter ran in Chromium only; the fallback without response streams never
+ran); Windows and macOS; the Firebase emulator; `packages/firebase` for Android.
+
+## Executed on 9 December 2026 (P5: Tauri plugin)
+
+Same machine and tree. P5 of [`functional-design-integration.md`](functional-design-integration.md)
+§8, with the points of a review of commit `8a67898` (F1 to F5, F7 to F10, F12 to F17; **F6 was not
+changed**, on instruction) and L2, L5, L7, L9, L13, L14 and L15.
+
+Built in this round: `begin_browser_sign_in` and `finish_browser_sign_in` (the confirmation code
+reaches the application before the wait); a sign-in of a page ends when its window is destroyed
+or its webview loads another page (F1); an accepted cancel wins over an answer that arrives at the
+same moment (F2); any redirect and any answer from another address is refused (F3); cancel and
+deadline are honoured during a slow request to the listener (F4); the code exchange is bounded to
+60 seconds (F5); Android aims the view intent at the default browser (F7); a failing `headers()`
+in the JavaScript side is a `PasskeyError` (F8); the browser is opened off the async runtime
+(F12); `support().browser` is false where nothing can open a browser (F13); `build_lenient()`
+(L5); `…_secret` methods (L14); `register` with `user` (L7); `credentialId` over the bridge (L13);
+the answer-page texts in the configuration (L15); `packages/tauri/README.md`.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/tauri` | fmt; clippy `--all-targets -D warnings`; `cargo test`: 66 tests (configuration, headers, the pending sign-in with its owner, cancel races, the lenient mode, the whole browser sign-in against a local server with the opener replaced), 2 doctests ignored | passed |
+| `packages/tauri` for Android | `cargo check --target aarch64-linux-android` with the NDK's clang | passed |
+| `packages/tauri/android` | Gradle `testDebugUnitTest assembleRelease`: 9 Kotlin unit tests (error mapping, choice of the browser package) | passed |
+| `examples/tauri/src-tauri` | fmt, clippy, `cargo test`: 6 tests through Tauri's real IPC and permission checks with a mock window (a command without permission is refused; the Rust API needs none; the page gets the code before it waits; a sign-in ends when its window or page goes) | passed |
+| `packages/js` | TypeScript strict; Vitest: 173 tests in 7 files; `npm run build`, `check:dist` (24 files), `build:dropin`, `check:dropin` (`passkey.js`, 19 124 bytes); the three example bundles, among them the new `build:tauri-example` | passed |
+| `packages/android` | Gradle unit tests and release build (unchanged code) | passed |
+| Deliberate defects | 29 in this round, each restored afterwards. Plugin, Rust (17), among them: owner not checked on cancel; cancel lost against a simultaneous answer; answer from another address accepted; exchange without limit; lenient mode answering as if configured; `support` true without an opener; the opener run on the runtime; the callback path rule; the configured page texts not passed on. Kotlin (1): the app's own package chosen as browser. Example, IPC (2). JavaScript (8, Vitest), among them: code format unchecked, no cancel after a failed finish, `headers()` failure passed on raw, `user` not sent, `credentialId` not copied, the code vectors. End to end (1): another prefix in the JavaScript derivation of the code | each made at least one test fail |
+| Earlier defects | The first builder of P5 recorded 15 (commit `8a67898`); not repeated in this round | not re-executed |
+
+`tools/verify.sh` as a whole (with `NODE_PATH`, `ANDROID_HOME`, `CC_aarch64_linux_android` and
+`CARGO_INCREMENTAL=0` set), on the final tree: **38 passed, 2 did not run, 0 failed.** Not run:
+PHPStan (not installed) and the Firebase end-to-end test (no emulator). The run before it failed
+in one step, `tauri example: tests`, with "No space left on device" while linking (the disk of the
+machine was full); after removing the incremental build caches of this tree the whole script was
+run again with the result above. The script gained three things in this round: the bundle of the
+Tauri example, the feature `handoff-code` in the client's steps (so the code vectors run), and a
+build of `firebase-login` without the feature `verify`.
+
+**Never executed for P5.**
+
+- A real Tauri window on any system; a real launch of the system browser; the plugin inside an
+  installed application.
+- **That a window's `Destroyed` event and a page load reach the plugin's cancel.** Tauri's mock
+  runtime delivers neither, so the tests call `cancel_browser_sign_in_of_window` and
+  `cancel_browser_sign_in_of_webview` themselves. The wiring (`on_event`, `on_page_load`) compiles
+  and is two lines, but it never ran.
+- Credential Manager on a device or emulator; the choice of the default browser on a device
+  (`BrowserChoice.pick` is unit-tested, `resolveActivity` and the `<queries>` entry are not).
+- iOS (no build here; `support().browser` there follows a table test only).
+- Windows and macOS.
+- **U1 UNKNOWN** — whether Android keeps serving the loopback while backgrounded and whether
+  Chrome on Android allows https → http://127.0.0.1 navigation.
+
+**Review.** The points F1 to F17 came from an independent review of commit `8a67898`; the fixes of
+this round were not reviewed again.
+
+**Open points of P4 and P5.**
+
+| Point | Severity | Status |
+|---|---|---|
+| F6 of the plugin review was left as it is, on instruction; a decision is pending | UNKNOWN | REPORTED |
+| The wiring of the window and page-load events to the cancel never ran (see above) | MEDIUM | REPORTED |
+| The texts of the answer page are escaped but not otherwise checked (length, control characters), like `successText` before | LOW | REPORTED |
+| The code exchange cannot be cancelled; after a closed window it runs to its end (at most 60 s) and its answer is dropped | LOW | REPORTED |
+| `http_client` (an already built client) cannot be refused when it follows redirects; only the answer is refused | LOW | REPORTED |
+| Android: with no default browser the view intent has no target, and an app that claims the handoff page's address may take it | LOW | REPORTED |
+| Wiping of secrets covers the types' own buffers only, not copies in the HTTP stack, the JSON parser or the webview | INFORMATIONAL | REPORTED |
+| The open point below about L7 and L13 in the Rust client and the Tauri plugin is resolved by this round | LOW | RESOLVED |
+
 ## Executed on 27 November 2026 (before v0.1.1)
 
 Machine: Windows x64, PHP 8.5.3, Node 24.14.0.

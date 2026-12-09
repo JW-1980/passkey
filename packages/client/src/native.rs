@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use zeroize::Zeroize;
+
 use crate::{Method, Request, Response, Transport, TransportError};
 
 /// Largest answer the transport reads. The contract's answers are small.
@@ -24,8 +26,26 @@ impl ReqwestTransport {
         Ok(Self { http })
     }
 
-    /// With the application's own client (its TLS settings, proxy, pinning). The application is
-    /// then responsible for not following redirects to other hosts.
+    /// With the application's own client settings (TLS, proxy, pinning), given as a builder so
+    /// that the transport itself can switch redirects off (`redirect::Policy::none()`) before the
+    /// client is built. Prefer this over [`with_client`](Self::with_client).
+    pub fn with_client_builder(builder: reqwest::ClientBuilder) -> Result<Self, TransportError> {
+        let http = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| TransportError(e.without_url().to_string()))?;
+        Ok(Self { http })
+    }
+
+    /// With the application's own, already built client (its TLS settings, proxy, pinning).
+    ///
+    /// **The client must not follow redirects** (`redirect::Policy::none()`). A built client does
+    /// not show its redirect policy, so this cannot be checked beforehand. What the transport
+    /// does: an answer that arrived from another address than the one requested (a redirect was
+    /// followed) is refused as a transport error and its body is not read. By then the request,
+    /// with the caller's headers, has already gone to the other address; `reqwest` itself drops
+    /// `Authorization` and `Cookie` when the host changes, other headers (a CSRF token) travel
+    /// along. Use [`with_client_builder`](Self::with_client_builder) to rule this out.
     pub fn with_client(http: reqwest::Client) -> Self {
         Self { http }
     }
@@ -39,7 +59,9 @@ impl Transport for ReqwestTransport {
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
         };
-        let mut builder = self.http.request(method, &request.url);
+        let requested = reqwest::Url::parse(&request.url)
+            .map_err(|_| TransportError("the address is not a URL".into()))?;
+        let mut builder = self.http.request(method, requested.clone());
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
@@ -50,6 +72,12 @@ impl Transport for ReqwestTransport {
             .send()
             .await
             .map_err(|e| TransportError(e.without_url().to_string()))?;
+        if *response.url() != requested {
+            // Only possible with an application's client that follows redirects.
+            return Err(TransportError(
+                "the answer came from another address (a redirect was followed)".into(),
+            ));
+        }
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
         while let Some(chunk) = response
@@ -58,13 +86,22 @@ impl Transport for ReqwestTransport {
             .map_err(|e| TransportError(e.without_url().to_string()))?
         {
             if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+                bytes.zeroize();
                 return Err(TransportError("the answer is too large".into()));
             }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(Response {
-            status,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        })
+        // The body can be a session. Valid UTF-8 becomes the text without a copy; otherwise the
+        // bytes are wiped once the text with replacement characters exists.
+        let body = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                let mut bytes = error.into_bytes();
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                bytes.zeroize();
+                text
+            }
+        };
+        Ok(Response { status, body })
     }
 }

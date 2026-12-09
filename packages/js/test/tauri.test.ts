@@ -204,6 +204,125 @@ describe('tauriPasskeys', () => {
     expect(error.code).toBe('invalid_response');
   });
 
+  it('passes the account name of a registration on only when it is given', async () => {
+    const { invoke, calls } = fakeInvoke({ 'plugin:passkey|register': SUMMARY });
+    const passkeys = tauriPasskeys(invoke);
+
+    await passkeys.register({ name: 'Laptop', user: { name: 'ada@example.com', displayName: 'Ada' } });
+    await passkeys.register({ user: { name: 'ada' } });
+    await passkeys.register({ name: 'Laptop' });
+    await passkeys.register();
+
+    expect(calls.map((c) => c.args)).toEqual([
+      { name: 'Laptop', user: { name: 'ada@example.com', displayName: 'Ada' } },
+      { user: { name: 'ada' } },
+      { name: 'Laptop' },
+      {},
+    ]);
+  });
+
+  it('gives the confirmation code before it waits for the browser', async () => {
+    const order: string[] = [];
+    const { invoke, calls } = fakeInvoke({
+      'plugin:passkey|begin_browser_sign_in': () => {
+        order.push('begin');
+        return { confirmationCode: '6W58-LQ43' };
+      },
+      'plugin:passkey|finish_browser_sign_in': () => {
+        order.push('finish');
+        return { token: 't' };
+      },
+    });
+
+    const session = await tauriPasskeys(invoke).signInWithBrowser({ onCode: (code) => order.push(`code ${code}`) });
+
+    expect(session).toEqual({ token: 't' });
+    expect(order).toEqual(['begin', 'code 6W58-LQ43', 'finish']);
+    expect(calls.map((c) => [c.command, c.args])).toEqual([
+      ['plugin:passkey|begin_browser_sign_in', undefined],
+      ['plugin:passkey|finish_browser_sign_in', undefined],
+    ]);
+  });
+
+  it('without onCode a browser sign-in stays one command', async () => {
+    const { invoke, calls } = fakeInvoke({ 'plugin:passkey|browser_sign_in': { token: 't' } });
+    await tauriPasskeys(invoke).signInWithBrowser();
+    await tauriPasskeys(invoke).signInWithBrowser({});
+    expect(calls.map((c) => c.command)).toEqual(['plugin:passkey|browser_sign_in', 'plugin:passkey|browser_sign_in']);
+  });
+
+  it('ends the sign-in when the code cannot be read or shown', async () => {
+    for (const begun of [{}, { confirmationCode: 5 }, { confirmationCode: '<b>x</b>' }, { confirmationCode: '6W58LQ43' }, null]) {
+      const { invoke, calls } = fakeInvoke({
+        'plugin:passkey|begin_browser_sign_in': begun,
+        'plugin:passkey|cancel_browser_sign_in': true,
+        'plugin:passkey|finish_browser_sign_in': { token: 't' },
+      });
+      let shown = 0;
+      const error = await failure(tauriPasskeys(invoke).signInWithBrowser({ onCode: () => (shown += 1) }));
+      expect(error.code).toBe('invalid_response');
+      expect(shown).toBe(0);
+      expect(calls.map((c) => c.command)).toEqual(['plugin:passkey|begin_browser_sign_in', 'plugin:passkey|cancel_browser_sign_in']);
+    }
+
+    const cause = new Error('no element');
+    const { invoke, calls } = fakeInvoke({
+      'plugin:passkey|begin_browser_sign_in': { confirmationCode: '6W58-LQ43' },
+      'plugin:passkey|cancel_browser_sign_in': rejecting('not allowed'),
+      'plugin:passkey|finish_browser_sign_in': { token: 't' },
+    });
+    const error = await failure(
+      tauriPasskeys(invoke).signInWithBrowser({
+        onCode: () => {
+          throw cause;
+        },
+      }),
+    );
+    expect(error.code).toBe('unknown');
+    expect(error.cause).toBe(cause);
+    expect(calls.map((c) => c.command)).toEqual(['plugin:passkey|begin_browser_sign_in', 'plugin:passkey|cancel_browser_sign_in']);
+
+    // A refusal of begin (busy, not allowed) is passed on and nothing more is called.
+    const busy = fakeInvoke({ 'plugin:passkey|begin_browser_sign_in': rejecting({ code: 'unknown', message: 'Busy.', serverCode: 'busy' }) });
+    const refused = await failure(tauriPasskeys(busy.invoke).signInWithBrowser({ onCode: () => undefined }));
+    expect(refused.serverCode).toBe('busy');
+    expect(busy.calls).toHaveLength(1);
+  });
+
+  it('a failing headers function is a PasskeyError and nothing is called', async () => {
+    const cause = new Error('the session store is locked');
+    for (const headers of [
+      () => {
+        throw cause;
+      },
+      () => Promise.reject(cause),
+    ]) {
+      const { invoke, calls } = fakeInvoke({ 'plugin:passkey|list': [SUMMARY], 'plugin:passkey|sign_in': {}, 'plugin:passkey|register': SUMMARY });
+      const passkeys = tauriPasskeys(invoke, { headers });
+      for (const run of [() => passkeys.list(), () => passkeys.signIn(), () => passkeys.register(), () => passkeys.rename('a', 'b'), () => passkeys.remove('a')]) {
+        const error = await failure(run());
+        expect(error.code).toBe('unknown');
+        expect(error.cause).toBe(cause);
+      }
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('keeps the credentialId of a failed sign-in, and only when it is an ID', async () => {
+    const refusal = (credentialId: unknown) =>
+      fakeInvoke({
+        'plugin:passkey|sign_in': rejecting({ code: 'server', message: 'Unknown.', status: 401, serverCode: 'unknown_credential', credentialId }),
+      }).invoke;
+
+    const known = await failure(tauriPasskeys(refusal('Y3JlZC0x_-')).signIn());
+    expect(known).toMatchObject({ code: 'server', status: 401, serverCode: 'unknown_credential', credentialId: 'Y3JlZC0x_-' });
+
+    for (const bad of ['', 'has space', 'a+b', 'a/b=', 5, null, 'A'.repeat(1401)]) {
+      expect((await failure(tauriPasskeys(refusal(bad)).signIn())).credentialId).toBeUndefined();
+    }
+    expect((await failure(tauriPasskeys(refusal('A'.repeat(1400))).signIn())).credentialId).toHaveLength(1400);
+  });
+
   it('cancelBrowserSignIn is false unless the plugin says a sign-in was waiting', async () => {
     for (const answer of [false, null, 'true', 1]) {
       const { invoke } = fakeInvoke({ 'plugin:passkey|cancel_browser_sign_in': answer });

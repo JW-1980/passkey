@@ -1,4 +1,5 @@
 import { PasskeyError } from './errors.js';
+export { handoffConfirmationCode } from './handoff-code.js';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /**
  * Reads the desktop app's handoff request from the address of the browser page: `challenge`,

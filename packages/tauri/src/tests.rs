@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use crate::test_support::{visit, FakeServer, Opened, Visit};
-use crate::{Builder, ErrorCode, Headers, PasskeyExt, Support, DETAIL_DENIED};
+use crate::{
+    Builder, ErrorCode, Headers, PasskeyExt, Support, DETAIL_DENIED, DETAIL_INVALID_CONFIGURATION,
+};
 
 fn app(file: Option<Value>, builder: Builder) -> tauri::Result<tauri::App<MockRuntime>> {
     let mut context = mock_context(noop_assets());
@@ -212,4 +214,194 @@ async fn the_rust_api_manages_passkeys_with_the_applications_http_client() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Unsupported);
     assert_eq!(server.requests().len(), 3);
+}
+
+fn lenient_app(file: Option<Value>, builder: Builder) -> tauri::Result<tauri::App<MockRuntime>> {
+    let mut context = mock_context(noop_assets());
+    if let Some(file) = file {
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("passkey".to_owned(), file);
+    }
+    mock_builder()
+        .plugin(builder.build_lenient())
+        .build(context)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lenient_plugin_starts_with_any_configuration_and_answers_a_configuration_error() {
+    let opened = Arc::new(Mutex::new(0));
+    let builder = || {
+        let opened = opened.clone();
+        Builder::new().opener(move |_| {
+            *opened.lock().unwrap() += 1;
+            Ok(())
+        })
+    };
+    for (file, reason) in [
+        (None, "`baseUrl` is missing"),
+        (
+            Some(json!({ "baseUrl": "http://app.example/passkey" })),
+            "`baseUrl`",
+        ),
+        (
+            Some(
+                json!({ "baseUrl": "https://app.example/passkey", "handoffPage": "javascript:alert(1)" }),
+            ),
+            "`handoffPage`",
+        ),
+        (
+            Some(
+                json!({ "baseUrl": "https://app.example/passkey", "handofPage": "https://app.example/x" }),
+            ),
+            "plugins.passkey",
+        ),
+        (Some(json!({ "baseUrl": 5 })), "plugins.passkey"),
+        (Some(json!("not an object")), "plugins.passkey"),
+    ] {
+        let app = lenient_app(file.clone(), builder())
+            .unwrap_or_else(|e| panic!("the application must start with {file:?}: {e}"));
+        let passkey = app.passkey();
+
+        let why = passkey.configuration().unwrap_err().to_string();
+        assert!(why.contains(reason), "{why}");
+        assert_eq!(
+            passkey.support().await,
+            Support {
+                native: false,
+                browser: false
+            }
+        );
+        assert!(!passkey.cancel_browser_sign_in());
+        assert!(!passkey.cancel_browser_sign_in_of_window("main"));
+        let headers = Headers::new();
+        let errors = [
+            passkey.browser_sign_in().await.unwrap_err(),
+            passkey.browser_sign_in_secret().await.unwrap_err(),
+            passkey.begin_browser_sign_in().await.unwrap_err(),
+            passkey.finish_browser_sign_in().await.unwrap_err(),
+            passkey.sign_in(&headers).await.unwrap_err(),
+            passkey.sign_in_secret(&headers).await.unwrap_err(),
+            passkey.register(None, &headers).await.unwrap_err(),
+            passkey.list(&headers).await.unwrap_err(),
+            passkey.rename("a", "b", &headers).await.unwrap_err(),
+            passkey.remove("a", &headers).await.unwrap_err(),
+            passkey.create(json!({})).await.unwrap_err(),
+            passkey.get(json!({})).await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.code, ErrorCode::Unknown);
+            assert_eq!(
+                error.server_code.as_deref(),
+                Some(DETAIL_INVALID_CONFIGURATION)
+            );
+            assert!(error.message.contains(reason), "{}", error.message);
+        }
+    }
+    assert_eq!(*opened.lock().unwrap(), 0, "no browser was opened");
+
+    // The same registration with the same configurations stops a strict application.
+    assert!(app(None, Builder::new()).is_err());
+    assert!(app(Some(json!({ "baseUrl": 5 })), Builder::new()).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lenient_plugin_with_a_valid_configuration_works_as_the_strict_one() {
+    let server = FakeServer::start();
+    let (builder, _) = browser(&server, Visit::Approve);
+    let app = lenient_app(
+        Some(
+            json!({ "baseUrl": server.base, "handoffPage": "https://app.example/desktop-sign-in" }),
+        ),
+        builder,
+    )
+    .unwrap();
+    assert_eq!(
+        app.passkey().configuration().unwrap().base_url(),
+        server.base
+    );
+    assert_eq!(app.passkey().settings().base_url(), server.base);
+    assert!(app.passkey().support().await.browser);
+    let session = app.passkey().browser_sign_in().await.unwrap();
+    assert_eq!(session["token"], "session-token-1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rust_api_gives_the_confirmation_code_before_it_waits_and_the_session_as_a_secret() {
+    let server = FakeServer::start();
+    let (builder, opened) = browser(&server, Visit::Approve);
+    let app = app(
+        Some(
+            json!({ "baseUrl": server.base, "handoffPage": "https://app.example/desktop-sign-in" }),
+        ),
+        builder,
+    )
+    .unwrap();
+
+    let begun = app.passkey().begin_browser_sign_in().await.unwrap();
+    let state = Opened::parse(&opened.lock().unwrap()[0]).state;
+    assert_eq!(
+        begun.confirmation_code,
+        passkey_desktop::confirmation_code(&state)
+    );
+    let session = app.passkey().finish_browser_sign_in_secret().await.unwrap();
+    assert_eq!(session.text("/token").unwrap().expose(), "session-token-1");
+    assert_eq!(format!("{session:?}"), "SecretAnswer(<redacted>)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_client_given_as_a_builder_follows_no_redirect() {
+    let target = FakeServer::start();
+    let location = format!("{}/passkeys", target.base);
+    let server = FakeServer::start_with(move |_| Some((302, location.clone())));
+    let mut defaults = reqwest::header::HeaderMap::new();
+    defaults.insert("x-app", reqwest::header::HeaderValue::from_static("pinned"));
+    let app = app(
+        None,
+        Builder::new().base_url(&server.base).http_client_builder(
+            reqwest::Client::builder()
+                .default_headers(defaults)
+                .redirect(reqwest::redirect::Policy::limited(5)),
+        ),
+    )
+    .unwrap();
+    let headers = Headers::from([("Authorization".to_owned(), "Bearer app-token".to_owned())]);
+
+    let error = app.passkey().list(&headers).await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(server.requests()[0].header("x-app"), ["pinned"]);
+    assert!(
+        target.requests().is_empty(),
+        "the request must not travel on"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_texts_of_the_answer_page_come_from_the_file_and_the_builder() {
+    let app = app(
+        Some(json!({
+            "baseUrl": "https://app.example/passkey",
+            "pageTitle": "Aanmelden",
+            "deniedText": "Geweigerd.",
+            "invalidText": "from the file",
+            "successNote": "U bent in deze browser weer afgemeld."
+        })),
+        Builder::new()
+            .invalid_text("Ongeldig of verlopen.")
+            .page_title("Titel")
+            .denied_text("Nee.")
+            .success_note("Afgemeld."),
+    )
+    .unwrap();
+    let handoff = &app.passkey().settings().handoff;
+    assert_eq!(handoff.page_title, "Titel");
+    assert_eq!(handoff.denied_text.as_deref(), Some("Nee."));
+    assert_eq!(
+        handoff.invalid_text.as_deref(),
+        Some("Ongeldig of verlopen.")
+    );
+    assert_eq!(handoff.success_note.as_deref(), Some("Afgemeld."));
 }

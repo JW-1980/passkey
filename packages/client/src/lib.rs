@@ -14,16 +14,25 @@
 //!
 //! ```ignore
 //! // In a browser (WASM):
-//! let passkeys = passkey_client::web::browser_client("/passkey")?;
+//! let passkeys = passkey_client::PasskeyClient::for_browser("/passkey")?;
 //! let session: serde_json::Value = passkeys.sign_in().await?;
 //! ```
+//!
+//! **Secrets.** The answer to a sign-in is the application's session. Besides the
+//! [`serde_json::Value`] forms, [`PasskeyClient::sign_in_secret`] and
+//! [`PasskeyClient::exchange_handoff_secret`] return a [`SecretAnswer`]: wiped from memory on
+//! drop, not `Clone`, and silent in `Debug`.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod authenticator;
 mod base_url;
 mod client;
+#[cfg_attr(not(all(feature = "web", target_arch = "wasm32")), allow(dead_code))]
+mod csrf;
 mod error;
+mod handoff;
+mod secret;
 mod transport;
 
 #[cfg(all(feature = "reqwest", not(target_arch = "wasm32")))]
@@ -33,6 +42,9 @@ pub mod web;
 
 pub use authenticator::{Authenticator, NoAuthenticator};
 pub use base_url::BaseUrl;
-pub use client::{Ceremony, HandoffRequest, HeaderProvider, PasskeyClient, PasskeySummary};
+pub use client::{
+    AccountName, Ceremony, HandoffRequest, HeaderProvider, PasskeyClient, PasskeySummary,
+};
 pub use error::{ConfigError, ErrorCode, PasskeyError};
+pub use secret::{SecretAnswer, SecretString};
 pub use transport::{Method, Request, Response, Transport, TransportError};

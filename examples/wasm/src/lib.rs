@@ -34,6 +34,16 @@ impl Passkeys {
         Ok(Self { client })
     }
 
+    /// For a server with a Laravel cookie session: the `XSRF-TOKEN` cookie is echoed as
+    /// `X-XSRF-TOKEN`, and only to the page's own origin. This is all a Laravel page needs.
+    #[wasm_bindgen(js_name = forLaravel)]
+    pub fn for_laravel(base_url: &str) -> Result<Passkeys, JsValue> {
+        let client = PasskeyClient::for_browser(base_url)
+            .map_err(|error| js_error(&PasskeyError::new(ErrorCode::Unknown, error.to_string())))?
+            .with_laravel_csrf();
+        Ok(Self { client })
+    }
+
     /// Whether this browser can use passkeys.
     #[wasm_bindgen(js_name = isSupported)]
     pub async fn is_supported(&self) -> bool {

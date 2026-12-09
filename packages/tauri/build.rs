@@ -8,6 +8,8 @@ const COMMANDS: &[&str] = &[
     "rename",
     "remove",
     "browser_sign_in",
+    "begin_browser_sign_in",
+    "finish_browser_sign_in",
     "cancel_browser_sign_in",
     "create",
     "get",

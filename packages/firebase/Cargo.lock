@@ -373,6 +373,7 @@ dependencies = [
  "sha2",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -957,6 +958,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

@@ -6,10 +6,17 @@
 //!    the loopback address with a single-use code.
 //! 4. Redeems the code at the hub for a custom token, and the custom token at Firebase for a
 //!    session that belongs to the app.
+//!
+//! The hub serves the two handoff routes only when its deployment enables the handoff explicitly
+//! (`passkey.handoff.enabled`, also in Firebase mode); otherwise the exchange answers `404` and
+//! this sign-in fails with the hub's error.
+//!
+//! While the person is in the browser, show [`DesktopSignIn::confirmation_code`]: the approval
+//! page shows the same code (`docs/protocol.md`, *Confirmation code*).
 
 use passkey_desktop::{CancelHandle, Handoff, HandoffConfig};
 
-use crate::{Error, FirebaseClient, HubClient, Session};
+use crate::{Error, FirebaseClient, HubClient, IdTokenSession, Session};
 
 /// A started desktop sign-in. Call [`authorize_url`](Self::authorize_url), open it in the system
 /// browser, then [`finish`](Self::finish).
@@ -51,6 +58,22 @@ impl DesktopSignIn {
             .exchange_handoff(&grant.code, &grant.code_verifier)
             .await?;
         firebase.sign_in_with_custom_token(&custom.0).await
+    }
+
+    /// Like [`finish`](Self::finish), but keeps only the ID token; the refresh token is wiped.
+    pub async fn finish_id_token_only(
+        self,
+        hub: &HubClient,
+        firebase: &FirebaseClient,
+    ) -> Result<IdTokenSession, Error> {
+        Ok(self.finish(hub, firebase).await?.into_id_token_only())
+    }
+
+    /// The code the app shows next to the browser, so the person can compare it with the code on
+    /// the approval page (`docs/protocol.md`, *Confirmation code*). Show it before
+    /// [`finish`](Self::finish).
+    pub fn confirmation_code(&self) -> String {
+        self.handoff.confirmation_code()
     }
 }
 

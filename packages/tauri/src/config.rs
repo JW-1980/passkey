@@ -34,10 +34,21 @@ pub struct Config {
     pub callback_path: Option<String>,
     /// How long a browser sign-in waits, 10 to 900 seconds. Default 300.
     pub timeout_seconds: Option<u64>,
+    /// Title of the page the browser tab shows after the redirect. Default `Sign-in`.
+    pub page_title: Option<String>,
     /// What the browser tab shows after a successful redirect.
     pub success_text: Option<String>,
-    /// What the browser tab shows after a declined or invalid redirect.
+    /// What the browser tab shows after a declined or invalid redirect, when `deniedText` or
+    /// `invalidText` is not set.
     pub failure_text: Option<String>,
+    /// What the browser tab shows after the person declined. Default: `failureText`.
+    pub denied_text: Option<String>,
+    /// What the browser tab shows for a request that is not a valid answer of this sign-in (for
+    /// example a link of an earlier, expired sign-in). Default: `failureText`.
+    pub invalid_text: Option<String>,
+    /// An extra sentence below `successText`, for example "You have been signed out in this
+    /// browser again." Default: none.
+    pub success_note: Option<String>,
 }
 
 /// The configuration is not acceptable. The application does not start with it.
@@ -83,13 +94,15 @@ impl Settings {
             .callback_path
             .or(file.callback_path)
             .unwrap_or(defaults.callback_path);
+        // The rule of the server and of the browser clients, which build the decline address
+        // from this path: nothing that could continue the host or start a query.
         if !callback_path.starts_with('/')
-            || callback_path
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '\\'))
+            || !callback_path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-'))
         {
             return Err(ConfigError(
-                "`callbackPath` must start with '/' and hold no query, fragment or whitespace"
+                "`callbackPath` must start with '/' and hold only letters, digits, '/', '_' and '-'"
                     .into(),
             ));
         }
@@ -112,6 +125,13 @@ impl Settings {
             handoff: HandoffConfig {
                 callback_path,
                 timeout: Duration::from_secs(seconds),
+                page_title: overrides
+                    .page_title
+                    .or(file.page_title)
+                    .unwrap_or(defaults.page_title),
+                denied_text: overrides.denied_text.or(file.denied_text),
+                invalid_text: overrides.invalid_text.or(file.invalid_text),
+                success_note: overrides.success_note.or(file.success_note),
                 success_text: overrides
                     .success_text
                     .or(file.success_text)
@@ -187,6 +207,10 @@ mod tests {
             settings.handoff.failure_text,
             HandoffConfig::default().failure_text
         );
+        assert_eq!(settings.handoff.page_title, "Sign-in");
+        assert_eq!(settings.handoff.denied_text, None);
+        assert_eq!(settings.handoff.invalid_text, None);
+        assert_eq!(settings.handoff.success_note, None);
     }
 
     #[test]
@@ -197,8 +221,12 @@ mod tests {
                 "handoffPage": "https://app.example/#/desktop-sign-in",
                 "callbackPath": "/done",
                 "timeoutSeconds": 60,
+                "pageTitle": "Aanmelden",
                 "successText": "Ingelogd.",
-                "failureText": "Mislukt."
+                "failureText": "Mislukt.",
+                "deniedText": "Geweigerd.",
+                "invalidText": "Ongeldig of verlopen.",
+                "successNote": "U bent in deze browser weer afgemeld."
             }))),
             Config::default(),
         )
@@ -211,6 +239,16 @@ mod tests {
         assert_eq!(settings.handoff.timeout, Duration::from_secs(60));
         assert_eq!(settings.handoff.success_text, "Ingelogd.");
         assert_eq!(settings.handoff.failure_text, "Mislukt.");
+        assert_eq!(settings.handoff.page_title, "Aanmelden");
+        assert_eq!(settings.handoff.denied_text.as_deref(), Some("Geweigerd."));
+        assert_eq!(
+            settings.handoff.invalid_text.as_deref(),
+            Some("Ongeldig of verlopen.")
+        );
+        assert_eq!(
+            settings.handoff.success_note.as_deref(),
+            Some("U bent in deze browser weer afgemeld.")
+        );
     }
 
     #[test]
@@ -350,6 +388,12 @@ mod tests {
             "/call back",
             "/callback#x",
             "/a\r\nb",
+            "/a.b",
+            "/a%2Fb",
+            "/@evil.example",
+            "/a\\b",
+            "/caf\u{e9}",
+            "/a:b",
         ] {
             let overrides = Config {
                 base_url: Some("https://app.example/passkey".into()),
@@ -357,6 +401,14 @@ mod tests {
                 ..Config::default()
             };
             assert!(error(None, overrides).contains("`callbackPath`"), "{bad:?}");
+        }
+        for good in ["/", "/callback", "/app/done_1-2"] {
+            let overrides = Config {
+                base_url: Some("https://app.example/passkey".into()),
+                callback_path: Some(good.into()),
+                ..Config::default()
+            };
+            assert!(Settings::resolve(None, overrides).is_ok(), "{good:?}");
         }
     }
 

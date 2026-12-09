@@ -5,7 +5,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{Error, FirebaseConfig, Session};
+use crate::{Error, FirebaseConfig, IdTokenSession, Session};
 
 /// A credential of an identity provider, for [`FirebaseClient::sign_in_with_idp`].
 #[derive(Clone, Debug)]
@@ -92,6 +92,18 @@ impl FirebaseClient {
             )
             .await?;
         session(answer.id_token, answer.refresh_token, &answer.expires_in)
+    }
+
+    /// Like [`sign_in_with_custom_token`](Self::sign_in_with_custom_token), but keeps only the ID
+    /// token: the refresh token Firebase sends is overwritten with zeros and never handed out.
+    pub async fn sign_in_with_custom_token_id_only(
+        &self,
+        custom_token: &str,
+    ) -> Result<IdTokenSession, Error> {
+        Ok(self
+            .sign_in_with_custom_token(custom_token)
+            .await?
+            .into_id_token_only())
     }
 
     /// Signs in with email and password. Prefer the browser handoff in apps, where Firebase's

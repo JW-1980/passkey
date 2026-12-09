@@ -72,7 +72,7 @@ impl fmt::Display for ErrorCode {
 /// A failed passkey action. `message` is English and written for developers and logs;
 /// applications show their own text per [`ErrorCode`].
 ///
-/// Serializes as `{ "code", "message", "status"?, "serverCode"? }`, the shape the JavaScript
+/// Serializes as `{ "code", "message", "status"?, "serverCode"?, "credentialId"? }`, the shape the JavaScript
 /// client reads from a bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +88,11 @@ pub struct PasskeyError {
     /// of a local failure (`denied`, `timeout`, `busy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_code: Option<String>,
+    /// The ID of the passkey the person chose, when a sign-in failed after the authenticator
+    /// answered (for example `unknown_credential`: the application can tell which passkey to
+    /// remove from the device). Base64url, 1 to 1400 characters; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
 }
 
 impl PasskeyError {
@@ -98,7 +103,22 @@ impl PasskeyError {
             message: message.into(),
             status: None,
             server_code: None,
+            credential_id: None,
         }
+    }
+
+    /// The same error, knowing which passkey the person chose. Anything that is not an ID
+    /// (base64url, 1 to 1400 characters) is left out, as in the JavaScript client.
+    pub fn with_credential_id(mut self, credential_id: Option<&str>) -> Self {
+        self.credential_id = credential_id
+            .filter(|id| {
+                (1..=1400).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .map(str::to_owned);
+        self
     }
 
     /// Adds a detail code (see [`PasskeyError::server_code`]).
@@ -118,6 +138,7 @@ impl PasskeyError {
                 .unwrap_or_else(|| format!("The server answered with status {status}.")),
             status: Some(status),
             server_code,
+            credential_id: None,
         }
     }
 

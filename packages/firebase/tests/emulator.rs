@@ -1,5 +1,6 @@
 //! Against a running Firebase Auth emulator (`FIREBASE_AUTH_EMULATOR_HOST`, project
 //! `FIREBASE_PROJECT_ID`, default `demo-passkey-test`). Skipped without the variable.
+#![cfg(feature = "verify")]
 mod common;
 
 use common::{now, unsigned_jwt};

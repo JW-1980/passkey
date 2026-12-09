@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the begin_browser_sign_in command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-begin-browser-sign-in",
+          "markdownDescription": "Enables the begin_browser_sign_in command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the begin_browser_sign_in command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-begin-browser-sign-in",
+          "markdownDescription": "Denies the begin_browser_sign_in command without any pre-configured scope."
+        },
+        {
           "description": "Enables the browser_sign_in command without any pre-configured scope.",
           "type": "string",
           "const": "allow-browser-sign-in",
@@ -329,6 +341,18 @@
           "type": "string",
           "const": "deny-create",
           "markdownDescription": "Denies the create command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the finish_browser_sign_in command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-finish-browser-sign-in",
+          "markdownDescription": "Enables the finish_browser_sign_in command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the finish_browser_sign_in command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-finish-browser-sign-in",
+          "markdownDescription": "Denies the finish_browser_sign_in command without any pre-configured scope."
         },
         {
           "description": "Enables the get command without any pre-configured scope.",
@@ -415,10 +439,10 @@
           "markdownDescription": "Denies the support command without any pre-configured scope."
         },
         {
-          "description": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`",
+          "description": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`"
+          "markdownDescription": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`"
         }
       ]
     }

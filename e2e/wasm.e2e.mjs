@@ -301,6 +301,118 @@ test('errors cross from Rust as { code, message, status, serverCode }, and a bad
   await done();
 });
 
+test('the Laravel CSRF token goes to the page\'s own origin only, also when the markup shadows document.cookie', async () => {
+  const { page, requests, done } = await visitor();
+
+  const result = await page.evaluate(async () => {
+    const { Passkeys } = await import('/wasm/pkg/passkey_wasm_example.js');
+    document.cookie = 'XSRF-TOKEN=abc%3D%3D; path=/';
+    // An element named `cookie` takes the place of `document.cookie`.
+    const form = document.createElement('form');
+    form.name = 'cookie';
+    document.body.append(form);
+    const quiet = (promise) => promise.catch(() => undefined);
+    await quiet(Passkeys.forLaravel('/passkey').signIn());
+    // The page's content security policy lets no request leave for another origin, so what the
+    // client hands to `fetch` for one is recorded instead.
+    const realFetch = window.fetch;
+    const elsewhere = [];
+    window.fetch = async (url, init) => {
+      elsewhere.push({ url, headers: Object.keys(init.headers).map((name) => name.toLowerCase()) });
+      return new Response('{"error":{"code":"unauthenticated","message":"No."}}', { status: 401 });
+    };
+    try {
+      await quiet(Passkeys.forLaravel('https://other.example/passkey').signIn());
+      await quiet(Passkeys.forLaravel(`${location.origin}/passkey`).signIn());
+    } finally {
+      window.fetch = realFetch;
+    }
+    return { shadowed: typeof document.cookie !== 'string', elsewhere };
+  });
+  assert.equal(result.shadowed, true, 'the test page really shadows document.cookie');
+
+  // Same origin, over the real network: the decoded cookie value is the header.
+  const own = requests.filter((r) => r.url() === `${ORIGIN}/passkey/login/options`);
+  assert.equal(own.length, 1);
+  assert.equal(own[0].headers()['x-xsrf-token'], 'abc==');
+  // Another origin: no token. The same client code with the page's origin written out: token.
+  assert.deepEqual(
+    result.elsewhere.map(({ url, headers }) => [url, headers.includes('x-xsrf-token')]),
+    [
+      ['https://other.example/passkey/login/options', false],
+      [`${ORIGIN}/passkey/login/options`, true],
+    ],
+  );
+  await done();
+});
+
+test('an answer of more than 1 MiB is refused and its download stopped', async () => {
+  const { page, done } = await visitor();
+
+  const result = await page.evaluate(async () => {
+    const { Passkeys } = await import('/wasm/pkg/passkey_wasm_example.js');
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const realFetch = window.fetch;
+    const caught = (promise) => promise.then(() => 'no error', (error) => error);
+    const MIB = 1024 * 1024;
+    const refusal = (length) => {
+      const text = '{"error":{"code":"filled","message":""}}';
+      return text.replace('""', `"${'x'.repeat(length - text.length)}"`);
+    };
+    try {
+      // 1. A server that never stops sending, without Content-Length.
+      const endless = { chunks: 0, cancelled: false };
+      window.fetch = async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              endless.chunks += 1;
+              controller.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+            },
+            cancel() {
+              endless.cancelled = true;
+            },
+          }),
+          { status: 200 },
+        );
+      const endlessError = await caught(new Passkeys('/passkey', csrf).signIn());
+
+      // 2. A server that announces too much: refused before the body is read.
+      const announced = { pulled: 0 };
+      window.fetch = async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              announced.pulled += 1;
+              controller.enqueue(new Uint8Array(16));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Length': String(MIB + 1) } },
+        );
+      const announcedError = await caught(new Passkeys('/passkey', csrf).signIn());
+
+      // 3. Exactly the limit is read; one byte more is not.
+      window.fetch = async () => new Response(refusal(MIB), { status: 400 });
+      const atLimit = await caught(new Passkeys('/passkey', csrf).signIn());
+      window.fetch = async () => new Response(refusal(MIB + 1), { status: 400 });
+      const overLimit = await caught(new Passkeys('/passkey', csrf).signIn());
+      return { endless, endlessError, announced, announcedError, atLimit, overLimit };
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+
+  assert.equal(result.endlessError.code, 'network');
+  assert.equal(result.endless.cancelled, true, 'the download is cancelled');
+  assert.ok(result.endless.chunks <= 20, `read ${result.endless.chunks} chunks of 64 KiB`);
+  assert.equal(result.announcedError.code, 'network');
+  assert.equal(result.atLimit.code, 'server');
+  assert.equal(result.atLimit.serverCode, 'filled');
+  assert.equal(result.overLimit.code, 'network');
+  await done();
+});
+
 test('an unreachable server is `network`', async () => {
   const { context, page, done } = await visitor();
   await context.route('**/passkey/login/options', (route) => route.abort('connectionrefused'));

@@ -9,8 +9,10 @@ integration is:
    `src-tauri/tauri.conf.json`.
 4. The permission `passkey:default` in `src-tauri/capabilities/default.json` (or single
    `passkey:allow-…` permissions when the webview should reach fewer commands).
-5. One call in the webview: `await tauriPasskeys().signInWithBrowser()` (`src/main.ts`), or in
-   Rust: `app.passkey().browser_sign_in().await`.
+5. One call in the webview: `await tauriPasskeys().signInWithBrowser({ onCode })` (`src/main.ts`),
+   or in Rust: `app.passkey().begin_browser_sign_in()` and `finish_browser_sign_in()`. `onCode`
+   receives the confirmation code to show while the person is in the browser; the approval page
+   shows the same code (`packages/tauri/README.md`).
 
 On Android the same application also offers `signIn()` through Credential Manager; that needs the
 server's Android settings (the app's origin and `assetlinks.json`, see `docs/protocol.md`).
@@ -27,11 +29,13 @@ script, then start the application:
 
 ```sh
 cd packages/js
-npx esbuild ../../examples/tauri/src/main.ts --bundle --format=esm --target=es2022 \
-    --outfile=../../examples/tauri/ui/app.js
+npm install                    # once
+npm run build:tauri-example    # writes examples/tauri/ui/app.js (not committed)
 cd ../../examples/tauri/src-tauri
 cargo run
 ```
+
+`tools/verify.sh` runs the same bundle command, so a script that no longer builds is found there.
 
 `cargo test` in `src-tauri` drives the plugin's commands through Tauri's real IPC and permission
 checks with a mock window; it needs no server and no display.

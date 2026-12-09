@@ -1,5 +1,6 @@
 import { bridgeAuthenticator, fromBridgeError } from './bridge.js';
 import { PasskeyError } from './errors.js';
+import type { RegisterInput } from './client.js';
 import type { Authenticator, PasskeySummary } from './types.js';
 
 /**
@@ -26,6 +27,11 @@ export interface TauriPasskeysOptions {
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
 }
 
+export interface BrowserSignInOptions {
+  /** Receives the confirmation code to show while the person is in the browser. */
+  onCode?: (code: string) => void;
+}
+
 /** Passkeys in a Tauri application, through `tauri-plugin-passkey`. Every method rejects with a `PasskeyError`. */
 export interface TauriPasskeys {
   /** What works here, to show or hide the buttons beforehand. */
@@ -35,8 +41,12 @@ export interface TauriPasskeys {
    * successful sign-in. On a desktop this is `unsupported`: use `signInWithBrowser`.
    */
   signIn<T = unknown>(): Promise<T>;
-  /** Creates a passkey for the signed-in account and stores it at the server (Android). */
-  register(input?: { name?: string }): Promise<PasskeySummary>;
+  /**
+   * Creates a passkey for the signed-in account and stores it at the server (Android). `user` is
+   * the account name for the passkey, for servers that accept it from the client; it is passed
+   * on only when given.
+   */
+  register(input?: RegisterInput): Promise<PasskeySummary>;
   list(): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   remove(id: string): Promise<void>;
@@ -45,13 +55,21 @@ export interface TauriPasskeys {
    * the person finishes there, and resolves with the server's own answer. Declining in the
    * browser, a timeout and `cancelBrowserSignIn` reject with `cancelled` (`serverCode` `denied`,
    * `timeout` or none); a second call while one waits rejects with `unknown` (`serverCode` `busy`).
+   *
+   * With `onCode` the application receives the confirmation code of this sign-in (for example
+   * `6W58-LQ43`) as soon as the browser is open and before anything is waited for: show it, the
+   * browser page shows the same code. This uses the commands `begin_browser_sign_in` and
+   * `finish_browser_sign_in` instead of `browser_sign_in`. The sign-in ends when the page that
+   * started it is reloaded or its window is closed.
    */
-  signInWithBrowser<T = unknown>(): Promise<T>;
+  signInWithBrowser<T = unknown>(options?: BrowserSignInOptions): Promise<T>;
   /** Ends a waiting `signInWithBrowser`. Resolves with whether one was waiting. */
   cancelBrowserSignIn(): Promise<boolean>;
 }
 
 const PLUGIN = 'plugin:passkey|';
+/** The fixed form of a confirmation code (`docs/protocol.md`). */
+const CODE = /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -81,7 +99,7 @@ function globalInvoke(): TauriInvoke | undefined {
 
 /**
  * What the plugin rejected with, as a `PasskeyError`. The plugin's own failures are
- * `{ code, message, status?, serverCode? }`; Tauri itself rejects with text (a command that the
+ * `{ code, message, status?, serverCode?, credentialId? }`; Tauri itself rejects with text (a command that the
  * application's capabilities do not allow, for example), which becomes `unknown` with that text.
  */
 function fromInvokeError(error: unknown): PasskeyError {
@@ -117,8 +135,19 @@ function caller(invoke: TauriInvoke | undefined): (command: string, args?: Recor
  */
 export function tauriPasskeys(invoke?: TauriInvoke, options: TauriPasskeysOptions = {}): TauriPasskeys {
   const call = caller(invoke);
-  const withHeaders = async (args: Record<string, unknown> = {}): Promise<Record<string, unknown>> =>
-    options.headers === undefined ? args : { ...args, headers: await options.headers() };
+  const withHeaders = async (args: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    if (options.headers === undefined) {
+      return args;
+    }
+    let headers: Record<string, string>;
+    try {
+      headers = await options.headers();
+    } catch (error) {
+      // The application's own function failed: still a PasskeyError, as every rejection here.
+      throw new PasskeyError('unknown', 'The headers for the passkey request could not be read.', { cause: error });
+    }
+    return { ...args, headers };
+  };
   const summary = (value: unknown): PasskeySummary => {
     if (!isSummary(value)) {
       throw unreadable();
@@ -138,7 +167,13 @@ export function tauriPasskeys(invoke?: TauriInvoke, options: TauriPasskeysOption
       return (await call('sign_in', await withHeaders())) as T;
     },
     async register(input = {}) {
-      const args = input.name === undefined ? {} : { name: input.name };
+      const args: Record<string, unknown> = {};
+      if (input.name !== undefined) {
+        args.name = input.name;
+      }
+      if (input.user !== undefined) {
+        args.user = input.user;
+      }
       return summary(await call('register', await withHeaders(args)));
     },
     async list() {
@@ -154,8 +189,24 @@ export function tauriPasskeys(invoke?: TauriInvoke, options: TauriPasskeysOption
     async remove(id) {
       await call('remove', await withHeaders({ id }));
     },
-    async signInWithBrowser<T = unknown>() {
-      return (await call('browser_sign_in')) as T;
+    async signInWithBrowser<T = unknown>(signInOptions: BrowserSignInOptions = {}) {
+      const onCode = signInOptions.onCode;
+      if (onCode === undefined) {
+        return (await call('browser_sign_in')) as T;
+      }
+      const begun = await call('begin_browser_sign_in');
+      if (!isRecord(begun) || typeof begun.confirmationCode !== 'string' || !CODE.test(begun.confirmationCode)) {
+        await call('cancel_browser_sign_in').catch(() => false);
+        throw unreadable();
+      }
+      try {
+        onCode(begun.confirmationCode);
+      } catch (error) {
+        // Nobody would wait for the answer: the sign-in is ended rather than left open.
+        await call('cancel_browser_sign_in').catch(() => false);
+        throw new PasskeyError('unknown', 'The confirmation code could not be shown.', { cause: error });
+      }
+      return (await call('finish_browser_sign_in')) as T;
     },
     async cancelBrowserSignIn() {
       return (await call('cancel_browser_sign_in')) === true;

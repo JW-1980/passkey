@@ -16,7 +16,13 @@ What the library guarantees, what it leaves to the application, and why.
 | Opaque user handle | The authenticator stores an HMAC-derived handle (64 hexadecimal characters), never the account ID or e-mail address. It is ASCII because iOS Safari is reported to alter handles of arbitrary bytes |
 | Server secrets at rest | The challenge table holds only the SHA-256 of ceremony IDs and handoff codes |
 | Passkey table | Public keys only. A leak of this table does not let anyone sign in |
-| Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback |
+| Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback with the exact `state`, at most 32 times, then gives up |
+| Desktop handoff: which sign-in is approved | The app and the approval page show the same confirmation code, derived from `state` (`docs/protocol.md`, *Confirmation code*); the app has it on screen before it waits. A page reached through someone else's link shows another code |
+| Desktop handoff: answer page | Every configured text of the page the browser ends on (title, texts per outcome, extra sentence) is HTML-escaped; the page loads nothing and declares `color-scheme: light dark` |
+| Secrets in the Rust clients | `SecretAnswer` (the session answer of the `…_secret` methods) and `SecretString` are overwritten with zeros when dropped, are not `Clone` and print as redacted; `HandoffGrant` wipes its code and verifier when dropped; `firebase-login` offers `IdTokenSession`, which keeps only the ID token and wipes the refresh token |
+| CSRF header of the Rust browser client | `with_laravel_csrf` sends `X-XSRF-TOKEN` only when the base URL is on the page's own origin, and reads the cookie through `Document.prototype` |
+| Header values, host, answer size (Rust client) | Header values of visible ASCII, space and tab only; ASCII host only; at most 1 MiB of an answer is read, natively and with `fetch` |
+| Tauri plugin: pending sign-in | A browser sign-in started by a page ends when its window is destroyed or its webview loads another page; the plugin's redirect policy cannot be switched off through `http_client_builder` |
 | Drop-in script and injected markup | `window.Passkey` is installed once, not writable and not configurable; a second load is a no-op. The base URL is taken from the script's tag only when it is on the page's own origin (the script's address or `data-base-url`); another origin only through `configure` from page script. The tag and the cookie are read through `Document.prototype` |
 | Redirects | The JavaScript client sends every request with `redirect: 'error'` (the Rust transports refuse redirects too), so a passkey answer or bearer token never follows a redirect |
 | Base URL of the clients | `https`, or `http` on a loopback host; the browser script also accepts the page's own origin |
@@ -74,5 +80,18 @@ What the library guarantees, what it leaves to the application, and why.
 - **The loopback callback is plain HTTP on 127.0.0.1**, as RFC 8252 prescribes. Another program of
   the same user can read the code from the browser's request, which is why the code is useless
   without the verifier that never leaves the app.
-- **A local program can end a pending desktop handoff** by calling the callback with a wrong
-  `state`. The app then has to start again; nothing leaks.
+- **A local program, or any web page open in a browser on the same computer, can end a pending
+  desktop handoff, but only with effort.** The listener is plain HTTP on `127.0.0.1`: a local
+  program can read the port, and a web page can try ports (browsers let a page send a request to
+  a loopback address without reading the answer). A request with a wrong or missing `state` is
+  ignored; only after 32 of them does the app give up with `invalid_callback`, and then it has to
+  start again. Nothing leaks, because `state` and the verifier never leave the app and the
+  browser it opened. A request with `error=denied` needs the right `state` too.
+- **The confirmation code is a comparison by a person.** It helps only when the person looks at
+  both codes, and it has 40 bits: it does not replace PKCE or `state`.
+- **Wiping secrets is best effort.** The Rust types overwrite their own buffer; copies made by the
+  HTTP stack, by JSON parsing, by the webview (a session answer that crosses to JavaScript) or by
+  the operating system are outside their reach.
+- **The Tauri plugin cannot cancel during the code exchange.** Closing the window ends a sign-in
+  that waits for the browser; once the code is being redeemed the request runs to its end (at
+  most 60 seconds) and its answer is dropped.

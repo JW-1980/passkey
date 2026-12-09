@@ -54,6 +54,11 @@ export interface PasskeyDropIn {
     authorizeHandoff(request?: HandoffRequest): Promise<string>;
     /** The loopback address that tells the desktop app the person declined. */
     denyHandoffUrl(request?: HandoffRequest, callbackPath?: string): string;
+    /**
+     * The confirmation code of the desktop sign-in (for example `6W58-LQ43`), to show next to the
+     * question: the desktop app shows the same code while it waits.
+     */
+    handoffConfirmationCode(request?: HandoffRequest): Promise<string>;
     isPasskeyError(value: unknown): value is PasskeyError;
     configure(config: DropInConfig): PasskeyDropIn;
     /** The address the requests go to, `null` while it is not known. */

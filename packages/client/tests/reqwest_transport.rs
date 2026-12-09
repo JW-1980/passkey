@@ -227,7 +227,64 @@ async fn a_redirect_is_returned_not_followed() {
 }
 
 #[tokio::test]
-async fn a_redirect_becomes_a_server_error_for_the_application() {
+async fn an_applications_client_that_follows_redirects_gets_no_answer() {
+    for status_line in [
+        "302 Found",
+        "307 Temporary Redirect",
+        "308 Permanent Redirect",
+    ] {
+        let target =
+            FakeServer::start(http("200 OK", &[], br#"{"token":"from the other host"}"#)).await;
+        let location = format!("{}/steal", target.address);
+        let server = FakeServer::start(http(status_line, &[("Location", &location)], b"")).await;
+        // An application's client with reqwest's default policy: up to ten redirects.
+        let following = reqwest::Client::builder().build().unwrap();
+        let client = PasskeyClient::new(
+            &format!("{}/passkey", server.address),
+            ReqwestTransport::with_client(following),
+            NoAuthenticator,
+        )
+        .unwrap();
+
+        let error = client.exchange_handoff("c", "v").await.unwrap_err();
+
+        // The transport cannot stop such a client from following, but the answer of the other
+        // address is never accepted as the session.
+        assert_eq!(error.code, ErrorCode::Network, "{status_line}");
+        assert_eq!(target.requests().len(), 1, "this client did follow");
+        assert!(!format!("{error:?}").contains("from the other host"));
+    }
+}
+
+#[tokio::test]
+async fn a_client_built_by_the_transport_follows_no_redirect_whatever_the_builder_said() {
+    let target = FakeServer::start(http("200 OK", &[], br#"{"token":"t"}"#)).await;
+    let location = format!("{}/steal", target.address);
+    let server = FakeServer::start(http(
+        "307 Temporary Redirect",
+        &[("Location", &location)],
+        b"",
+    ))
+    .await;
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(5));
+    let client = PasskeyClient::new(
+        &format!("{}/passkey", server.address),
+        ReqwestTransport::with_client_builder(builder).unwrap(),
+        NoAuthenticator,
+    )
+    .unwrap();
+
+    let error = client.exchange_handoff("c", "v").await.unwrap_err();
+
+    assert_eq!((error.code, error.status), (ErrorCode::Network, None));
+    assert!(
+        target.requests().is_empty(),
+        "the code and verifier must not travel on"
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_becomes_a_network_error_for_the_application() {
     let target = FakeServer::start(http("200 OK", &[], br#"{"token":"t"}"#)).await;
     let location = format!("{}/steal", target.address);
     let server = FakeServer::start(http("302 Found", &[("Location", &location)], b"")).await;
@@ -240,7 +297,7 @@ async fn a_redirect_becomes_a_server_error_for_the_application() {
 
     let error = client.exchange_handoff("c", "v").await.unwrap_err();
 
-    assert_eq!((error.code, error.status), (ErrorCode::Server, Some(302)));
+    assert_eq!((error.code, error.status), (ErrorCode::Network, None));
     assert!(target.requests().is_empty());
 }
 

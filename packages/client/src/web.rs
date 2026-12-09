@@ -12,35 +12,83 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    Authenticator, ConfigError, ErrorCode, HeaderProvider, PasskeyClient, PasskeyError, Request,
-    Response, Transport, TransportError,
+    Authenticator, BaseUrl, ConfigError, ErrorCode, HeaderProvider, PasskeyClient, PasskeyError,
+    Request, Response, Transport, TransportError,
 };
 
+/// Largest answer [`FetchTransport`] reads, the same as the native transport.
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
 /// A client for the page's own server: [`FetchTransport`] with same-origin cookies and
-/// [`WebAuthenticator`]. `base_url` may be a path such as `/passkey`.
+/// [`WebAuthenticator`]. `base_url` may be a path such as `/passkey`. The same as
+/// [`PasskeyClient::for_browser`].
 pub fn browser_client(
     base_url: &str,
 ) -> Result<PasskeyClient<FetchTransport, WebAuthenticator>, ConfigError> {
     PasskeyClient::new(base_url, FetchTransport::default(), WebAuthenticator)
 }
 
-/// Headers for a Laravel cookie session: echoes the `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`, read
-/// at the moment of each request.
-pub fn laravel_csrf_headers() -> HeaderProvider {
-    std::rc::Rc::new(|| {
-        let cookies = get(&js_sys::global(), "document")
-            .and_then(|document| get(&document, "cookie"))
-            .and_then(|cookie| cookie.as_string())
-            .unwrap_or_default();
-        cookies
-            .split(';')
-            .filter_map(|pair| pair.trim().strip_prefix("XSRF-TOKEN="))
-            .next()
-            .and_then(|raw| js_sys::decode_uri_component(raw).ok())
-            .and_then(|decoded| decoded.as_string())
-            .map(|token| vec![("X-XSRF-TOKEN".to_owned(), token)])
-            .unwrap_or_default()
+impl PasskeyClient<FetchTransport, WebAuthenticator> {
+    /// A client for a browser page: `fetch` with same-origin cookies and the browser's own
+    /// passkey API. `base_url` may be a path such as `/passkey`.
+    ///
+    /// ```ignore
+    /// let passkeys = PasskeyClient::for_browser("/passkey")?;
+    /// let session = passkeys.sign_in().await?;
+    /// ```
+    pub fn for_browser(base_url: &str) -> Result<Self, ConfigError> {
+        browser_client(base_url)
+    }
+}
+
+impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
+    /// Sends the Laravel CSRF header with every request to the page's own origin (see
+    /// [`laravel_csrf_headers`]). Replaces an earlier header provider.
+    pub fn with_laravel_csrf(self) -> Self {
+        let headers = laravel_csrf_headers(self.base_url());
+        self.with_headers(headers)
+    }
+}
+
+/// Headers for a Laravel cookie session: echoes the `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`.
+///
+/// `base` is the client's base URL ([`PasskeyClient::base_url`]). At the moment of each request
+/// the header is given **only when `base` is on the page's own origin** (`location.origin`): the
+/// token of this site's session must not reach another server. A client for another origin
+/// supplies its own headers (a bearer token).
+///
+/// The cookie is read through the getter of `Document.prototype`, not through
+/// `document.cookie`: an element named `cookie` in the page's markup (`<form name="cookie">`)
+/// shadows the property on the document. When that getter is not there, no header is given.
+pub fn laravel_csrf_headers(base: &BaseUrl) -> HeaderProvider {
+    let base = base.clone();
+    std::rc::Rc::new(move || {
+        let origin = get(&js_sys::global(), "location")
+            .and_then(|location| get(&location, "origin"))
+            .and_then(|origin| origin.as_string());
+        crate::csrf::laravel_headers(
+            &base,
+            origin.as_deref(),
+            document_cookie().as_deref(),
+            |raw| {
+                js_sys::decode_uri_component(raw)
+                    .ok()
+                    .and_then(|decoded| decoded.as_string())
+            },
+        )
     })
+}
+
+/// The page's cookie string, read with the getter the browser defines on `Document.prototype`.
+fn document_cookie() -> Option<String> {
+    let global = js_sys::global();
+    let document = get(&global, "document")?;
+    let prototype: Object = get(&global, "Document")
+        .and_then(|class| get(&class, "prototype"))
+        .and_then(|prototype| prototype.dyn_into().ok())?;
+    let descriptor = Object::get_own_property_descriptor(&prototype, &JsValue::from_str("cookie"));
+    let getter: Function = get(&descriptor, "get").and_then(|g| g.dyn_into().ok())?;
+    getter.call0(&document).ok()?.as_string()
 }
 
 // --- Transport ---------------------------------------------------------------------------------
@@ -58,6 +106,11 @@ pub enum Credentials {
 }
 
 /// The global `fetch`, with `cache: "no-store"` and `redirect: "error"`.
+///
+/// An answer of more than 1 MiB is a transport error, as with the native transport: the body is
+/// read from the response stream and the read is cancelled at the limit (and refused beforehand
+/// when `Content-Length` already says so). In a browser without response streams the body is
+/// read whole and only then measured.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FetchTransport {
     /// Cookie policy.
@@ -104,15 +157,82 @@ impl Transport for FetchTransport {
         let status = get(&response, "status")
             .and_then(|s| s.as_f64())
             .ok_or_else(|| failed("the answer has no status"))? as u16;
-        let text: Promise = call0(&response, "text")
-            .and_then(|p| p.dyn_into().ok())
-            .ok_or_else(|| failed("the answer has no body"))?;
-        let body = JsFuture::from(text)
-            .await
-            .map_err(|_| failed("the answer could not be read"))?
-            .as_string()
-            .unwrap_or_default();
+        let body = read_body(&response, MAX_BODY_BYTES).await?;
         Ok(Response { status, body })
+    }
+}
+
+/// Reads the body of a `Response` as text, giving up at `limit` bytes.
+async fn read_body(response: &JsValue, limit: usize) -> Result<String, TransportError> {
+    let failed = |what: &str| TransportError(what.to_owned());
+    let too_large = || failed("the answer is too large");
+    let unreadable = || failed("the answer could not be read");
+
+    // An honest server says how much is coming; a larger answer is not even started.
+    let declared = get(response, "headers")
+        .and_then(|headers| call1(&headers, "get", &JsValue::from_str("content-length")))
+        .and_then(|value| value.as_string())
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit as u64) {
+        cancel_body(response);
+        return Err(too_large());
+    }
+
+    let mut bytes: Vec<u8> = Vec::new();
+    let stream = get(response, "body").filter(|body| !body.is_null());
+    let reader = stream
+        .as_ref()
+        .filter(|stream| get(stream, "getReader").is_some_and(|f| f.is_function()))
+        .and_then(|stream| call0(stream, "getReader"));
+    match reader {
+        Some(reader) => loop {
+            let step: Promise = call0(&reader, "read")
+                .and_then(|p| p.dyn_into().ok())
+                .ok_or_else(unreadable)?;
+            let step = JsFuture::from(step).await.map_err(|_| unreadable())?;
+            if get(&step, "done").and_then(|done| done.as_bool()) == Some(true) {
+                break;
+            }
+            let chunk: Uint8Array = get(&step, "value")
+                .and_then(|value| value.dyn_into().ok())
+                .ok_or_else(unreadable)?;
+            if bytes.len() + chunk.length() as usize > limit {
+                // Stops the download; what the promise settles with does not matter.
+                let _ = call0(&reader, "cancel");
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk.to_vec());
+        },
+        // A null body (a 204) has nothing to read.
+        None if stream.is_none() && get(response, "body").is_some() => {}
+        // No response streams in this browser: the whole body, measured afterwards.
+        None => {
+            let buffer: Promise = call0(response, "arrayBuffer")
+                .and_then(|p| p.dyn_into().ok())
+                .ok_or_else(|| failed("the answer has no body"))?;
+            let buffer = JsFuture::from(buffer).await.map_err(|_| unreadable())?;
+            let view = Uint8Array::new(&buffer);
+            if view.length() as usize > limit {
+                return Err(too_large());
+            }
+            bytes = view.to_vec();
+        }
+    }
+    // As `Response.text()` does: UTF-8 with replacement characters, without a byte order mark.
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    };
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
+}
+
+/// Tells the browser the body of `response` is not wanted.
+fn cancel_body(response: &JsValue) {
+    if let Some(stream) = get(response, "body").filter(|body| !body.is_null()) {
+        let _ = call0(&stream, "cancel");
     }
 }
 
@@ -425,6 +545,13 @@ fn get(target: &JsValue, key: &str) -> Option<JsValue> {
 
 fn set(target: &JsValue, key: &str, value: &JsValue) {
     let _ = Reflect::set(target, &JsValue::from_str(key), value);
+}
+
+/// Calls a method with one argument, if it exists.
+fn call1(target: &JsValue, method: &str, argument: &JsValue) -> Option<JsValue> {
+    get(target, method)
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .and_then(|f| f.call1(target, argument).ok())
 }
 
 /// Calls a method without arguments, if it exists.

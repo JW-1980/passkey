@@ -1,5 +1,6 @@
 //! The plugin's logic against a local server, with an opener that plays the browser.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,14 +17,19 @@ use crate::test_support::{
 
 const PAGE: &str = "https://app.example/desktop-sign-in";
 
+type Hook = Box<dyn FnOnce() + Send>;
+
 /// Records what the plugin opens and, when told to, visits the callback like a browser would.
 #[derive(Clone)]
 struct Browser {
     book: Arc<Book>,
     opened: Arc<Mutex<Vec<Opened>>>,
     answers: Arc<Mutex<Vec<String>>>,
-    act: Option<Visit>,
-    fail: bool,
+    act: Arc<Mutex<Option<Visit>>>,
+    fail: Arc<AtomicBool>,
+    available: bool,
+    /// Visit the callback inside `open` (not on a thread), then run this once.
+    after_visit: Arc<Mutex<Option<Hook>>>,
 }
 
 impl Browser {
@@ -32,9 +38,17 @@ impl Browser {
             book: server.book.clone(),
             opened: Arc::default(),
             answers: Arc::default(),
-            act,
-            fail: false,
+            act: Arc::new(Mutex::new(act)),
+            fail: Arc::default(),
+            available: true,
+            after_visit: Arc::default(),
         }
+    }
+
+    /// What the browser does from now on, also for a core that already holds this browser.
+    fn set(&self, act: Option<Visit>, fail: bool) {
+        *self.act.lock().unwrap() = act;
+        self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn opened(&self) -> Vec<Opened> {
@@ -50,10 +64,20 @@ impl Opener for Browser {
     async fn open(&self, url: &str) -> Result<(), String> {
         let opened = Opened::parse(url);
         self.opened.lock().unwrap().push(opened.clone());
-        if self.fail {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("no browser is installed".to_owned());
         }
-        if let Some(what) = self.act {
+        let act = *self.act.lock().unwrap();
+        if let Some(then) = self.after_visit.lock().unwrap().take() {
+            // The answer is at the listener before `open` returns.
+            let status = visit(&opened, &self.book, act.unwrap_or(Visit::Approve)).unwrap();
+            self.answers.lock().unwrap().push(status);
+            // The listener's thread has accepted it by the time the connection closed.
+            std::thread::sleep(Duration::from_millis(100));
+            then();
+            return Ok(());
+        }
+        if let Some(what) = act {
             let (book, answers) = (self.book.clone(), self.answers.clone());
             std::thread::spawn(move || {
                 if let Ok(status) = visit(&opened, &book, what) {
@@ -62,6 +86,10 @@ impl Opener for Browser {
             });
         }
         Ok(())
+    }
+
+    fn is_available(&self) -> bool {
+        self.available
     }
 }
 
@@ -206,24 +234,69 @@ async fn declining_in_the_browser_is_cancelled_with_denied() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_callback_with_a_wrong_state_is_a_security_error_and_nothing_is_exchanged() {
+async fn a_callback_with_a_wrong_state_is_ignored_and_the_sign_in_still_completes() {
     let server = FakeServer::start();
     let browser = Browser::new(&server, Some(Visit::WrongState));
     let core = desktop(&server, &browser);
 
-    let error = core.browser_sign_in().await.unwrap_err();
-
-    assert_eq!(error.code, ErrorCode::Security);
-    assert_eq!(error.server_code.as_deref(), Some(DETAIL_INVALID_CALLBACK));
+    let waiting = tokio::spawn({
+        let core = core.clone();
+        async move { core.browser_sign_in().await }
+    });
+    // Something on the machine that does not know this sign-in sends a code with another state.
+    eventually(|| browser.answers().len() == 1).await;
+    assert_eq!(browser.answers(), ["HTTP/1.1 400 Bad Request"]);
     assert!(
         server.requests().is_empty(),
         "the code must not be exchanged"
     );
-    // The handoff ended: the same listener gives no second chance.
-    let port = browser.opened()[0].port;
+    let opened = browser.opened().remove(0);
+    assert!(listening(opened.port), "the sign-in still waits");
+
+    // The person then finishes in the browser.
+    let status = tokio::task::spawn_blocking({
+        let book = server.book.clone();
+        move || visit(&opened, &book, Visit::Approve)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert_eq!(waiting.await.unwrap().unwrap()["token"], "session-token-1");
+    assert_eq!(server.requests_to("/handoff/exchange").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn more_wrong_requests_than_the_bound_end_the_sign_in_with_a_security_error() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let core = desktop(&server, &browser);
+
+    let waiting = tokio::spawn({
+        let core = core.clone();
+        async move { core.browser_sign_in().await }
+    });
+    eventually(|| browser.opened().len() == 1).await;
+    let opened = browser.opened().remove(0);
+    let port = opened.port;
+    let statuses = tokio::task::spawn_blocking({
+        let book = server.book.clone();
+        move || {
+            (0..=passkey_desktop::MAX_IGNORED_REQUESTS)
+                .map(|_| visit(&opened, &book, Visit::WrongState).unwrap())
+                .collect::<Vec<_>>()
+        }
+    })
+    .await
+    .unwrap();
+    assert!(statuses.iter().all(|s| s == "HTTP/1.1 400 Bad Request"));
+
+    let error = waiting.await.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Security);
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_INVALID_CALLBACK));
+    assert!(server.requests().is_empty(), "nothing was exchanged");
     eventually(|| !listening(port)).await;
-    eventually(|| browser.answers().len() == 1).await;
-    assert_eq!(browser.answers(), ["HTTP/1.1 400 Bad Request"]);
+    assert!(!core.cancel_browser_sign_in(), "the place is free again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -381,8 +454,8 @@ async fn during_the_exchange_the_place_stays_taken_and_a_cancel_has_nothing_to_e
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_cannot_be_opened_is_an_error_and_closes_the_listener() {
     let server = FakeServer::start();
-    let mut browser = Browser::new(&server, None);
-    browser.fail = true;
+    let browser = Browser::new(&server, None);
+    browser.set(None, true);
     let mut settings = settings(&server, Some(PAGE));
     settings.handoff.timeout = Duration::from_secs(3);
     let core = Core::new(
@@ -447,7 +520,9 @@ async fn an_abandoned_browser_sign_in_frees_its_place_and_closes_its_listener() 
     eventually(|| browser.opened().len() == 1).await;
     let port = browser.opened()[0].port;
 
-    // The caller goes away (a closed window drops the command's future).
+    // The caller goes away: a Rust caller dropped the future. (A webview command is a detached
+    // task: a closed window does not drop it. The plugin cancels that case itself, see
+    // `a_sign_in_of_a_webview_ends_with_its_window_or_page`.)
     waiting.abort();
     let _ = waiting.await;
 
@@ -741,4 +816,450 @@ async fn create_and_get_pass_json_through_the_authenticator_only() {
         server.requests().is_empty(),
         "create and get do not talk to the server"
     );
+}
+
+// ── Confirmation code, owners, cancel and limits ──────────────────────────────────────────────
+
+fn owner(label: &str) -> Owner {
+    Owner {
+        window: label.to_owned(),
+        webview: label.to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn begin_gives_the_confirmation_code_before_anything_is_waited_for() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let core = desktop(&server, &browser);
+
+    // Without a begin there is nothing to finish.
+    let error = core.finish_browser_sign_in().await.unwrap_err();
+    assert_eq!(
+        (error.code, error.server_code.as_deref()),
+        (ErrorCode::Unknown, Some(DETAIL_NOT_STARTED))
+    );
+
+    let begun = tokio::time::timeout(Duration::from_secs(5), core.begin_browser_sign_in())
+        .await
+        .expect("begin does not wait for the browser")
+        .unwrap();
+    let opened = browser.opened().remove(0);
+    // The code of this sign-in's state, in its fixed form; the state itself is not in it.
+    assert_eq!(
+        begun.confirmation_code,
+        passkey_desktop::confirmation_code(&opened.state)
+    );
+    let code = begun.confirmation_code.as_bytes();
+    assert_eq!(code.len(), 9);
+    assert_eq!(code[4], b'-');
+    assert!(code
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == 4 || b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(c)));
+    assert_eq!(
+        serde_json::to_value(&begun).unwrap(),
+        json!({ "confirmationCode": begun.confirmation_code })
+    );
+    assert!(listening(opened.port));
+
+    // While it is begun the place is taken.
+    for error in [
+        core.begin_browser_sign_in().await.unwrap_err(),
+        core.browser_sign_in().await.unwrap_err(),
+    ] {
+        assert_eq!(error.server_code.as_deref(), Some(DETAIL_BUSY));
+    }
+    assert_eq!(browser.opened().len(), 1);
+
+    // The person approves; finish returns the session; the place is free.
+    let finishing = tokio::spawn({
+        let core = core.clone();
+        async move { core.finish_browser_sign_in().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let error = core.finish_browser_sign_in().await.unwrap_err();
+    assert_eq!(
+        error.server_code.as_deref(),
+        Some(DETAIL_BUSY),
+        "one finish at a time"
+    );
+    tokio::task::spawn_blocking({
+        let book = server.book.clone();
+        move || visit(&opened, &book, Visit::Approve)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        finishing.await.unwrap().unwrap()["token"],
+        "session-token-1"
+    );
+    let error = core.finish_browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_NOT_STARTED));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_begun_sign_in_can_be_cancelled_and_one_nobody_finishes_gives_up_its_place() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let mut short = settings(&server, Some(PAGE));
+    short.handoff.timeout = Duration::from_millis(300);
+    let core = Core::new(
+        short,
+        ReqwestTransport::new().unwrap(),
+        NoAuthenticator,
+        browser.clone(),
+    )
+    .with_begun_grace(Duration::from_millis(200));
+
+    // Cancel: the listener closes and the place is free at once.
+    core.begin_browser_sign_in().await.unwrap();
+    let port = browser.opened()[0].port;
+    assert!(core.cancel_browser_sign_in());
+    eventually(|| !listening(port)).await;
+    assert!(!core.cancel_browser_sign_in());
+    let error = core.finish_browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_NOT_STARTED));
+
+    // Never finished: busy until its time limit and the grace have passed, then replaced.
+    core.begin_browser_sign_in().await.unwrap();
+    let error = core.begin_browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_BUSY));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    core.begin_browser_sign_in().await.unwrap();
+    assert_eq!(browser.opened().len(), 3);
+
+    // A finish that comes after the time limit reports it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let error = core.finish_browser_sign_in().await.unwrap_err();
+    assert_eq!(
+        (error.code, error.server_code.as_deref()),
+        (ErrorCode::Cancelled, Some(DETAIL_TIMEOUT))
+    );
+    assert!(!core.cancel_browser_sign_in(), "the place is free again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_webview_that_began_a_sign_in_finishes_it() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, Some(Visit::Approve));
+    let core = desktop(&server, &browser);
+
+    core.begin_browser_sign_in_for(Some(owner("main")))
+        .await
+        .unwrap();
+    let error = core
+        .finish_browser_sign_in_for(Some(&owner("other")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_NOT_STARTED));
+    assert!(server.requests().is_empty());
+
+    let session = core
+        .finish_browser_sign_in_for(Some(&owner("main")))
+        .await
+        .unwrap();
+    assert_eq!(session.text("/token").unwrap().expose(), "session-token-1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_of_a_webview_ends_with_its_window_or_page() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let core = desktop(&server, &browser);
+
+    // Waiting in one call.
+    let waiting = tokio::spawn({
+        let core = core.clone();
+        async move { core.browser_sign_in_for(Some(owner("main"))).await }
+    });
+    eventually(|| browser.opened().len() == 1).await;
+    let port = browser.opened()[0].port;
+    assert!(
+        !core.cancel_browser_sign_in_of(|owner| owner.window == "other"),
+        "another window's end changes nothing"
+    );
+    assert!(listening(port));
+    assert!(core.cancel_browser_sign_in_of(|owner| owner.window == "main"));
+    let error = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("the sign-in ends promptly")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    eventually(|| !listening(port)).await;
+
+    // Begun and not yet finished.
+    core.begin_browser_sign_in_for(Some(owner("main")))
+        .await
+        .unwrap();
+    let port = browser.opened()[1].port;
+    assert!(core.cancel_browser_sign_in_of(|owner| owner.webview == "main"));
+    eventually(|| !listening(port)).await;
+
+    // A sign-in started from Rust belongs to no window.
+    core.begin_browser_sign_in().await.unwrap();
+    assert!(!core.cancel_browser_sign_in_of(|_| true));
+    assert!(core.cancel_browser_sign_in());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_that_was_accepted_wins_over_an_answer_that_arrived_at_the_same_moment() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, Some(Visit::Approve));
+    let core = desktop(&server, &browser);
+    // The answer reaches the listener, and only then, before the sign-in looks at it, the
+    // application cancels.
+    let accepted = Arc::new(Mutex::new(None));
+    *browser.after_visit.lock().unwrap() = Some(Box::new({
+        let (core, accepted) = (core.clone(), accepted.clone());
+        move || *accepted.lock().unwrap() = Some(core.cancel_browser_sign_in())
+    }));
+
+    let result = core.browser_sign_in().await;
+
+    assert_eq!(browser.answers(), ["HTTP/1.1 200 OK"]);
+    assert_eq!(
+        *accepted.lock().unwrap(),
+        Some(true),
+        "the cancel was accepted"
+    );
+    let error = result.expect_err("a cancel that answered true must not be followed by a session");
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(server.requests().is_empty(), "nothing was exchanged");
+    assert!(!core.cancel_browser_sign_in(), "the place is free again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exchange_the_server_does_not_answer_ends_with_network_and_frees_the_place() {
+    let slow = Arc::new(AtomicBool::new(true));
+    let server = FakeServer::start_with({
+        let slow = slow.clone();
+        move |request| {
+            if request.path == "/passkey/handoff/exchange"
+                && slow.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            None
+        }
+    });
+    let browser = Browser::new(&server, Some(Visit::Approve));
+    let core = Core::new(
+        settings(&server, Some(PAGE)),
+        ReqwestTransport::new().unwrap(),
+        NoAuthenticator,
+        browser.clone(),
+    )
+    .with_exchange_timeout(Duration::from_millis(200));
+
+    let started = Instant::now();
+    let error = core.browser_sign_in().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(
+        started.elapsed() < Duration::from_millis(1200),
+        "the exchange has its own limit: {:?}",
+        started.elapsed()
+    );
+
+    // The same core is free for the next sign-in.
+    slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        core.browser_sign_in().await.unwrap()["token"],
+        "session-token-1"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_core_is_free_again_after_success_denial_and_a_browser_that_did_not_open() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, Some(Visit::Approve));
+    let core = desktop(&server, &browser);
+
+    assert_eq!(
+        core.browser_sign_in().await.unwrap()["token"],
+        "session-token-1"
+    );
+    browser.set(Some(Visit::Deny), false);
+    let error = core.browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_DENIED));
+    browser.set(None, true);
+    let error = core.browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_OPEN_FAILED));
+    let error = core.begin_browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some(DETAIL_OPEN_FAILED));
+    browser.set(Some(Visit::ForeignCode), false);
+    let error = core.browser_sign_in().await.unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some("invalid_handoff"));
+    browser.set(Some(Visit::Approve), false);
+    assert_eq!(
+        core.browser_sign_in().await.unwrap()["token"],
+        "session-token-1"
+    );
+    assert_eq!(browser.opened().len(), 6, "every call opened its own page");
+    assert!(!core.cancel_browser_sign_in());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_is_available_as_a_value_that_shows_nothing() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, Some(Visit::Approve));
+    let core = desktop(&server, &browser);
+
+    let session: SecretAnswer = core.browser_sign_in_secret().await.unwrap();
+
+    assert_eq!(format!("{session:?}"), "SecretAnswer(<redacted>)");
+    let token = session.text("/token").unwrap();
+    assert_eq!(token.expose(), "session-token-1");
+    assert_eq!(format!("{token:?}"), "SecretString(<redacted>)");
+
+    // The native sign-in has the same form.
+    let device = Device::default();
+    let native = Core::new(
+        settings(&server, None),
+        ReqwestTransport::new().unwrap(),
+        &device,
+        browser,
+    );
+    let session = native.sign_in_secret(&Headers::new()).await.unwrap();
+    assert_eq!(session.text("/token").unwrap().expose(), "passkey-session");
+    assert!(!format!("{session:?}").contains("passkey-session"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_cannot_be_opened_on_this_platform_is_not_supported() {
+    let server = FakeServer::start();
+    let mut browser = Browser::new(&server, None);
+    browser.available = false;
+    let core = desktop(&server, &browser);
+    assert_eq!(
+        core.support().await,
+        Support {
+            native: false,
+            browser: false
+        }
+    );
+    browser.available = true;
+    assert!(desktop(&server, &browser).support().await.browser);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_account_name_goes_to_the_server_only_when_given() {
+    let server = FakeServer::start();
+    let device = Device::default();
+    let core = Core::new(
+        settings(&server, None),
+        ReqwestTransport::new().unwrap(),
+        &device,
+        Browser::new(&server, None),
+    );
+    let user = AccountName {
+        name: "ada@example.com".into(),
+        display_name: Some("Ada".into()),
+    };
+
+    core.register_as(Some("Laptop"), Some(&user), &bearer())
+        .await
+        .unwrap();
+    core.register(Some("Laptop"), &bearer()).await.unwrap();
+
+    let options = server.requests_to("/register/options");
+    assert_eq!(
+        options[0].json(),
+        json!({ "user": { "name": "ada@example.com", "displayName": "Ada" } })
+    );
+    assert_eq!(options[1].body, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_sign_in_tells_which_passkey_was_chosen() {
+    let server = FakeServer::start_with(|request| {
+        (request.path == "/passkey/login/verify").then(|| {
+            (
+                401,
+                json!({ "error": { "code": "unknown_credential", "message": "Unknown." } })
+                    .to_string(),
+            )
+        })
+    });
+    let device = Device::default();
+    let core = Core::new(
+        settings(&server, None),
+        ReqwestTransport::new().unwrap(),
+        &device,
+        Browser::new(&server, None),
+    );
+
+    let error = core.sign_in(&Headers::new()).await.unwrap_err();
+
+    assert_eq!(error.server_code.as_deref(), Some("unknown_credential"));
+    assert_eq!(error.credential_id.as_deref(), Some("cred-1"));
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["credentialId"],
+        "cred-1"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_of_the_server_is_a_network_error_and_is_not_followed() {
+    let target = FakeServer::start();
+    let location = format!("{}/passkeys", target.base);
+    let server = FakeServer::start_with(move |_| Some((307, location.clone())));
+    let core = Core::new(
+        settings(&server, None),
+        // What the plugin builds from Builder::http_client_builder: redirects are off whatever
+        // the application's builder said.
+        ReqwestTransport::with_client_builder(
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(5)),
+        )
+        .unwrap(),
+        NoAuthenticator,
+        Browser::new(&server, None),
+    );
+
+    let error = core.list(&bearer()).await.unwrap_err();
+
+    assert_eq!((error.code, error.status), (ErrorCode::Network, None));
+    assert!(
+        target.requests().is_empty(),
+        "the headers must not travel on"
+    );
+
+    // An application's own client that does follow: the answer of the other address is refused.
+    let following = Core::new(
+        settings(&server, None),
+        ReqwestTransport::with_client(reqwest::Client::new()),
+        NoAuthenticator,
+        Browser::new(&server, None),
+    );
+    let error = following.list(&bearer()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+}
+
+#[test]
+fn the_platform_opener_has_no_way_on_ios_without_the_applications_own() {
+    use crate::platform::PlatformOpener;
+    type Opener = PlatformOpener<tauri::test::MockRuntime>;
+    assert!(Opener::has_a_way(false, false));
+    assert!(Opener::has_a_way(true, false));
+    assert!(Opener::has_a_way(true, true));
+    assert!(!Opener::has_a_way(false, true));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_blocking_way_to_open_the_browser_does_not_run_on_the_runtimes_thread() {
+    let here = std::thread::current().id();
+    let ran_on = Arc::new(Mutex::new(None));
+    let result = crate::platform::off_the_runtime({
+        let ran_on = ran_on.clone();
+        move || {
+            *ran_on.lock().unwrap() = Some(std::thread::current().id());
+            Err("the launcher failed".to_owned())
+        }
+    })
+    .await;
+    assert_eq!(result, Err("the launcher failed".to_owned()));
+    let ran_on = ran_on.lock().unwrap().expect("the step ran");
+    assert_ne!(ran_on, here);
 }
