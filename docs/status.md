@@ -11,6 +11,36 @@ The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** 
 the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windows x64 on 26 and
 27 November 2026.
 
+## Executed on 9 December 2026 (P3: drop-in browser script for Laravel)
+
+Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, headless Chromium (Playwright).
+Not released: the working tree after `v0.1.2`, with P3 of
+[`functional-design-integration.md`](functional-design-integration.md) §6 (LR-1 to LR-7).
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit, all suites on **Laravel 13.46** with Testbench 11: 220 tests, 985 assertions, SQLite; 2 skipped (emulator tests, `FIREBASE_AUTH_EMULATOR_HOST` not set). 18 of them are new: the script route (headers, strong `ETag`, `304`, `HEAD`, no middleware, no cookie, no rate limit), switch-off, another prefix, token-API configuration, a published config without the new key, Firebase-hub mode, the `passkey-assets` publish tag | passed |
+| `packages/php` on Laravel 12 | The same 220 tests in a copy of the tree with **Laravel 12.76** and Testbench 10.13 | passed |
+| `packages/php` | PHPStan 2.4.0 level 8 (phar of the git tag, as before: the dist archive is refused by the proxy of the machine) over `src`, `config`, `routes`, `database`; Pint `--test` | no errors; clean |
+| `packages/js` | TypeScript strict; Vitest: 30 tests in `test/dropin.test.ts` (141 in the package, including tests of other work in the same tree); `npm run build` | passed |
+| `packages/js` | `npm run check:dropin`: the committed `packages/php/resources/dist/passkey.js` (16 829 bytes, esbuild 0.25.12, `@simplewebauthn/browser` 14.0.0) equals a fresh build | passed |
+| End to end | `e2e/dropin.e2e.mjs`, 9 tests: a real Laravel application (Testbench skeleton, the package's provider, `packages/php/workbench`) on PHP's built-in server, Chromium with a CDP virtual authenticator, pages under `script-src 'self'` with only the script tag and a page script: add a passkey, sign in, rename, remove, the error codes, the route's headers and `304` over HTTP, the CSRF check, the published copy with `data-base-url`, and two injection cases (elements named `currentScript`/`cookie`, a `<base href>` to another site) | passed, on Laravel 13.46 and on Laravel 12.76 |
+| End to end | `e2e/passkey.e2e.mjs` (unchanged), 9 tests | passed |
+| Deliberate defects | Nine, each restored afterwards: tag read from `document.currentScript`; cookie read from `document.cookie`; same-origin rule for the script address removed; CSRF header sent to every origin; `304` removed; `nosniff` removed; route put behind `web` and the throttle; the switch ignored; the committed script edited | each made at least one test or check fail |
+
+**Review (9 December).** No separate reviewer ran in this round (the session had no tool to start
+one); the author's own sceptical pass found and fixed two points before the first hand-over: the
+script followed `document.currentScript` and `document.cookie`, which markup without script can
+replace (HIGH; now read through `Document.prototype`, and only a real script element counts), and a
+script address that an injected `<base href>` moves to another site became the base URL of the
+passkey requests (HIGH; a base URL is now only derived from an address on the page's own origin).
+An independent review is still to do.
+
+Not executed for P3: browsers other than Chromium, a real authenticator, the drop-in script in
+Firebase-hub mode in a browser (the route in that mode is covered by PHPUnit only), MySQL and
+MariaDB, Windows, and a build of the script on a second machine (the reproducibility of the bytes
+was only checked by rebuilding on this one).
+
 ## Executed on 27 November 2026 (before v0.1.1)
 
 Machine: Windows x64, PHP 8.5.3, Node 24.14.0.

@@ -43,6 +43,8 @@ if [[ -d packages/js/node_modules ]]; then
     run "js: build" packages/js npm run -s build
     run "js: example bundle" packages/js npm run -s build:example
     run "js: firebase example bundle" packages/js npm run -s build:firebase-example
+    # The drop-in script of the Laravel package is committed; it must equal a fresh build.
+    run "js: drop-in script is current" packages/js npm run -s check:dropin
 else
     skip "js" "run 'npm install' in packages/js"
 fi
@@ -90,6 +92,12 @@ if [[ -f examples/plain-php/public/app.js && -x packages/php/vendor/bin/phpunit 
     run "end to end" . node --test e2e/passkey.e2e.mjs
 else
     skip "end to end" "needs the example bundle, the PHP dependencies and Playwright"
+fi
+if [[ -f packages/php/resources/dist/passkey.js && -f packages/php/vendor/bin/testbench ]] \
+    && node -e "require('playwright')" 2>/dev/null; then
+    run "end to end: laravel drop-in" . node --test e2e/dropin.e2e.mjs
+else
+    skip "end to end: laravel drop-in" "needs the PHP dependencies (with Testbench) and Playwright"
 fi
 if [[ -f examples/wasm/pkg/passkey_wasm_example_bg.wasm && -f packages/php/vendor/autoload.php ]] \
     && node -e "require('playwright')" 2>/dev/null; then

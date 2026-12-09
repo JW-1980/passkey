@@ -1,6 +1,8 @@
 node_modules/
 vendor/
 dist/
+# The drop-in browser script is a committed build artefact: the Composer package works without Node.
+!packages/php/resources/dist/
 target/
 composer.lock
 .phpunit.cache/

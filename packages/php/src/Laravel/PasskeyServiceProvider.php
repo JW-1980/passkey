@@ -106,6 +106,8 @@ final class PasskeyServiceProvider extends ServiceProvider
     {
         $this->publishes([__DIR__.'/../../config/passkey.php' => $this->app->configPath('passkey.php')], 'passkey-config');
         $this->publishesMigrations([__DIR__.'/../../database/migrations' => $this->app->databasePath('migrations')], 'passkey-migrations');
+        // The drop-in browser script as a static file, for applications that serve assets from a CDN.
+        $this->publishes([__DIR__.'/../../resources/dist/passkey.js' => $this->app->publicPath('vendor/passkey/passkey.js')], 'passkey-assets');
         if (config('passkey.load_migrations') !== false) {
             $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
         }

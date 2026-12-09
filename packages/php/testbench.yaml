@@ -1,0 +1,20 @@
+# A Laravel application around the package, for trying it out and for e2e/dropin.e2e.mjs. It is
+# served by Orchestra Testbench (a development dependency): the skeleton comes from Testbench,
+# the application's own parts (routes, one Blade view, one migration) are in workbench/.
+#
+#   cd packages/php && vendor/bin/testbench migrate && vendor/bin/testbench serve
+#
+# See docs/integration.md, "Laravel: the drop-in script".
+providers:
+  - Jw1980\Passkey\Laravel\PasskeyServiceProvider
+
+migrations:
+  - workbench/database/migrations
+
+workbench:
+  install: false
+  welcome: false
+  health: false
+  discovers:
+    web: true
+    views: true

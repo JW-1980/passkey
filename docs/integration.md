@@ -76,6 +76,105 @@ if (await passkeys.isSupported()) { showPasskeyButton(); }
 For passkeys in the username field's autofill, give the input `autocomplete="username webauthn"`
 and call `passkeys.signIn({ autofill: true })` when the page loads (check `supportsAutofill()`).
 
+### Laravel: the drop-in script
+
+For a Blade or Livewire application without a JavaScript build. The Laravel bridge serves one
+prebuilt script (built from `packages/js`, committed as `packages/php/resources/dist/passkey.js`)
+at `GET {prefix}/client.js`, route name `passkey.client`:
+
+```blade
+<script src="{{ route('passkey.client') }}" defer></script>
+<script src="{{ asset('js/account.js') }}" defer></script>
+```
+
+```js
+// js/account.js: the page's own script
+document.getElementById('sign-in').addEventListener('click', async () => {
+  try {
+    await Passkey.signIn();
+    location.reload();
+  } catch (error) {
+    if (error.code !== 'cancelled') show(textFor(error.code));   // your own text per code
+  }
+});
+document.getElementById('add').addEventListener('click', () => Passkey.register({ name: 'Laptop' }));
+```
+
+**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`, `register({ name? })`,
+`signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(id)`, for the desktop handoff page
+`handoffRequest()` (the request in the page address, or `null`), `authorizeHandoff(request?)` and
+`denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given),
+`isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials? })`, the read-only `baseUrl` and
+the `PasskeyError` class. Everything that can fail rejects with a `PasskeyError` with one of the nine
+codes; the script shows no text and touches no element of the page.
+
+**How it is configured.** Without any setting:
+
+- the base URL is the directory the script came from (`https://app.example/passkey/client.js` →
+  `https://app.example/passkey`), so a changed `passkey.routes.prefix` needs nothing in the page;
+- every request carries the `X-XSRF-TOKEN` header from Laravel's `XSRF-TOKEN` cookie (only to the
+  page's own origin) and cookies with `same-origin`.
+
+The script only derives the base URL from its own address when it is named `client.js` **and** was
+loaded from the page's own origin. In every other case it does not guess; the page says where the
+routes are, on the tag or in code, and until then every server call rejects with code `unknown`
+and a message that names the fix:
+
+```blade
+<script src="{{ asset('vendor/passkey/passkey.js') }}" data-base-url="{{ url('passkey') }}" defer></script>
+```
+
+```js
+Passkey.configure({ baseUrl: 'https://login.example/passkey', credentials: 'omit',
+                    headers: async () => ({ Authorization: `Bearer ${await idToken()}` }) });
+```
+
+`headers` (an object, or a function called per request) replaces the CSRF header; `null` brings it
+back. Use `configure` for a token API and for Firebase-hub mode (`PASSKEY_FIREBASE=true`: the hub
+takes the Firebase ID token as bearer and answers `signIn()` with `{ firebase: { customToken } }`;
+the script route is served in that mode too).
+
+**Load it as a classic script** (`defer` and `async` are fine), not with `type="module"` and not
+through a bundler: it finds its own tag through `document.currentScript`. Applications with a
+bundler import `@jw-1980/passkey` instead.
+
+**Content-Security-Policy.** The script has no inline handlers and uses no `eval`; it works under
+`script-src 'self'`. Its requests need `connect-src 'self'` (or the origin of the base URL). Set
+`base-uri 'none'` or `'self'` as well: the script refuses to follow a `<base href>` that points
+its address to another site, but the rest of the page has no such protection.
+
+**Caching.** The route answers `Cache-Control: public, max-age=3600` with a strong `ETag` (the
+SHA-256 of the file) and `304` for a matching `If-None-Match`, so a new package version reaches
+browsers within the hour. The route has no middleware: no session, no cookie, no sign-in, and it
+does not count against `passkey.rate_limit`. Add your own with a route of your own if you need it,
+and switch the package's off.
+
+**A static copy.** `php artisan vendor:publish --tag=passkey-assets` copies the script to
+`public/vendor/passkey/passkey.js` for applications that serve assets from a CDN or forbid scripts
+from dynamic routes. That copy does not know where the routes are: give the tag `data-base-url`
+(above). Publish again with `--force` after every update of the package (for example in
+`post-update-cmd`), and set `passkey.routes.client_script` to `false` to remove the route. An
+application whose published `config/passkey.php` predates this key keeps the route.
+
+**Passkeys in autofill.** Give the username field `autocomplete="username webauthn"` and call
+`Passkey.signIn({ autofill: true })` when the page loads, after `await Passkey.supportsAutofill()`.
+
+**The example application** is `packages/php/workbench` (routes, one Blade view, one page script),
+served by Orchestra Testbench, a development dependency of this repository:
+
+```bash
+cd packages/php
+vendor/bin/testbench workbench:create-sqlite-db && vendor/bin/testbench migrate
+vendor/bin/testbench serve          # then open http://localhost:8000 (not 127.0.0.1: the passkeys belong to "localhost")
+```
+
+`e2e/dropin.e2e.mjs` runs the same application in Chromium with a virtual authenticator.
+
+**Rebuilding the script** (maintainers): `npm ci && npm run build:dropin` in `packages/js`, and
+commit `packages/php/resources/dist/passkey.js`. `npm run check:dropin` (part of `tools/verify.sh`)
+fails when the committed file differs from a fresh build. The build has no timestamps and requires
+the `esbuild` and `@simplewebauthn/browser` versions of `package-lock.json`.
+
 ## 4. Android
 
 **Server.** Set `PASSKEY_ANDROID_PACKAGE` and `PASSKEY_ANDROID_FINGERPRINTS` (the SHA-256
@@ -164,7 +263,8 @@ These notes describe what adopting the library means in each repository as it st
 
 ### welzolekker
 
-- Laravel 13 with Blade: the Laravel bridge fits; load the browser client from the Vite bundle.
+- Laravel 13 with Blade: the Laravel bridge fits; load the browser client from the Vite bundle, or
+  without a build through the drop-in script (§3, *Laravel: the drop-in script*).
 - Require the stable tag: `jw-1980/passkey:^0.1` (tag `v0.1.0` on `main`), with the `vcs` repository
   from §1. Do not require the old branch `dev-ccr-bec2376c-lyaxky`.
 - The React Native app (Expo 58): add `react-native-passkey` (it needs a development build, not

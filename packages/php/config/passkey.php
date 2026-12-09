@@ -57,6 +57,12 @@ return [
         'middleware' => ['web'],
         /* Added for registering and managing passkeys and for approving a handoff. */
         'auth_middleware' => ['auth'],
+        /*
+        | Serve the drop-in browser script (window.Passkey) at {prefix}/client.js, without session,
+        | sign-in or rate limit. Set to false when the application bundles the JavaScript package
+        | itself, or publishes the script (`vendor:publish --tag=passkey-assets`) and serves that copy.
+        */
+        'client_script' => true,
     ],
 
     /* Requests per minute per address on every passkey route. */

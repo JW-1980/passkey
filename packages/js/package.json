@@ -26,6 +26,10 @@
     "./firebase": {
       "types": "./dist/firebase.d.ts",
       "default": "./dist/firebase.js"
+    },
+    "./tauri": {
+      "types": "./dist/tauri.d.ts",
+      "default": "./dist/tauri.js"
     }
   },
   "files": [
@@ -35,6 +39,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "build:dropin": "node scripts/build-dropin.mjs",
+    "check:dropin": "node scripts/build-dropin.mjs --check",
     "build:example": "esbuild ../../examples/plain-php/src/app.ts --bundle --format=esm --target=es2022 --outfile=../../examples/plain-php/public/app.js",
     "build:firebase-example": "NODE_PATH=node_modules esbuild ../../examples/firebase-hub/src/app.ts --bundle --format=esm --target=es2022 --outfile=../../examples/firebase-hub/public/app.js"
   },
