@@ -60,6 +60,11 @@ final class ContinueWithSecondFactor implements \Jw1980\Passkey\Laravel\Contract
 Listen to `PasskeyRegistered`, `PasskeyAuthenticated`, `PasskeyDeleted` and `PasskeyRejected` for
 the audit log.
 
+Registering a passkey needs a `Jw1980\Passkey\Firebase\PasskeyNotifier` bound in the container
+(an e-mail to the account holder for every new passkey, and after `revokeAfterRecovery`); without
+one the hub refuses registration (SR-15). Call `FirebasePasskeys::revokeAfterRecovery($uid)` from the
+password-reset or support-recovery flow (SR-16).
+
 ### PHP without a framework
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole

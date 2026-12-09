@@ -294,6 +294,8 @@ anything itself.
 | SR-12 | The bearer token is accepted only in the `Authorization` header, never in a query string or cookie |
 | SR-13 | The cache of Google's keys is a trust anchor: it is shared by all processes (a file in a private directory, or the framework cache). On POSIX a cache file owned by another user or writable by group or others is ignored; on Windows there are no POSIX mode bits, so the caller must protect the directory with ACLs |
 | SR-14 | Middleware options are checked; an unknown option is a configuration error, never a silently skipped check |
+| SR-15 | Binding a passkey follows NIST SP 800-63B-4: when the account already has a second factor (a passkey, or Firebase MFA per the admin lookup), the registering sign-in must have used one (`second_factor_required`, 403, checked at begin **and** finish); the holder is always notified through a `PasskeyNotifier` after the credential is verified and before it is stored, and when the notification fails nothing is stored (503), so a passkey never counts as a factor unannounced; of two parallel registrations by a session without a second factor only the first stays; registration refuses without an admin client and a notifier |
+| SR-16 | After an account recovery the application calls `revokeAfterRecovery(uid)`: every passkey of the uid is removed and the holder is notified |
 
 **Residual risk (reported, not solved).** An ID token is a bearer token for every audience of the
 project. A property backend that receives a fresh ID token (F6) could, within the recent-sign-in
