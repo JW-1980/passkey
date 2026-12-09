@@ -283,14 +283,17 @@ fn the_page_drives_the_plugin_through_its_commands() {
         .unwrap_err();
         assert_eq!(error["code"], "unsupported", "{command}");
     }
+    // L22: the raw authenticator commands are not in `passkey:default`, which is all this
+    // window's capability grants; they need `passkey:raw-authenticator`.
     for command in ["create", "get"] {
-        let error = invoke(
+        let refused = invoke(
             &fixture.main,
             &format!("plugin:passkey|{command}"),
             json!({ "options": { "challenge": "x" } }),
         )
-        .unwrap_err();
-        assert_eq!(error["code"], "unsupported", "{command}");
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("not allowed"), "{command}: {refused}");
     }
 }
 
