@@ -16,6 +16,14 @@ export function customTokenFrom(answer) {
 export function isReauthenticationRequired(error) {
     return error instanceof PasskeyError && error.serverCode === 'reauthentication_required';
 }
+/**
+ * True when the hub refuses to add a passkey because the account already has a second factor (a
+ * passkey or Firebase MFA) and this session did not use one (NIST SP 800-63B-4): sign in with a
+ * passkey or with the Firebase second factor, then try again.
+ */
+export function isSecondFactorRequired(error) {
+    return error instanceof PasskeyError && error.serverCode === 'second_factor_required';
+}
 export function createFirebasePasskeys(options) {
     async function bearer() {
         const user = options.auth.currentUser;
@@ -85,6 +93,12 @@ export function createFirebasePasskeys(options) {
         async remove(id) {
             requireUser();
             return client.remove(id);
+        },
+        async signalAccount() {
+            if (options.auth.currentUser === null) {
+                return false;
+            }
+            return client.signalAccount();
         },
         async authorizeHandoff(request) {
             requireUser();

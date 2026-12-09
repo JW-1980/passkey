@@ -80,7 +80,8 @@ impl Passkeys {
     }
 }
 
-/// A result as a plain JavaScript value, or the error as `{ code, message, status?, serverCode? }`.
+/// A result as a plain JavaScript value, or the error as
+/// `{ code, message, status?, serverCode?, credentialId?, unknownCredential? }`.
 fn answer<T: Serialize>(result: Result<T, PasskeyError>) -> Result<JsValue, JsValue> {
     let value = result.map_err(|error| js_error(&error))?;
     to_js(&value).ok_or_else(|| {

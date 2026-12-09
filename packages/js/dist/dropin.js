@@ -161,6 +161,7 @@ export function createDropIn(environment) {
         list: async () => server().list(),
         rename: async (id, name) => server().rename(id, name),
         remove: async (id) => server().remove(id),
+        signalAccount: async () => server().signalAccount(),
         handoffRequest: () => readHandoffRequest(environment.pageUrl()),
         authorizeHandoff: async (request) => server().authorizeHandoff(request ?? requestFromPage()),
         denyHandoffUrl: (request, callbackPath) => handoffDeniedUrl(request ?? requestFromPage(), callbackPath),

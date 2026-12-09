@@ -68,6 +68,7 @@ $pdo = new PDO('sqlite:'.$database);
 foreach (Schema::statements('sqlite') as $statement) {
     $pdo->exec($statement);
 }
+Schema::upgrade($pdo, 'sqlite');
 $pdo->exec('CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 
 $challenges = new PdoChallengeStore($pdo);

@@ -17,6 +17,10 @@ desktop = ["dep:passkey-desktop", "tokio/rt"]
 [dependencies]
 base64 = "0.22"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# Not used in code: through Cargo's feature unification it switches on `prefer-post-quantum` for the
+# rustls that reqwest uses, so TLS offers the hybrid X25519MLKEM768 key exchange first (classical
+# groups stay as fallback). reqwest itself enables rustls without default features.
+rustls = { version = "0.23.27", default-features = false, features = ["std", "prefer-post-quantum"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }

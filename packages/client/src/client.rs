@@ -69,6 +69,10 @@ pub struct PasskeySummary {
     pub synced: bool,
     /// WebAuthn transports (`internal`, `hybrid`, `usb`, …).
     pub transports: Vec<String>,
+    /// The authenticator's AAGUID (RFC 4122 form) when the server reports one; `None` when it
+    /// sends none or the all-zero AAGUID (`null`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aaguid: Option<String>,
 }
 
 /// The account name a new passkey is stored under on the device, for servers that accept it from
@@ -91,6 +95,17 @@ pub struct Ceremony {
     pub ceremony: String,
     /// WebAuthn's `publicKey` options in their JSON form.
     pub public_key: Value,
+    /// What the server asks as proof before a passkey is added (`register/options` of the Firebase
+    /// hub, `docs/protocol.md`): `{"method":"passkey","ceremony":…,"publicKey":…}` or
+    /// `{"method":"reauthentication"}`. `None` when the server asks for none.
+    pub proof: Option<Value>,
+}
+
+/// The `proof` of `register/verify` for `{"method":"reauthentication"}`: the ID token of a sign-in
+/// that took place after the registration was started (see
+/// [`finish_registration_with_proof`](PasskeyClient::finish_registration_with_proof)).
+pub fn reauthentication_proof(id_token: &str) -> Value {
+    json!({ "idToken": id_token })
 }
 
 /// What a desktop app asks of the browser page in a handoff. A browser page reads it from its
@@ -191,9 +206,56 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     ) -> Result<PasskeySummary, PasskeyError> {
         self.require_support().await?;
         let start = self.begin_registration_for(user, purpose).await?;
+        // The existing factor comes first, then the new passkey is created (as the JS client).
+        let proof = self.confirm_registration(&start).await?;
         let credential = self.authenticator.create(start.public_key).await?;
-        self.finish_registration(&start.ceremony, credential, name)
+        self.finish_registration_with_proof(&start.ceremony, credential, name, proof)
             .await
+    }
+
+    /// Gathers the proof a started registration asks for (see [`Ceremony::proof`]):
+    ///
+    /// - none asked: `Ok(None)`;
+    /// - `passkey`: the person confirms with an existing passkey of the account (one extra
+    ///   prompt of the authenticator); returns `{"ceremony":…,"credential":…}`;
+    /// - `reauthentication`: this client cannot sign the person in to the identity provider
+    ///   again, so it fails with the server code `reauthentication_required` (status 403), as the
+    ///   JavaScript client does without `reauthenticate`. Sign in again after
+    ///   [`begin_registration_for`](Self::begin_registration_for) and pass
+    ///   [`reauthentication_proof`] to
+    ///   [`finish_registration_with_proof`](Self::finish_registration_with_proof) instead.
+    ///
+    /// Any other demand is `invalid_response`.
+    pub async fn confirm_registration(
+        &self,
+        start: &Ceremony,
+    ) -> Result<Option<Value>, PasskeyError> {
+        let Some(proof) = &start.proof else {
+            return Ok(None);
+        };
+        match proof.get("method").and_then(Value::as_str) {
+            Some("passkey") => {
+                let ceremony = proof.get("ceremony").and_then(Value::as_str);
+                let options = proof.get("publicKey").filter(|value| value.is_object());
+                let (Some(ceremony), Some(options)) = (ceremony, options) else {
+                    return Err(unknown_proof());
+                };
+                let credential = self.authenticator.get(options.clone()).await?;
+                check_credential(
+                    &credential,
+                    &["clientDataJSON", "authenticatorData", "signature"],
+                )?;
+                Ok(Some(
+                    json!({ "ceremony": ceremony, "credential": credential }),
+                ))
+            }
+            Some("reauthentication") => Err(PasskeyError::server(
+                403,
+                Some("reauthentication_required".to_owned()),
+                Some("Sign in again to add a passkey.".to_owned()),
+            )),
+            _ => Err(unknown_proof()),
+        }
     }
 
     /// Signs in with a passkey. Returns the server's own answer to a successful sign-in; what it
@@ -258,16 +320,34 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     }
 
     /// Second half of [`register`](Self::register): `credential` is the `RegistrationResponseJSON`.
+    /// Sends no proof: for a server that asks for one, use
+    /// [`finish_registration_with_proof`](Self::finish_registration_with_proof).
     pub async fn finish_registration(
         &self,
         ceremony: &str,
         credential: Value,
         name: Option<&str>,
     ) -> Result<PasskeySummary, PasskeyError> {
+        self.finish_registration_with_proof(ceremony, credential, name, None)
+            .await
+    }
+
+    /// [`finish_registration`](Self::finish_registration) with the `proof` the server asked for
+    /// (from [`confirm_registration`](Self::confirm_registration), or [`reauthentication_proof`]).
+    pub async fn finish_registration_with_proof(
+        &self,
+        ceremony: &str,
+        credential: Value,
+        name: Option<&str>,
+        proof: Option<Value>,
+    ) -> Result<PasskeySummary, PasskeyError> {
         check_credential(&credential, &["clientDataJSON", "attestationObject"])?;
         let mut body = json!({ "ceremony": ceremony, "credential": credential });
         if let Some(name) = name {
             body["name"] = json!(name);
+        }
+        if let Some(proof) = proof {
+            body["proof"] = proof;
         }
         summary(
             self.call(Method::Post, "/register/verify", Some(body), Headers::All)
@@ -563,11 +643,12 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             };
-            return Err(PasskeyError::server(
-                status,
-                field("code"),
-                field("message"),
-            ));
+            let mut refusal = PasskeyError::server(status, field("code"), field("message"));
+            refusal.unknown_credential = error
+                .and_then(|e| e.get("unknownCredential"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            return Err(refusal);
         }
         Ok(Some(text))
     }
@@ -592,6 +673,10 @@ fn credential_id(credential: &Value) -> Option<String> {
         .get("id")
         .and_then(Value::as_str)
         .map(str::to_owned)
+}
+
+fn unknown_proof() -> PasskeyError {
+    PasskeyError::invalid_response("The server asked for a proof this client does not know.")
 }
 
 fn not_json() -> PasskeyError {
@@ -637,6 +722,10 @@ fn ceremony(answer: Value) -> Result<Ceremony, PasskeyError> {
             Ok(Ceremony {
                 ceremony: id.to_owned(),
                 public_key: public_key.clone(),
+                proof: answer
+                    .get("proof")
+                    .filter(|proof| !proof.is_null())
+                    .cloned(),
             })
         }
         _ => Err(PasskeyError::invalid_response(

@@ -78,6 +78,7 @@ fn a_server_error_serializes_with_status_and_server_code_in_camel_case() {
         status: Some(401),
         server_code: Some("invalid_passkey".into()),
         credential_id: None,
+        unknown_credential: false,
     };
     let value = serde_json::to_value(&error).unwrap();
     assert_eq!(

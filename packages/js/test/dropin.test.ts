@@ -183,6 +183,35 @@ describe('createDropIn', () => {
     expect(device.getOptions).toEqual([{ autofill: true }]);
   });
 
+  it('passes the proof of the Firebase hub through: a fresh sign-in or an existing passkey', async () => {
+    const { passkey, calls } = dropIn([
+      json({ ...OPTIONS, proof: { method: 'reauthentication' } }),
+      json({ passkey: SUMMARY }, 201),
+      json({ ...OPTIONS, proof: { method: 'reauthentication' } }),
+    ]);
+    await passkey.register({ reauthenticate: async () => 'fresh.id.token' });
+    expect(calls[1]?.body).toMatchObject({ proof: { idToken: 'fresh.id.token' } });
+    // Without a way to sign in again the drop-in refuses before a passkey is created.
+    await expect(passkey.register()).rejects.toMatchObject({ code: 'server', serverCode: 'reauthentication_required' });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('signals the account where the authenticator supports it', async () => {
+    const signalled: unknown[] = [];
+    const device = {
+      ...authenticator(),
+      signalAllAcceptedCredentials: async (signal: unknown) => {
+        signalled.push(signal);
+        return true;
+      },
+    };
+    const signal = { rpId: 'app.example', userId: 'dQ', allAcceptedCredentialIds: ['Y3JlZC1pZA'] };
+    const { passkey, calls } = dropIn([json({ passkeys: [SUMMARY], signal })], { authenticator: device });
+    await expect(passkey.signalAccount()).resolves.toBe(true);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(['GET https://app.example/passkey/passkeys']);
+    expect(signalled).toEqual([signal]);
+  });
+
   it('lists, renames and removes', async () => {
     const { passkey, calls } = dropIn([json({ passkeys: [SUMMARY] }), json({ passkey: { ...SUMMARY, name: 'Phone' } }), new Response(null, { status: 204 })]);
 

@@ -45,6 +45,7 @@ async fn register_asks_options_creates_and_stores_the_passkey() {
             last_used_at: None,
             synced: true,
             transports: vec!["internal".into(), "hybrid".into()],
+            aaguid: None,
         }
     );
     assert_eq!(authenticator.calls(), vec![("create", creation_options())]);
@@ -875,6 +876,7 @@ async fn a_refusal_is_server_with_status_server_code_and_the_servers_message() {
                         status: Some(status),
                         server_code: Some(code.to_owned()),
                         credential_id: None,
+                        unknown_credential: false,
                     },
                     "{name}"
                 );
@@ -912,6 +914,7 @@ async fn a_refusal_without_the_documented_body_is_still_server_with_its_status()
                         status: Some(503),
                         server_code: None,
                         credential_id: None,
+                        unknown_credential: false,
                     },
                     "{name} with body {body:?}"
                 );
@@ -1794,4 +1797,165 @@ async fn a_plain_sign_in_never_sends_the_authorization_header_but_keeps_the_othe
         );
         assert_eq!(header(&request, "X-CSRF-Token"), ["t"]);
     }
+}
+
+// --- Proof before adding a passkey (Firebase hub, docs/protocol.md) ----------------------------
+
+#[tokio::test]
+async fn register_confirms_with_an_existing_passkey_before_creating_the_new_one() {
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({
+                "ceremony": "cer-1",
+                "publicKey": creation_options(),
+                "proof": { "method": "passkey", "ceremony": "confirm-1", "publicKey": request_options() },
+            }),
+        )
+        .json(201, json!({ "passkey": summary_json("Y3JlZA", "Laptop") }));
+    let authenticator = ScriptedAuthenticator::working();
+
+    client(&transport, &authenticator)
+        .register(Some("Laptop"))
+        .await
+        .unwrap();
+
+    // The existing factor comes first, then the new passkey is created.
+    assert_eq!(
+        authenticator.calls(),
+        vec![("get", request_options()), ("create", creation_options())]
+    );
+    let sent = body(&transport.requests()[1]);
+    assert_eq!(
+        sent["proof"],
+        json!({ "ceremony": "confirm-1", "credential": authentication_response() })
+    );
+    assert_eq!(sent["ceremony"], "cer-1");
+}
+
+#[tokio::test]
+async fn register_without_a_way_to_sign_in_again_reports_reauthentication_required_before_creating()
+{
+    let transport = ScriptedTransport::new().json(
+        200,
+        json!({ "ceremony": "cer-1", "publicKey": creation_options(), "proof": { "method": "reauthentication" } }),
+    );
+    let authenticator = ScriptedAuthenticator::working();
+
+    let error = client(&transport, &authenticator)
+        .register(None)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Server);
+    assert_eq!(error.status, Some(403));
+    assert_eq!(
+        error.server_code.as_deref(),
+        Some("reauthentication_required")
+    );
+    assert!(
+        authenticator.calls().is_empty(),
+        "no passkey is created that the server would refuse"
+    );
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_split_flow_sends_a_fresh_id_token_as_the_proof() {
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "cer-1", "publicKey": creation_options(), "proof": { "method": "reauthentication" } }),
+        )
+        .json(201, json!({ "passkey": summary_json("Y3JlZA", "Laptop") }));
+    let authenticator = ScriptedAuthenticator::working();
+    let client = client(&transport, &authenticator);
+
+    let start = client.begin_registration().await.unwrap();
+    assert_eq!(start.proof, Some(json!({ "method": "reauthentication" })));
+    let credential = registration_response();
+    client
+        .finish_registration_with_proof(
+            &start.ceremony,
+            credential,
+            None,
+            Some(passkey_client::reauthentication_proof("fresh.id.token")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        body(&transport.requests()[1])["proof"],
+        json!({ "idToken": "fresh.id.token" })
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_or_incomplete_proof_demand_is_refused_before_anything_is_created() {
+    for proof in [
+        json!({ "method": "sms" }),
+        json!({ "method": "passkey", "ceremony": "c" }),
+        json!({ "method": "passkey", "publicKey": request_options() }),
+        json!("passkey"),
+    ] {
+        let transport = ScriptedTransport::new().json(
+            200,
+            json!({ "ceremony": "cer-1", "publicKey": creation_options(), "proof": proof }),
+        );
+        let authenticator = ScriptedAuthenticator::working();
+        let error = client(&transport, &authenticator)
+            .register(None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidResponse, "{proof}");
+        assert!(authenticator.calls().is_empty(), "{proof}");
+    }
+}
+
+#[tokio::test]
+async fn second_factor_required_and_unknown_credential_reach_the_application() {
+    let transport = ScriptedTransport::new().json(
+        403,
+        json!({ "error": { "code": "second_factor_required", "message": "Please sign in with your second factor first." } }),
+    );
+    let authenticator = ScriptedAuthenticator::working();
+    let error = client(&transport, &authenticator)
+        .register(None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.server_code.as_deref(), Some("second_factor_required"));
+    assert!(!error.unknown_credential);
+
+    let transport = ScriptedTransport::new()
+        .json(200, json!({ "ceremony": "cer-2", "publicKey": request_options() }))
+        .json(
+            401,
+            json!({ "error": { "code": "invalid_passkey", "message": "This passkey is not valid.", "unknownCredential": true } }),
+        );
+    let error = client(&transport, &authenticator)
+        .sign_in()
+        .await
+        .unwrap_err();
+    assert!(error.unknown_credential);
+    assert_eq!(error.credential_id.as_deref(), Some("Y3JlZA"));
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["unknownCredential"],
+        json!(true)
+    );
+}
+
+#[tokio::test]
+async fn the_summary_keeps_the_aaguid_the_server_reports() {
+    let mut passkey = summary_json("Y3JlZA", "Laptop");
+    passkey["aaguid"] = json!("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4");
+    let transport = ScriptedTransport::new().json(
+        200,
+        json!({ "passkeys": [passkey, summary_json("b3RoZXI", "Old")] }),
+    );
+    let authenticator = ScriptedAuthenticator::working();
+    let list = client(&transport, &authenticator).list().await.unwrap();
+    assert_eq!(
+        list[0].aaguid.as_deref(),
+        Some("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4")
+    );
+    assert_eq!(list[1].aaguid, None);
 }

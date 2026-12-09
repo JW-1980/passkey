@@ -48,6 +48,12 @@ export interface PasskeyDropIn {
     list(): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     remove(id: string): Promise<void>;
+    /**
+     * Tells the passkey provider the account's current passkeys and name (WebAuthn Signal API),
+     * where the browser supports it; call after the account's name or e-mail address changed.
+     * Resolves with whether the platform took the signals; never rejects because of a signal.
+     */
+    signalAccount(): Promise<boolean>;
     /** The desktop app's request in the page address, or `null` when the address holds no valid one. */
     handoffRequest(): HandoffRequest | null;
     /** Asks for the single-use code and resolves with the loopback address to navigate to. */

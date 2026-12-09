@@ -87,6 +87,24 @@ describe('tauriPasskeys', () => {
     ]);
   });
 
+  it('refuses reauthenticate, which the plugin cannot honour, before calling it', async () => {
+    const { invoke, calls } = fakeInvoke({ 'plugin:passkey|register': SUMMARY });
+    const input = { reauthenticate: async () => 'token' } as unknown as Parameters<ReturnType<typeof tauriPasskeys>['register']>[0];
+    const error = await failure(tauriPasskeys(invoke).register(input));
+    expect(error.code).toBe('unknown');
+    expect(calls).toEqual([]);
+  });
+
+  it('passes the server code of a refused proof on (reauthentication_required, second_factor_required)', async () => {
+    for (const serverCode of ['reauthentication_required', 'second_factor_required']) {
+      const invoke = async () => {
+        throw { code: 'server', message: 'refused', status: 403, serverCode };
+      };
+      const error = await failure(tauriPasskeys(invoke).register());
+      expect(error).toMatchObject({ code: 'server', status: 403, serverCode });
+    }
+  });
+
   it('adds the application headers, resolved per call, to the calls that reach the server', async () => {
     const { invoke, calls } = fakeInvoke({
       'plugin:passkey|sign_in': {},

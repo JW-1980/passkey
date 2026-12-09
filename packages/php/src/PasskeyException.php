@@ -41,6 +41,14 @@ final class PasskeyException extends RuntimeException
         public readonly int $httpStatus,
         string $message,
         ?Throwable $previous = null,
+        /**
+         * Only for `invalid_passkey`: the credential the client sent is not stored for this relying
+         * party (never registered, or deleted). The client may then tell its passkey provider with
+         * WebAuthn's `signalUnknownCredential`. It reveals nothing the client did not send: it holds
+         * the credential ID itself. False for every other reason, including a passkey of another
+         * account during a re-confirmation, so a valid passkey is never reported as unknown.
+         */
+        public readonly bool $unknownCredential = false,
     ) {
         parent::__construct($message, 0, $previous);
     }
@@ -61,9 +69,9 @@ final class PasskeyException extends RuntimeException
     }
 
     /** One message for every reason a sign-in fails, so a caller learns nothing about accounts. */
-    public static function invalidPasskey(?Throwable $previous = null): self
+    public static function invalidPasskey(?Throwable $previous = null, bool $unknownCredential = false): self
     {
-        return new self(self::INVALID_PASSKEY, 401, 'This passkey is not valid.', $previous);
+        return new self(self::INVALID_PASSKEY, 401, 'This passkey is not valid.', $previous, $unknownCredential);
     }
 
     public static function alreadyRegistered(?Throwable $previous = null): self
@@ -97,9 +105,14 @@ final class PasskeyException extends RuntimeException
         return new self(self::ACCOUNT_NAME_REQUIRED, 422, 'A name for the passkey is required.');
     }
 
-    /** @return array{error: array{code: string, message: string}} */
+    /** @return array{error: array{code: string, message: string, unknownCredential?: true}} */
     public function toArray(): array
     {
-        return ['error' => ['code' => $this->errorCode, 'message' => $this->getMessage()]];
+        $error = ['code' => $this->errorCode, 'message' => $this->getMessage()];
+        if ($this->unknownCredential) {
+            $error['unknownCredential'] = true;
+        }
+
+        return ['error' => $error];
     }
 }

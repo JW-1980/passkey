@@ -43,7 +43,8 @@ pub mod web;
 pub use authenticator::{Authenticator, NoAuthenticator};
 pub use base_url::BaseUrl;
 pub use client::{
-    AccountName, Ceremony, HandoffRequest, HeaderProvider, PasskeyClient, PasskeySummary,
+    reauthentication_proof, AccountName, Ceremony, HandoffRequest, HeaderProvider, PasskeyClient,
+    PasskeySummary,
 };
 pub use error::{ConfigError, ErrorCode, PasskeyError};
 pub use secret::{SecretAnswer, SecretString};

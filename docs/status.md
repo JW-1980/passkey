@@ -34,7 +34,60 @@ the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windo
 >   from a multi-factor session (`403 second_factor_required`); the holder is notified before the
 >   passkey is stored (`503` and nothing stored when that fails); `revokeAfterRecovery()`;
 >   `check_user_exists` governs only the sign-in lookup.
+> - From PR #3 (merged into this branch on 9 December 2026): one notifier interface,
+>   `Jw1980\Passkey\Contracts\PasskeyNotifier` (`Firebase\PasskeyNotifier` is gone; Laravel's
+>   default `EventNotifier` dispatches events); Firebase-hub registration needs a `proof` (a
+>   confirmation with an existing passkey, or a fresh ID token) **and**, for an account with a
+>   second factor, a multi-factor session; the algorithm allow-list (`passkey.algorithms`);
+>   `CredentialStore::countByAlgorithm()`; `aaguid` in the passkey summary; Signal API data.
 > - Version numbers: tag `v0.2.0`; manifests were not bumped by this round.
+
+## Executed on 9 December 2026, Windows (after merging `main` with PR #3)
+
+Machine: Windows 11 x64, PHP 8.5.3 with OpenSSL 3.5.4, PHPUnit 12.5.48, PHPStan 2.4.0, Pint 1.32.3;
+Node 24 with Vitest and TypeScript from `package-lock.json`, Playwright 1.65.2 with its Chromium;
+Rust 1.97 (`x86_64-pc-windows-msvc`, targets `wasm32-unknown-unknown` and `aarch64-linux-android`,
+NDK 28.2), wasm-bindgen 0.2.130. Branch `ccr-cc1858b7-aj40ee` (at `9e2e761`) after merging
+`origin/main` at `7b2726d` (PR #3: algorithm allow-list, ES384 and ML-DSA, registration proof,
+one notifier, SR-17).
+
+**The merge.** Both sides' behaviour stays. `PasskeyServer` is main's (algorithm policy, proof
+ceremonies, `beginConfirmation`/`finishConfirmation`, `$authorize` and `$beforeStore` hooks,
+ceremony lifetime, AAGUID, Signal data) with this branch's purposes (L19), account names (L7),
+default passkey name from the AAGUID (L20) and registration switch (L10). The stricter rule of the
+maintainer holds: an account with a passkey needs both a multi-factor session (SR-15) **and** a
+confirmation with one of its passkeys (any purpose) as proof; an account without one sends a fresh
+ID token. One notifier, main's `Contracts\PasskeyNotifier`; this branch's tests and examples use it.
+`GET passkeys` with a purpose returns the Signal data of that purpose's user handle, with every
+passkey of the account accepted and only names the server itself would show. Clients: the JS
+client, the drop-in (`register({ reauthenticate, purpose })`, new `signalAccount()`) and the Rust
+client (`register_for` gathers a passkey proof itself and stops with `reauthentication_required`
+before creating a passkey otherwise; `finish_registration_with_proof`, `reauthentication_proof`)
+read `proof`, `unknownCredential` and `aaguid`. The Tauri plugin's `register` refuses a
+`reauthenticate` callback it cannot honour. `isSecondFactorRequired()` added to the Firebase helper.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | `vendor/bin/phpunit`: 382 tests, 2144 assertions; 3 skipped (2 emulator tests, the POSIX-mode cache test on Windows). The ML-DSA-65 round trip ran | passed |
+| `packages/php` | `vendor/bin/pint --test`; PHPStan level 8 (`phpstan.neon`) | clean; no errors |
+| `packages/php` | Deliberate defects: the user-handle check of a purpose's sign-in switched off; the proof chosen from the passkeys of the purpose only instead of every passkey of the account | 1 test failed each, as intended |
+| `packages/js` | `npm run typecheck`; Vitest 219 tests in 9 files; `npm run build` + `check:dist` (24 files); `npm run build:dropin` + `check:dropin` (23 220 bytes); `build:example`, `build:tauri-example`; the Firebase example bundle with `esbuild` called directly | passed |
+| `packages/client` | fmt; clippy `--all-targets --features reqwest,handoff-code -D warnings` and for `wasm32-unknown-unknown` (`web,handoff-code`); `cargo test --features reqwest,handoff-code`: 87 passed, 1 doctest ignored | passed |
+| `packages/desktop` | fmt, clippy `--all-targets -D warnings`, `cargo test` (29), example `handoff` builds | passed |
+| `packages/firebase` | fmt, clippy `--all-features --all-targets -D warnings`, `cargo test --all-features` (27; the 2 emulator tests return at once without `FIREBASE_AUTH_EMULATOR_HOST`); example `desktop_sign_in` builds | passed |
+| `packages/tauri` | fmt, clippy `--all-targets -D warnings`, `cargo test` (71 passed, 2 doctests ignored); `cargo check --target aarch64-linux-android` with the NDK's clang | passed |
+| `examples/wasm` | fmt, clippy for `wasm32-unknown-unknown`, `build.sh` | passed |
+| `examples/tauri/src-tauri` | fmt, clippy `--all-targets -D warnings`, `cargo test` (7 IPC tests) | passed |
+| End to end | `e2e/passkey.e2e.mjs`: 9 tests, including the handoff tests | passed |
+| End to end | `e2e/wasm.e2e.mjs`: 9 tests | passed |
+| End to end | `e2e/dropin.e2e.mjs`: first run 11 of 12. The failing test expected a passkey removed with `Passkey.remove()` to be refused by the server; with main's Signal API Chromium's authenticator now forgets it, so the prompt reports `cancelled`. The test was split into three (removal drops the passkey from the authenticator; a passkey removed behind the page's back is refused with the page's text and then hidden; without the Signal API the error carries `credentialId` and `unknownCredential`). After that 14 of 14. Deliberate defect (no signal after `remove()` and after an unknown credential, drop-in rebuilt): 2 tests failed; the committed script was rebuilt and `check:dropin` passed again | passed (after the test change) |
+
+Not executed in this round: `tools/verify.sh` as one script (its steps were run one by one above);
+the Firebase emulator (no `firebase` CLI on this machine), so the 2 PHP and 2 Rust emulator tests and
+`e2e/firebase.e2e.mjs`; Gradle for `packages/android` and `packages/tauri/android` (Kotlin
+unchanged); Laravel 12; MySQL and MariaDB; browsers other than Chromium; a real authenticator; a
+real Tauri window; Android on a device or emulator; the earlier rounds' deliberate-defect sets. No
+independent review of the merge ran.
 
 ## Executed on 9 December 2026, Windows (after merging `main` with PR #4)
 
@@ -407,15 +460,101 @@ page-load wiring still never ran). The fixes of this round were not reviewed aga
 ## Executed on 9 December 2026 (PR #4 on `main`: passkey binding)
 
 Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16) and a switchable handoff in Firebase mode:
-- registration needs an admin client and a bound `PasskeyNotifier`; without them it refuses;
+- registration needs an admin client and a `PasskeyNotifier` (`Jw1980\Passkey\Contracts`; in
+  Laravel one bound in the container, otherwise `passkey.firebase.notifier`, default
+  `EventNotifier`); without them it refuses;
 - an existing second factor (passkey or Firebase MFA) must have been used to add a passkey;
 - the holder is notified before the passkey is stored; `revokeAfterRecovery()` for recovery flows;
 - Laravel: `AdminClient` is always resolved in Firebase mode; `check_user_exists` now only governs
   the sign-in lookup; the Firebase-mode handoff routes exist only with `passkey.handoff.enabled`
   (default off, so integrators that used the handoff in Firebase mode must switch it on).
 
-Run on 9 December 2026, Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests, 965 assertions, OK,
-2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not executed.
+Run on 9 December 2026 for commit `f2f8ce1` (PR #4, before it was merged with the algorithm,
+ES384 and registration-proof work below), Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests,
+965 assertions, OK, 2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not
+executed. For the merged state see *Executed on 9 December 2026, merge of `main` into PR #3*.
+
+## Executed on 9 December 2026, merge of `main` into PR #3 (not tagged)
+
+`main` (passkey binding, SR-15/SR-16, switchable handoff) merged into the algorithm, ES384 and
+registration-proof branch. Both notifier interfaces became one, `Jw1980\Passkey\Contracts\PasskeyNotifier`
+(`passkeyAdded` with the proof, `passkeyRemoved`, `passkeysRevoked`); `Firebase\PasskeyNotifier` is gone.
+A new passkey is announced before it is stored (main's rule); the registration proof (FR-4a) and the
+second-factor rule (SR-15) both apply; the algorithm rule is now SR-17.
+
+Machine: Windows 11 x64, PHP 8.5.3 with OpenSSL 3.5.4, webauthn-lib 5.3.18, cose-lib 4.9.0,
+PHPUnit 12.5.48, PHPStan 2.4.0, Pint 1.32.3; Node 24.14.0 with vitest 3.2.7 and TypeScript 5.9.3 from
+`package-lock.json`; cargo and rustc 1.97.1.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | `vendor/bin/phpunit`: 266 tests, 1282 assertions; 3 skipped (2 emulator, the POSIX cache-mode test on Windows). The ML-DSA-65 round trip **ran and passed** on this PHP and OpenSSL | passed |
+| `packages/php` | PHPStan level 8 over `src`, `config`, `routes`, `database`; `vendor/bin/pint --test` | no errors; clean |
+| `packages/php` | Deliberate defect: the before-store notification hook not passed | 13 tests failed |
+| `packages/js` | `npm run typecheck`, `npm run build`, `npx vitest run`: 89 tests in 5 files | passed |
+| `packages/firebase` | `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo test --all-features` (23 tests; the 2 emulator tests return early without `FIREBASE_AUTH_EMULATOR_HOST`) | passed |
+
+Not executed: the emulator tests against a running emulator; MariaDB and MySQL; `packages/desktop`
+and Android; both end-to-end suites.
+
+## Executed on 9 December 2026, second round (ES384, registration proof, Signal API; not tagged)
+
+Machine and packages as in the entry below (PHP 8.3.6, OpenSSL 3.0.13, webauthn-lib 5.3.18,
+cose-lib 4.9.0, PHPUnit 12.5.48, Node with vitest 3.2.7, Rust with `--offline`).
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | `vendor/bin/phpunit`: 246 tests, 1159 assertions (Unit 139, Firebase 75, Laravel 32); 3 skipped (2 emulator, ML-DSA-65 round trip) | passed |
+| `packages/php` | `vendor/bin/pint --test` | clean |
+| `packages/php` | PHPStan | **not executed**: no PHPStan binary on this machine (Composer could not reach GitHub) |
+| `packages/php` | Deliberate defect: the "sign-in after the registration started" check removed | 1 test failed |
+| `packages/js` | `npm run typecheck`, `npm run build`, `npx vitest run`: 89 tests in 5 files | passed |
+| `packages/firebase` | `cargo test --offline --all-features` (23 tests), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo fmt --check` | passed. Plain `cargo test` without features fails to build the `desktop_sign_in` example (also before this change) |
+
+New behaviour covered: ES384 registration and sign-in with a software P-384 authenticator, a
+tampered P-384 signature refused, an ES256-only authenticator registering against the recommended
+list; a changed backup-eligible flag refused both ways; the ceremony lifetime capped at 600 s; the
+AAGUID in the summary; the registration proof at the hub (missing, foreign, forged, too old,
+wrong kind, another registration's confirmation, without user verification; the notifier told
+how; a failed notification undoes the passkey); confirmation ceremonies bound to account and
+purpose; `unknownCredential` only for a credential the server does not hold; the Signal data after
+sign-in and in the list; the JS signals feature-detected and never failing a ceremony.
+
+Not executed: PHPStan; the ML-DSA round trip; MariaDB and MySQL; `packages/desktop` and Android (not
+changed); both end-to-end suites (the Firebase example now re-authenticates with the password before
+adding a first passkey, which the e2e suite has not run against); a real browser's Signal API; which
+platform authenticators create ES384 keys.
+
+## Executed on 9 December 2026 (algorithm allow-list and hybrid TLS, not tagged)
+
+Machine: Linux x86-64 (cloud container), PHP 8.3.6 with OpenSSL 3.0.13, Rust 1.97. Resolved PHP
+packages (no `composer.lock` is kept): `web-auth/webauthn-lib` **5.3.18**, `web-auth/cose-lib`
+**4.9.0**, `spomky-labs/cbor-php` 3.5.0, Laravel 13.46.0, Testbench 11.3.1, PHPUnit 12.5.48.
+Composer could not download dist archives through the machine's proxy, so packages were installed
+from source and PHPStan 2.4.0 ran as the phar of its git tag (as on 21 November). Rust: rustls
+0.23.46 with aws-lc-rs, reqwest 0.13.5.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit before the change: 202 tests, 867 assertions; 2 skipped (emulator) | passed: the suite runs unchanged on webauthn-lib 5.3.18 and cose-lib 4.9.0 |
+| `packages/php` | PHPUnit after the change: 230 tests, 950 assertions (Unit 128, Firebase 70, Laravel 32); 3 skipped: 2 emulator tests and the ML-DSA-65 round trip (this PHP and OpenSSL cannot verify ML-DSA) | passed |
+| `packages/php` | PHPStan level 8 (2.4.0) over `src`, `config`, `routes`, `database`; Pint 1.32.3 `--test` | no errors; clean |
+| `packages/php` | Deliberate defects: the verifier built from the default list instead of the configured one; the options built from the default list; the algorithm not written to the store | each made tests fail (1, 2 and 7 failures) |
+| `packages/firebase` | `cargo test --all-features`: 23 tests (21 before, plus 2 TLS tests); clippy `--all-features --all-targets -D warnings`; rustfmt | passed, on Linux. The 2 emulator tests return early without `FIREBASE_AUTH_EMULATOR_HOST` |
+| `packages/firebase` | The TLS tests with `prefer-post-quantum` removed from `Cargo.toml` | both failed: first group X25519 instead of X25519MLKEM768, and the hybrid-only server needed a HelloRetryRequest |
+
+New behaviour covered: an ordered, configurable algorithm list (`AlgorithmPolicy`,
+`passkey.algorithms`) that refuses unknown identifiers and ML-DSA on a runtime that cannot verify
+it; refusal of a correctly signed passkey with an unlisted algorithm (ES256 and RS256 both ways);
+refusal of a sign-in whose algorithm was removed from the list; the first RS256 software
+authenticator (registration and sign-in); the algorithm stored per passkey and counted per
+algorithm; `Schema::upgrade()` and the new Laravel migration on a table of v0.1.2 (existing rows keep
+`NULL`); the Rust clients' first key share is X25519MLKEM768 (loopback rustls server that offers
+only that group).
+
+Not executed on 9 December: the ML-DSA round trip (needs PHP 8.4+ and OpenSSL 3.5+), MariaDB and
+MySQL, `packages/js` (not changed), `packages/desktop` (not changed), Android, both end-to-end
+suites, a TLS handshake with Google's endpoints.
 
 ## Executed on 27 November 2026 (before v0.1.1)
 
@@ -511,7 +650,8 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | **A real authenticator** (Touch ID, Windows Hello, Android, a security key, a password manager) | Every passkey in the tests is software: a CDP virtual authenticator or the test's own ES256 key. RS256 (Windows Hello with a TPM) was never exercised | Register and sign in by hand on each target platform |
 | **Android on a device or emulator** | `PasskeyBridge.create` and `get` compile, and the error mapping is unit-tested, but Credential Manager was never called. The association file and the `android:apk-key-hash` origin were only tested with a software authenticator | Run in an app signed with the listed certificate |
 | **React Native / iOS** | `bridgeAuthenticator` is tested against the documented result and error shapes of `react-native-passkey` 3.6.2, not against the module on a device. There is no iOS code in this repository | Run in a development build on both platforms |
-| **Windows and macOS desktop** | The Rust crate ran on Linux only. It uses the standard library's sockets, so it should behave the same, but that is not evidence | `cargo test` on Windows; one handoff by hand with the real browser |
+| **Desktop handoff by hand, and macOS** | `cargo test` of both Rust crates passed on Linux and on Windows x64 (26 November), but a handoff with the real system browser never ran, and nothing ran on macOS | One handoff by hand with the real browser on Windows; `cargo test` and a handoff on macOS |
+| **ML-DSA passkeys** | The ML-DSA-65 software round trip skips on PHP 8.3 / OpenSSL 3.0, so it is not shown that webauthn-lib 5.3.18 verifies ML-DSA end to end; no real authenticator (1Password) was tried | Run the suite on PHP 8.4+ with OpenSSL 3.5+; then one registration with 1Password |
 | **Browsers other than Chromium** | Firefox and Safari were not run | Manual check, or Playwright with their engines (they have no virtual authenticator over CDP) |
 | **MySQL 8.4** | Only MariaDB 11.8.9 and SQLite ran. The MySQL table definition avoids `CREATE INDEX IF NOT EXISTS`, which MySQL lacks, but was not executed there | Run the suite with the `PASSKEY_TEST_*` variables |
 | **MariaDB 10.6 and 10.11** | Not run | Same |
@@ -535,4 +675,7 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | `packages/android` and `packages/tauri/android` have no Gradle wrapper; they build with Gradle 8.14 or 9.5, not with Gradle 9.6 or later (AGP 8.13.2 uses an API Gradle 9.6 removed) | LOW | REPORTED |
 | `e2e/dropin.e2e.mjs` failed 2 of 12 tests once on Windows under load (30 s timeout after *add passkey*) and passed on the next run; cause not found | LOW | REPORTED |
 | The npm script `build:firebase-example` uses a POSIX `NODE_PATH=…` prefix and does not run on Windows | LOW | REPORTED |
-| Q9: does a passkey of another purpose (L19, for example an app lock) count as an existing second factor for SR-15? The merged code counts every passkey of the uid, so an account with only an app-lock passkey can add a hub passkey only from a multi-factor session. Neither design says which is meant | UNKNOWN | REPORTED |
+| Q9: does a passkey of another purpose (L19, for example an app lock) count as an existing second factor for SR-15? The merged code counts every passkey of the uid, so an account with only an app-lock passkey can add a hub passkey only from a multi-factor session. Decided by the maintainer on 9 December 2026: every passkey of the account counts, and such an account needs both the multi-factor session and a passkey confirmation (merge with PR #3) | INFORMATIONAL | RESOLVED |
+| `CredentialStore` gained `countByAlgorithm()`: an application with its own implementation of the interface must add it (no such implementation exists in this repository) | LOW | REPORTED |
+| Removing an algorithm from the list also stops sign-in with existing passkeys of that algorithm; there is no separate "still accepted for sign-in" list | MEDIUM | REPORTED |
+| Passkeys stored before 9 December 2026 have `algorithm` = `NULL`; there is no backfill from the stored COSE key | LOW | REPORTED |

@@ -1,5 +1,46 @@
 import { browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration, WebAuthnAbortService, WebAuthnError, } from '@simplewebauthn/browser';
 import { PasskeyError } from './errors.js';
+/**
+ * Calls a static method of `PublicKeyCredential` from WebAuthn's Signal API when the browser has it
+ * (Chrome and Edge 132+, Safari 26; not Firefox on 9 December 2026). Resolves with false when the
+ * method is missing or the browser refuses the signal: a signal only helps the passkey provider keep
+ * its list tidy, so it must never break the ceremony around it.
+ */
+async function sendSignal(method, signal) {
+    const api = globalThis.PublicKeyCredential;
+    const call = api?.[method];
+    if (typeof call !== 'function') {
+        return false;
+    }
+    try {
+        await call.call(api, signal);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/** Tells the passkey provider that this credential no longer exists at the server. */
+export function signalUnknownCredential(signal) {
+    return sendSignal('signalUnknownCredential', { rpId: signal.rpId, credentialId: signal.credentialId });
+}
+/** Tells the passkey provider which passkeys of the account still exist; call after sign-in and delete. */
+export function signalAllAcceptedCredentials(signal) {
+    return sendSignal('signalAllAcceptedCredentials', {
+        rpId: signal.rpId,
+        userId: signal.userId,
+        allAcceptedCredentialIds: signal.allAcceptedCredentialIds,
+    });
+}
+/** Tells the passkey provider the account's current name; call after the account was renamed. */
+export function signalCurrentUserDetails(signal) {
+    return sendSignal('signalCurrentUserDetails', {
+        rpId: signal.rpId,
+        userId: signal.userId,
+        name: signal.name,
+        displayName: signal.displayName,
+    });
+}
 /** Translates what the browser (or `@simplewebauthn/browser`) threw into a `PasskeyError`. */
 export function fromBrowserError(error) {
     if (error instanceof PasskeyError) {
@@ -61,5 +102,8 @@ export function browserAuthenticator() {
                 signal?.removeEventListener('abort', close);
             }
         },
+        signalUnknownCredential,
+        signalAllAcceptedCredentials,
+        signalCurrentUserDetails,
     };
 }

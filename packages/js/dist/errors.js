@@ -20,6 +20,12 @@ export class PasskeyError extends Error {
      * it (`PublicKeyCredential.signalUnknownCredential`). It says nothing about why the server refused.
      */
     credentialId;
+    /**
+     * The server answered `invalid_passkey` with `unknownCredential`: it does not hold the passkey
+     * that was used (deleted or never registered). The client has already told the passkey provider
+     * where the browser supports it (`signalUnknownCredential`).
+     */
+    unknownCredential;
     constructor(code, message, details = {}) {
         super(message, details.cause === undefined ? undefined : { cause: details.cause });
         this.name = 'PasskeyError';
@@ -27,6 +33,7 @@ export class PasskeyError extends Error {
         this.status = details.status;
         this.serverCode = details.serverCode;
         this.credentialId = details.credentialId;
+        this.unknownCredential = details.unknownCredential === true;
     }
 }
 export function isPasskeyError(value) {

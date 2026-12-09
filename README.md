@@ -68,12 +68,14 @@ WebAuthn verification is done by maintained libraries; this repository adds the 
 Native apps must be associated with the domain; the server package builds the association files
 (`/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association`).
 
-## Policy (fixed, not configurable)
+## Policy (fixed, not configurable, except the algorithm list)
 
 - User verification is **required**: a passkey proves possession plus a biometric or PIN.
 - Passkeys are **discoverable**: sign-in needs no username, and the server never says whether an
   account exists.
-- No attestation is requested; ES256 and RS256 are accepted.
+- No attestation is requested. ES256 and RS256 are accepted by default; the ordered algorithm list is
+  the one setting here (`passkey.algorithms`, or an `AlgorithmPolicy` for `PasskeyServer`), and it
+  only accepts algorithms the running PHP can verify (ML-DSA needs PHP 8.4+ and OpenSSL 3.5+).
 - Challenges are random, single-use, bound to their purpose and expire (default 5 minutes).
 - A signature counter that does not increase is refused (cloned authenticator).
 - Only listed origins are accepted: `https://` on the relying-party domain, `http://localhost` for
@@ -116,6 +118,7 @@ use Jw1980\Passkey\{PasskeyServer, PasskeyUser, RelyingParty};
 use Jw1980\Passkey\Storage\{PdoChallengeStore, PdoCredentialStore, Schema};
 
 foreach (Schema::statements('mysql') as $sql) { $pdo->exec($sql); }   // once
+Schema::upgrade($pdo, 'mysql');          // after every update: adds new columns to an old table
 
 $passkeys = new PasskeyServer(
     RelyingParty::forUrl('https://app.example', 'Example App'),

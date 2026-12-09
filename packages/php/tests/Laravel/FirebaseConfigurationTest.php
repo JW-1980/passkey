@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AccountName;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
-use Jw1980\Passkey\Firebase\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\RelyingParty;
@@ -274,8 +274,10 @@ final class FirebaseConfigurationTest extends TestCase
         $device = new SoftPasskey;
         $options = $this->postJson('/passkey/register/options', ['user' => ['name' => 'Ann', 'displayName' => 'Ann de Vries']], $this->bearer())->assertOk()->json();
         self::assertSame(['Ann', 'Ann de Vries'], [$options['publicKey']['user']['name'], $options['publicKey']['user']['displayName']]);
+        self::assertSame(['method' => 'reauthentication'], $options['proof']);
         $this->postJson('/passkey/register/verify', [
             'ceremony' => $options['ceremony'], 'credential' => $device->register($options['publicKey'], self::ORIGIN),
+            'proof' => ['idToken' => FirebaseKeys::idToken(time(), ['auth_time' => time()])],
         ], $this->bearer())->assertCreated();
 
         // The account has a passkey now: adding another needs a multi-factor session (SR-15).

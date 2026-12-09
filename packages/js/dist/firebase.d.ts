@@ -40,15 +40,21 @@ export interface FirebasePasskeys<C> {
      */
     signInWithAutofill(options?: AutofillOptions): Promise<AutofillOutcome<C>>;
     /**
-     * Adds a passkey to the signed-in Firebase user. Needs a recent sign-in; otherwise it fails with
-     * a `PasskeyError` for which {@link isReauthenticationRequired} is true: re-authenticate with
-     * Firebase (or sign in with a passkey) and try again.
+     * Adds a passkey to the signed-in Firebase user. Needs a recent sign-in and proof inside the
+     * request: a user who already has a passkey confirms with it (one extra prompt), and the session
+     * must have used a second factor (otherwise {@link isSecondFactorRequired} is true); a user
+     * without one is signed in again through `input.reauthenticate`, which must resolve with the new
+     * ID token (for example `reauthenticateWithPopup(user, provider)` followed by
+     * `user.getIdToken()`). Otherwise it fails with a `PasskeyError` for which
+     * {@link isReauthenticationRequired} is true.
      */
     register(input?: RegisterInput): Promise<PasskeySummary>;
     list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
     remove(id: string): Promise<void>;
+    /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */
+    signalAccount(): Promise<boolean>;
     /** Browser page of the desktop/Android handoff: returns the loopback URL to navigate to. */
     authorizeHandoff(request: HandoffRequest): Promise<string>;
 }
@@ -56,6 +62,12 @@ export interface FirebasePasskeys<C> {
 export declare function customTokenFrom(answer: unknown): string;
 /** True when the hub asks for a fresh sign-in before this action. */
 export declare function isReauthenticationRequired(error: unknown): boolean;
+/**
+ * True when the hub refuses to add a passkey because the account already has a second factor (a
+ * passkey or Firebase MFA) and this session did not use one (NIST SP 800-63B-4): sign in with a
+ * passkey or with the Firebase second factor, then try again.
+ */
+export declare function isSecondFactorRequired(error: unknown): boolean;
 export declare function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: FirebasePasskeysOptions<A, C>): FirebasePasskeys<C>;
 /**
  * Exchanges the signed-in user's ID token for the application's own session (step F6 of the

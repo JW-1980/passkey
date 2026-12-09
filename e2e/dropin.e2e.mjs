@@ -253,35 +253,80 @@ test('the same authenticator cannot hold a second passkey, and the page gets the
   await context.close();
 });
 
-test('a passkey removed at the server no longer signs in, and the page gets the server code', async () => {
-  const { context, page, problems } = await visitor('/');
+test('a passkey removed through the page is also dropped by the authenticator (Signal API)', async () => {
+  const { context, page, cdp, authenticatorId, problems } = await visitor('/');
   await createAccount(page, 'Linus');
   assert.equal(await addPasskey(page), 'Passkey added.');
   const removed = await page.evaluate(async () => {
     const [passkey] = await window.Passkey.list();
     const renamed = await window.Passkey.rename(passkey.id, 'Old laptop');
     await window.Passkey.remove(passkey.id);
-    return { id: passkey.id, renamed: renamed.name, left: (await window.Passkey.list()).length };
+    return { renamed: renamed.name, left: (await window.Passkey.list()).length };
   });
-  assert.deepEqual({ renamed: removed.renamed, left: removed.left }, { renamed: 'Old laptop', left: 0 });
-  await signOut(page);
+  assert.deepEqual(removed, { renamed: 'Old laptop', left: 0 });
+  // remove() sends the server's remaining list to the passkey provider, which forgets the passkey.
+  const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  assert.equal(credentials.length, 0, 'the authenticator still offers a passkey the server removed');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
 
-  // The authenticator still holds the credential; the server no longer knows it.
-  const refusal = await page.evaluate(() =>
-    window.Passkey.signIn().then(
-      () => null,
-      (error) => ({ code: error.code, status: error.status, serverCode: error.serverCode, credentialId: error.credentialId }),
-    ),
-  );
-  // The page learns which passkey the person chose from the authenticator, not from the server.
-  assert.deepEqual(refusal, { code: 'server', status: 401, serverCode: 'invalid_passkey', credentialId: removed.id });
+test('a passkey removed at the server no longer signs in, and the page gets the server code', async () => {
+  const { context, page, cdp, authenticatorId, problems } = await visitor('/');
+  await createAccount(page, 'Linus');
+  assert.equal(await addPasskey(page), 'Passkey added.');
+  // Removed behind the page's back (another device, support): no signal reaches this authenticator.
+  const id = await page.evaluate(async () => {
+    const [passkey] = await window.Passkey.list();
+    const token = decodeURIComponent(/(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)[1]);
+    const response = await fetch(`/passkey/passkeys/${encodeURIComponent(passkey.id)}`, {
+      method: 'DELETE',
+      headers: { 'X-XSRF-TOKEN': token, Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+    return response.status === 204 ? passkey.id : null;
+  });
+  assert.equal((await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length, 1);
+  await signOut(page);
 
   await page.click('#sign-in');
   await page.waitForFunction(() => document.getElementById('status').textContent !== '');
   assert.equal(await page.textContent('#status'), 'This passkey was not accepted.');
   await page.reload();
   assert.equal(await page.locator('#member').count(), 0, 'the visitor is still a guest');
+  // The server said it does not know the passkey; the script told the provider to hide it.
+  assert.equal((await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length, 0);
+  assert.equal(typeof id, 'string');
   // The 401 answers are expected; Chromium logs each failed request as a console error.
+  assert.deepEqual(problems.filter((problem) => !/status of 401/.test(problem)), []);
+  await context.close();
+});
+
+test('a refused sign-in names the passkey and says the server does not know it', async () => {
+  const { context, page, problems } = await visitor('/');
+  await createAccount(page, 'Ada');
+  assert.equal(await addPasskey(page), 'Passkey added.');
+  const id = await page.evaluate(async () => {
+    const [passkey] = await window.Passkey.list();
+    const token = decodeURIComponent(/(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)[1]);
+    const response = await fetch(`/passkey/passkeys/${encodeURIComponent(passkey.id)}`, {
+      method: 'DELETE',
+      headers: { 'X-XSRF-TOKEN': token, Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+    return response.status === 204 ? passkey.id : null;
+  });
+  assert.equal(typeof id, 'string');
+  await signOut(page);
+  // A browser without the Signal API keeps the passkey; the page still learns which one was refused.
+  const refusal = await page.evaluate(async () => {
+    delete PublicKeyCredential.signalUnknownCredential;
+    delete PublicKeyCredential.signalAllAcceptedCredentials;
+    delete PublicKeyCredential.signalCurrentUserDetails;
+    const error = await window.Passkey.signIn().then(() => null, (e) => e);
+    return error && { code: error.code, status: error.status, serverCode: error.serverCode, credentialId: error.credentialId, unknownCredential: error.unknownCredential };
+  });
+  assert.deepEqual(refusal, { code: 'server', status: 401, serverCode: 'invalid_passkey', credentialId: id, unknownCredential: true });
   assert.deepEqual(problems.filter((problem) => !/status of 401/.test(problem)), []);
   await context.close();
 });

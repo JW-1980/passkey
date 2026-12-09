@@ -7,7 +7,60 @@ import {
   WebAuthnError,
 } from '@simplewebauthn/browser';
 import { PasskeyError } from './errors.js';
-import type { Authenticator } from './types.js';
+import type {
+  AllAcceptedCredentialsSignal,
+  Authenticator,
+  CurrentUserDetailsSignal,
+  UnknownCredentialSignal,
+} from './types.js';
+
+type SignalMethod = 'signalUnknownCredential' | 'signalAllAcceptedCredentials' | 'signalCurrentUserDetails';
+
+/**
+ * Calls a static method of `PublicKeyCredential` from WebAuthn's Signal API when the browser has it
+ * (Chrome and Edge 132+, Safari 26; not Firefox on 9 December 2026). Resolves with false when the
+ * method is missing or the browser refuses the signal: a signal only helps the passkey provider keep
+ * its list tidy, so it must never break the ceremony around it.
+ */
+async function sendSignal(method: SignalMethod, signal: object): Promise<boolean> {
+  const api = (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential as
+    | Partial<Record<SignalMethod, (signal: object) => Promise<void>>>
+    | undefined;
+  const call = api?.[method];
+  if (typeof call !== 'function') {
+    return false;
+  }
+  try {
+    await call.call(api, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Tells the passkey provider that this credential no longer exists at the server. */
+export function signalUnknownCredential(signal: UnknownCredentialSignal): Promise<boolean> {
+  return sendSignal('signalUnknownCredential', { rpId: signal.rpId, credentialId: signal.credentialId });
+}
+
+/** Tells the passkey provider which passkeys of the account still exist; call after sign-in and delete. */
+export function signalAllAcceptedCredentials(signal: AllAcceptedCredentialsSignal): Promise<boolean> {
+  return sendSignal('signalAllAcceptedCredentials', {
+    rpId: signal.rpId,
+    userId: signal.userId,
+    allAcceptedCredentialIds: signal.allAcceptedCredentialIds,
+  });
+}
+
+/** Tells the passkey provider the account's current name; call after the account was renamed. */
+export function signalCurrentUserDetails(signal: CurrentUserDetailsSignal): Promise<boolean> {
+  return sendSignal('signalCurrentUserDetails', {
+    rpId: signal.rpId,
+    userId: signal.userId,
+    name: signal.name,
+    displayName: signal.displayName,
+  });
+}
 
 /** Translates what the browser (or `@simplewebauthn/browser`) threw into a `PasskeyError`. */
 export function fromBrowserError(error: unknown): PasskeyError {
@@ -69,5 +122,8 @@ export function browserAuthenticator(): Authenticator {
         signal?.removeEventListener('abort', close);
       }
     },
+    signalUnknownCredential,
+    signalAllAcceptedCredentials,
+    signalCurrentUserDetails,
   };
 }

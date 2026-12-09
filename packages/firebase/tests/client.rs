@@ -251,7 +251,22 @@ async fn hub_exchange_and_refusals() {
         }
         "/passkey/register/options" => {
             assert_eq!(request.header("authorization"), Some("Bearer id-tok"));
-            Answer::json(200, json!({ "ceremony": "c", "publicKey": {} }))
+            Answer::json(
+                200,
+                json!({ "ceremony": "c", "publicKey": {}, "proof": { "method": "reauthentication" } }),
+            )
+        }
+        "/passkey/register/verify" => {
+            let body = request.json();
+            if body["proof"]["idToken"] == "fresh" {
+                assert_eq!(body["name"], "Laptop");
+                Answer::json(201, json!({ "passkey": { "id": "p" } }))
+            } else {
+                Answer::json(
+                    403,
+                    json!({ "error": { "code": "reauthentication_required", "message": "x" } }),
+                )
+            }
         }
         _ => Answer::json(200, json!({ "ok": true })),
     });
@@ -274,8 +289,29 @@ async fn hub_exchange_and_refusals() {
         ),
         "no custom token"
     );
+    let options = hub.begin_registration("id-tok").await.expect("options");
+    assert_eq!(options["ceremony"], "c");
+    assert_eq!(options["proof"]["method"], "reauthentication");
     assert_eq!(
-        hub.begin_registration("id-tok").await.expect("options")["ceremony"],
-        "c"
+        hub.finish_registration("id-tok", "c", json!({}), Some("Laptop"))
+            .await
+            .unwrap_err(),
+        Error::Hub {
+            status: 403,
+            code: "reauthentication_required".into()
+        },
+        "without proof the hub refuses"
+    );
+    assert_eq!(
+        hub.finish_registration_with_proof(
+            "id-tok",
+            "c",
+            json!({}),
+            Some("Laptop"),
+            Some(json!({ "idToken": "fresh" }))
+        )
+        .await
+        .expect("registered")["id"],
+        "p"
     );
 }

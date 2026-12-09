@@ -25,11 +25,12 @@ final class PdoStoresTest extends TestCase
         $this->fixture = new Fixture;
     }
 
-    private function passkey(string $credentialId, string $userId = 'user-1', string $created = '2026-11-20 10:00:00'): StoredPasskey
+    private function passkey(string $credentialId, string $userId = 'user-1', string $created = '2026-11-20 10:00:00', ?int $algorithm = null): StoredPasskey
     {
         return new StoredPasskey(
             $credentialId, $userId, str_repeat("\x02", 32), "\xa5binary\x00key", 0, ['usb'],
             '00000000-0000-0000-0000-000000000000', false, false, 'none', 'Key', new DateTimeImmutable($created.' UTC'), null,
+            $algorithm,
         );
     }
 
@@ -168,5 +169,80 @@ final class PdoStoresTest extends TestCase
         self::assertCount(4, Schema::statements('sqlite', 'my_passkeys', 'my_challenges'));
         $this->expectException(InvalidArgumentException::class);
         Schema::statements('pgsql');
+    }
+
+    public function test_the_algorithm_is_stored_and_counted(): void
+    {
+        $store = $this->fixture->credentials;
+        self::assertSame([], $store->countByAlgorithm());
+
+        $store->add($this->passkey('a', algorithm: -7));
+        $store->add($this->passkey('b', 'user-2', algorithm: -7));
+        $store->add($this->passkey('c', 'user-3', algorithm: -257));
+        $store->add($this->passkey('d', 'user-4', algorithm: -49));
+
+        self::assertSame(-49, $store->find('d')?->algorithm);
+        self::assertSame(-257, $store->forUser('user-3')[0]->algorithm);
+        self::assertSame([-257 => 1, -49 => 1, -7 => 2], $store->countByAlgorithm());
+
+        $store->add($this->passkey('e', 'user-5'));
+        self::assertNull($store->find('e')?->algorithm);
+        self::assertSame([-257 => 1, -49 => 1, -7 => 2, 'unknown' => 1], $store->countByAlgorithm());
+
+        $store->delete('user-4', 'd');
+        self::assertSame([-257 => 1, -7 => 2, 'unknown' => 1], $store->countByAlgorithm());
+    }
+
+    public function test_the_upgrade_adds_the_algorithm_column_to_a_table_of_an_earlier_version(): void
+    {
+        if (is_string(getenv('PASSKEY_TEST_DSN')) && getenv('PASSKEY_TEST_DSN') !== '') {
+            $pdo = $this->fixture->pdo;
+            $driver = 'mysql';
+            $pdo->exec('DROP TABLE IF EXISTS old_passkeys');
+        } else {
+            $pdo = new PDO('sqlite::memory:');
+            $driver = 'sqlite';
+        }
+        // The passkey table exactly as Schema::statements() created it up to v0.1.2.
+        $pdo->exec('CREATE TABLE old_passkeys (
+            credential_hash CHAR(64) NOT NULL PRIMARY KEY, credential_id TEXT NOT NULL, user_id VARCHAR(191) NOT NULL,
+            user_handle VARCHAR(86) NOT NULL, public_key TEXT NOT NULL, counter BIGINT NOT NULL DEFAULT 0,
+            transports VARCHAR(255) NOT NULL, aaguid CHAR(36) NOT NULL, backup_eligible INTEGER NOT NULL DEFAULT 0,
+            backed_up INTEGER NOT NULL DEFAULT 0, attestation_type VARCHAR(32) NOT NULL, name VARCHAR(100) NOT NULL,
+            created_at DATETIME NOT NULL, last_used_at DATETIME NULL)');
+        $pdo->exec("INSERT INTO old_passkeys VALUES ('".hash('sha256', 'old')."', 'b2xk', 'user-1', 'AgIC', 'pQ', 3, '[]',
+            '00000000-0000-0000-0000-000000000000', 0, 0, 'none', 'Old key', '2026-11-20 10:00:00', NULL)");
+        $store = new PdoCredentialStore($pdo, 'old_passkeys');
+
+        try {
+            $store->find('old');
+            self::fail('The store read a table without the algorithm column.');
+        } catch (\PDOException) {
+            // Expected: the column does not exist yet.
+        }
+
+        self::assertSame(['ALTER TABLE old_passkeys ADD COLUMN algorithm '.($driver === 'mysql' ? 'INT' : 'INTEGER').' NULL'], Schema::upgrade($pdo, $driver, 'old_passkeys'));
+        self::assertSame([], Schema::upgrade($pdo, $driver, 'old_passkeys'), 'A second run changes nothing.');
+
+        $old = $store->find('old');
+        self::assertNotNull($old);
+        self::assertSame('Old key', $old->name);
+        self::assertSame(3, $old->counter);
+        self::assertNull($old->algorithm, 'An existing row keeps an unknown algorithm, not a guessed one.');
+        self::assertSame(['unknown' => 1], $store->countByAlgorithm());
+
+        $store->add($this->passkey('new', algorithm: -7));
+        self::assertSame([-7 => 1, 'unknown' => 1], $store->countByAlgorithm());
+        if ($driver === 'mysql') {
+            $pdo->exec('DROP TABLE old_passkeys');
+        }
+    }
+
+    public function test_a_current_table_needs_no_upgrade_and_a_missing_one_is_an_error(): void
+    {
+        self::assertSame([], Schema::upgrade($this->fixture->pdo, getenv('PASSKEY_TEST_DSN') ? 'mysql' : 'sqlite'));
+
+        $this->expectException(InvalidArgumentException::class);
+        Schema::upgrade(new PDO('sqlite::memory:'), 'sqlite', 'no_such_table');
     }
 }

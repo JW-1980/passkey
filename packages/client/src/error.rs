@@ -72,8 +72,8 @@ impl fmt::Display for ErrorCode {
 /// A failed passkey action. `message` is English and written for developers and logs;
 /// applications show their own text per [`ErrorCode`].
 ///
-/// Serializes as `{ "code", "message", "status"?, "serverCode"?, "credentialId"? }`, the shape the JavaScript
-/// client reads from a bridge.
+/// Serializes as `{ "code", "message", "status"?, "serverCode"?, "credentialId"?,
+/// "unknownCredential"? }`, the shape the JavaScript client reads from a bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasskeyError {
@@ -93,6 +93,16 @@ pub struct PasskeyError {
     /// remove from the device). Base64url, 1 to 1400 characters; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<String>,
+    /// The server answered `invalid_passkey` with `unknownCredential: true`: it does not hold the
+    /// passkey that was used (deleted, or never registered). The application may tell the
+    /// platform's passkey provider (WebAuthn `signalUnknownCredential`), with
+    /// [`credential_id`](Self::credential_id). False for every other failure.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unknown_credential: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl PasskeyError {
@@ -104,6 +114,7 @@ impl PasskeyError {
             status: None,
             server_code: None,
             credential_id: None,
+            unknown_credential: false,
         }
     }
 
@@ -139,6 +150,7 @@ impl PasskeyError {
             status: Some(status),
             server_code,
             credential_id: None,
+            unknown_credential: false,
         }
     }
 

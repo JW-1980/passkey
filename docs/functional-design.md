@@ -156,11 +156,30 @@ are configured in the Firebase console. The component does not reimplement them.
    `reauthenticateWithPopup`, or a passkey sign-in, F3).
 2. `POST {hub}/passkey/register/options` with `Authorization: Bearer <ID token>`.
 3. The hub verifies the ID token (§7, SR-2), checks recency (SR-6), limits the number of passkeys
-   (default 10) and answers WebAuthn creation options. The WebAuthn user is the Firebase uid
-   (through an opaque handle), the name the email address (or the uid if there is none).
-4. The client creates the passkey (browser API, Credential Manager) and posts the response to
-   `register/verify` with the same bearer.
-5. The hub verifies the registration and stores the passkey with `user_id = uid`.
+   (default 10), refuses with `403 second_factor_required` when the account already has a second
+   factor (a passkey, or Firebase MFA) and this sign-in did not use one (SR-15), and answers
+   WebAuthn creation options. The WebAuthn user is the Firebase uid
+   (through an opaque handle), the name the email address (or the uid if there is none). The
+   answer's `proof` says what the registration needs (Q7, decided as FIREBASE-17; second factor
+   first, PK-AUDIT-B1):
+   - the user **has a passkey**: `{method: "passkey", ceremony, publicKey}`, a confirmation that only
+     this user's passkeys can sign, with user verification;
+   - the user **has none**: `{method: "reauthentication"}`, a Firebase sign-in made **after** this
+     registration started. Firebase itself asks a user with an enrolled Firebase second factor for it.
+4. The client gathers the proof first (passkey prompt, or `reauthenticateWith…` and a new ID token),
+   then creates the passkey (browser API, Credential Manager) and posts both to `register/verify`
+   with the same bearer: `proof: {ceremony, credential}` or `proof: {idToken}`.
+5. The hub verifies the proof (the confirmation belongs to this registration and this uid; or the
+   ID token is valid, of this uid, and its sign-in time is not before the registration started),
+   then the registration, and stores the passkey with `user_id = uid`. A missing or wrong proof
+   answers `403 reauthentication_required` (`401 invalid_passkey` for a confirmation that does not
+   verify); the registration ceremony is used up either way.
+6. The hub reports the new passkey to the configured `PasskeyNotifier` with how it was proven
+   (`passkey`, `reauthentication`, `reauthentication-mfa`), for the security e-mail and the audit
+   entry (PK-AUDIT-B1, PK-AUDIT-B4). This happens after the proof and the credential are verified
+   and **before** the passkey is stored; if the notifier fails, nothing is stored and the answer is
+   `503`: no passkey is kept without its notification (SR-15). Removing a passkey is reported too;
+   a failure there is logged, the removal stands.
 
 ### 6.3 F3 — Sign in with a passkey
 
@@ -261,6 +280,8 @@ anything itself.
 | FR-2 | `login/verify` answers a Firebase custom token for the uid of the passkey, and nothing else about the account |
 | FR-3 | Registering, listing, renaming, deleting passkeys and authorizing a handoff accept only a valid Firebase ID token of the **same project** as bearer |
 | FR-4 | Registering and deleting a passkey, and authorizing a desktop/Android handoff, require a recent sign-in (default 600 s, configurable 60–3600) |
+| FR-4a | Registering additionally requires proof inside the request (F2 steps 3–5): a confirmation with an existing passkey of the account when it has one, otherwise the ID token of a Firebase sign-in made after the registration started |
+| FR-4b | Every added and removed passkey, and a revocation after account recovery, is reported to a `PasskeyNotifier` (in Laravel a bound `PasskeyNotifier`, otherwise by default the events `PasskeyRegistered`, with the proof, `PasskeyDeleted` and `PasskeysRevoked`); the addition is reported before the passkey is stored, and a failed notification stores nothing |
 | FR-5 | The custom token lifetime is configurable (60–3600 s, default 300) and carries the claims of §9.3 |
 | FR-6 | The handoff exchange answers a custom token for the uid that authorized it, with the browser's method in the claims |
 | FR-7 | PHP offers `IdTokenVerifier` that returns a `FirebaseIdentity` (uid, email, email verified, name, picture, sign-in provider, auth time, issue and expiry time, login method, multi-factor flag, all claims) or throws one exception type |
@@ -294,17 +315,19 @@ anything itself.
 | SR-12 | The bearer token is accepted only in the `Authorization` header, never in a query string or cookie |
 | SR-13 | The cache of Google's keys is a trust anchor: it is shared by all processes (a file in a private directory, or the framework cache). On POSIX a cache file owned by another user or writable by group or others is ignored; on Windows there are no POSIX mode bits, so the caller must protect the directory with ACLs |
 | SR-14 | Middleware options are checked; an unknown option is a configuration error, never a silently skipped check |
-| SR-15 | Binding a passkey follows NIST SP 800-63B-4: when the account already has a second factor (a passkey, or Firebase MFA per the admin lookup), the registering sign-in must have used one (`second_factor_required`, 403, checked at begin **and** finish); the holder is always notified through a `PasskeyNotifier` after the credential is verified and before it is stored, and when the notification fails nothing is stored (503), so a passkey never counts as a factor unannounced; of two parallel registrations by a session without a second factor only the first stays; registration refuses without an admin client and a notifier |
+| SR-15 | Binding a passkey follows NIST SP 800-63B-4: when the account already has a second factor (a passkey, or Firebase MFA per the admin lookup), the registering sign-in must have used one (`second_factor_required`, 403, checked at begin **and** finish); the holder is always notified through a `PasskeyNotifier` after the credential and the proof (FR-4a) are verified and before it is stored, and when the notification fails nothing is stored (503), so a passkey never counts as a factor unannounced; of two parallel registrations by a session without a second factor only the first stays; registration refuses without an admin client and a notifier; the proof of FR-4a is asked in addition |
 | SR-16 | After an account recovery the application calls `revokeAfterRecovery(uid)`: every passkey of the uid is removed and the holder is notified |
+| SR-17 | An advertised passkey algorithm is always verifiable by the same process: the configured list may only name algorithms the runtime can verify (ML-DSA only behind the library's runtime probe), an unknown or unverifiable one is a configuration error, and the same list governs the options, the registration check and the sign-in verifier |
 
-**Residual risk (reported, not solved).** An ID token is a bearer token for every audience of the
-project. A property backend that receives a fresh ID token (F6) could, within the recent-sign-in
-window, register a passkey for that user at the hub or authorize a handoff. The window is short
-(600 s, from the original sign-in, SR-6 and `login_auth_time`) and properties are our own services,
-but properties are therefore not isolated from the hub. Never log ID tokens. A stronger design asks
-for a passkey assertion or a Firebase re-authentication inside the registration request itself
-(open question Q7). Likewise, SR-7 holds only while no other principal of the Firebase project
-(default `firebase-adminsdk` account, Cloud Functions) mints custom tokens.
+**Residual risk (reduced, not gone).** An ID token is a bearer token for every audience of the
+project. Since Q7 is built (FR-4a), a property backend that received a fresh ID token (F6) can no
+longer **register a passkey** with it: registration needs a passkey confirmation, or an ID token
+whose sign-in took place after the registration started, which an earlier token cannot be. What
+remains: within the recent-sign-in window such a backend could still authorize a handoff or delete a
+passkey; and a property that receives the ID token of a sign-in made at that very moment holds a
+token that would pass. Properties are our own services; never log ID tokens. Likewise, SR-7 holds
+only while no other principal of the Firebase project (default `firebase-adminsdk` account, Cloud
+Functions) mints custom tokens.
 
 ## 9. HTTP contract (additions to `docs/protocol.md`)
 
@@ -347,8 +370,9 @@ outside this repository).
 
 ## 10. Data
 
-The existing tables (`packages/php/src/Storage/Schema.php` and the Laravel migration) stay as they
-are. `passkeys.user_id` (`VARCHAR(191)`) holds the Firebase uid (at most 128 characters). No email
+The existing tables (`packages/php/src/Storage/Schema.php` and the Laravel migrations) stay as they
+are, plus one nullable column `passkeys.algorithm` (COSE identifier, added 9 December 2026 by a new
+migration and by `Schema::upgrade()`; `NULL` for passkeys stored before). `passkeys.user_id` (`VARCHAR(191)`) holds the Firebase uid (at most 128 characters). No email
 address or name is stored at the hub. Properties store the uid in their own user table.
 
 ## 11. Configuration
@@ -366,6 +390,7 @@ address or name is stored at the hub. Properties store the uid in their own user
 | Recent sign-in window | hub | 600 s |
 | Custom token lifetime | hub | 300 s |
 | Max passkeys per user | hub | 10 |
+| Accepted passkey algorithms, ordered (`passkey.algorithms`, `PASSKEY_ALGORITHMS`) | hub | ES256 (-7), RS256 (-257) |
 | Allowed CORS origins | hub | none |
 | Emulator host (`FIREBASE_AUTH_EMULATOR_HOST`) | development only | unset |
 
@@ -378,9 +403,9 @@ address or name is stored at the hub. Properties store the uid in their own user
 | MySQL 8.4 | yes | no (not available on the test machine) |
 | MariaDB 10.6+, 11.8 | yes | 11.8 in the earlier passkey run |
 | SQLite | yes | yes |
-| Rust desktop (Windows, macOS, Linux) | yes | Linux only |
+| Rust desktop (Windows, macOS, Linux) | yes | Linux and Windows x64 (`cargo test`, [`status.md`](status.md)); not macOS |
 | Rust on Android (Tauri 2) | yes (pure Rust, rustls) | no: no Android toolchain on the test machine (§18) |
-| Browsers | Chromium, Firefox, Safari (Related Origin Requests: Chromium 128+ and Safari 18+; others use the hub page) | Chromium |
+| Browsers | Chromium, Firefox, Safari (Related Origin Requests: Chromium 128+, Safari 18+ and Firefox 152+ (passkeys.dev, 21 September 2026); others use the hub page) | Chromium |
 
 ## 13. Failure behaviour
 
@@ -443,7 +468,7 @@ project (§18).
 | Q4 | Where does the hub run, and on which domain? | On the domain whose registrable part becomes the `rpId` (for example `login.<brand>.nl`, `rpId = <brand>.nl`) |
 | Q5 | Android redirect: loopback or App Link? | **Decided 21-11-2026 (FIREBASE-19): loopback first**, an App Link only when needed |
 | Q6 | Check revocation on every session exchange? | **Decided 21-11-2026 (FIREBASE-20): yes at session exchange** for products with money or personal data |
-| Q7 | Bind passkey registration to proof inside the request (a passkey assertion or a Firebase re-authentication) instead of a recent bearer token? | **Decided 21-11-2026 (FIREBASE-17): yes, before production** for products with money or personal data. Not built yet |
+| Q7 | Bind passkey registration to proof inside the request (a passkey assertion or a Firebase re-authentication) instead of a recent bearer token? | **Decided 21-11-2026 (FIREBASE-17): yes, before production** for products with money or personal data. **Built 9-12-2026** (F2, FR-4a), together with second-factor-first and the notification hook of PK-AUDIT-B1/B4. Strict reading where the decisions are silent: the proof is demanded for every hub (not configurable), an account with a passkey must use the passkey (a fresh Firebase sign-in is not enough), and the Firebase sign-in must be later than the start of the registration. Not covered: the Laravel session routes (no Firebase), and revoking passkeys at account recovery (PK-AUDIT-B1, product side) |
 
 ## 18. What exists and what was executed
 

@@ -32,6 +32,13 @@ export interface BrowserSignInOptions {
   onCode?: (code: string) => void;
 }
 
+/**
+ * What `register` takes. `reauthenticate` of the web client is left out: the plugin makes the
+ * server calls from Rust, so it cannot wait for a fresh sign-in in the webview between
+ * `register/options` and `register/verify`.
+ */
+export type TauriRegisterInput = Omit<RegisterInput, 'reauthenticate'>;
+
 export interface TauriReconfirmInput {
   /** Only passkeys of this purpose may answer (L19). */
   purpose?: string;
@@ -50,8 +57,15 @@ export interface TauriPasskeys {
    * Creates a passkey for the signed-in account and stores it at the server (Android). `user` is
    * the account name for the passkey, for servers that accept it from the client; it is passed
    * on only when given.
+   *
+   * When the server asks for proof first (the Firebase hub, `docs/protocol.md`), an account that
+   * already has a passkey confirms with it: the plugin asks the device for that confirmation and
+   * then creates the new passkey. An account without a passkey must sign in again after the
+   * registration started; the plugin cannot do that and rejects with `serverCode`
+   * `reauthentication_required` before anything is created. Use `tauriAuthenticator()` with
+   * `createPasskeyClient` (or `createFirebasePasskeys`) and its `reauthenticate` for that case.
    */
-  register(input?: RegisterInput): Promise<PasskeySummary>;
+  register(input?: TauriRegisterInput): Promise<PasskeySummary>;
   /**
    * Re-confirms the signed-in account with one of its own passkeys (Android, L18): the plugin
    * sends the `headers` of the options, which must hold the account's `Authorization` bearer
@@ -183,6 +197,12 @@ export function tauriPasskeys(invoke?: TauriInvoke, options: TauriPasskeysOption
       return (await call('sign_in', await withHeaders())) as T;
     },
     async register(input = {}) {
+      if ('reauthenticate' in input && (input as RegisterInput).reauthenticate !== undefined) {
+        throw new PasskeyError(
+          'unknown',
+          'The passkey plugin cannot sign the person in again during a registration: use tauriAuthenticator() with createPasskeyClient and its reauthenticate.',
+        );
+      }
       const args: Record<string, unknown> = {};
       if (input.name !== undefined) {
         args.name = input.name;
