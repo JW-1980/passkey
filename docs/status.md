@@ -392,7 +392,6 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | Point | Severity | Status |
 |---|---|---|
 | The JavaScript and Android packages are not published to a registry; consumers install from a checkout, or (JavaScript, since 9 December) from git with pnpm's `#path:` form: `dist` is committed and nothing is built at install | LOW | REPORTED |
-| The Rust client (`packages/client`) and the Tauri plugin cannot send the account name of L7 and do not report the credential ID of a refused sign-in (L13) | LOW | REPORTED |
 | Firebase hub: a registration that began with a name keeps it for the ceremony's lifetime even when the deployment's name settings change in between (at most `ceremony_ttl`, 300 s) | INFORMATIONAL | REPORTED |
 | An injected script tag that runs before the real one leaves `window.Passkey` without a base URL (denial of service, nothing leaves the site) | LOW | REPORTED |
 | The passkey limit per account can be exceeded by one under two simultaneous registrations | LOW | REPORTED |
