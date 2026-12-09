@@ -144,8 +144,10 @@ the earlier rounds (only the one defect named above). No independent review of t
 
 Same machine, Linux. Built: L7, L17 (autofill client method), L18 (re-confirmation), L19
 (purposes), L20 (name from an application-supplied AAGUID table), L22, L23, L24, L25, L26.
-Already built before: L1, L2, L5, L8 to L16, L21, L27. **Not built: L6** (FIREBASE-17
-registration proof) needs a decision (Q8).
+Already built before: L1, L2, L5, L8 to L16, L21, L27. **L6** (FIREBASE-17 registration proof) was
+not built in this round; it is built by the merged PR #3 (see the second-round and Windows sections
+above and below: `register/options` answers `proof`, `PasskeyNotifier`, `403 second_factor_required`),
+so the merged branch has it.
 
 | Part | What ran | Result |
 |---|---|---|
@@ -667,7 +669,7 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | Firebase hub: a registration that began with a name keeps it for the ceremony's lifetime even when the deployment's name settings change in between (at most `ceremony_ttl`, 300 s) | INFORMATIONAL | REPORTED |
 | An injected script tag that runs before the real one leaves `window.Passkey` without a base URL (denial of service, nothing leaves the site) | LOW | REPORTED |
 | The passkey limit per account can be exceeded by one under two simultaneous registrations | LOW | REPORTED |
-| L6 (registration proof, FIREBASE-17) is not built: it needs decision Q8 | MEDIUM | REPORTED |
+| L6 (registration proof, FIREBASE-17): built by the merged PR #3; the earlier note that it needed decision Q8 is superseded (Q7 decided as FIREBASE-17) | MEDIUM | RESOLVED |
 | L20: no AAGUID table is bundled (none may be invented); the application supplies one | INFORMATIONAL | REPORTED |
 | L19 covers the Firebase hub and its clients, not session mode; the drop-in script has no autofill | LOW | REPORTED |
 | No attestation verification (no restriction to authenticator models) | INFORMATIONAL | REPORTED |
@@ -679,3 +681,15 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | `CredentialStore` gained `countByAlgorithm()`: an application with its own implementation of the interface must add it (no such implementation exists in this repository) | LOW | REPORTED |
 | Removing an algorithm from the list also stops sign-in with existing passkeys of that algorithm; there is no separate "still accepted for sign-in" list | MEDIUM | REPORTED |
 | Passkeys stored before 9 December 2026 have `algorithm` = `NULL`; there is no backfill from the stored COSE key | LOW | REPORTED |
+
+## Merge of the remote branch into the version bump (9 December 2026, Linux)
+
+`origin/ccr-cc1858b7-aj40ee` (`a1c0dfa`, which already holds the work of L7, L17 to L20 and L22 to L26
+together with PR #3 and PR #4) was merged into the local line that only added the 0.2.0 version bump
+(`ccb4d1b`). Git reported no conflicts and `git show --remerge-diff` of the merge is empty, so both
+sides are intact; this is a real merge with two parents. L6 (registration proof) is built by that
+remote work. Executed here: PHPUnit in `packages/php` (382 tests, 3 skipped: ML-DSA-65 needs PHP 8.4
+with OpenSSL 3.5, the Firebase emulator is not running, one more), Pint, `tsc`, Vitest (219),
+`check:dist`, `cargo fmt --check` in the four crates, `cargo test` and `cargo clippy -D warnings` in
+`packages/client`, `cargo test` in `packages/firebase`. **Not executed:** PHPStan (not installed in
+`packages/php/vendor`), tauri and desktop tests (disk space), Playwright, the Android build.
