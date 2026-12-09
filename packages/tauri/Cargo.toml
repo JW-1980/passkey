@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-passkey"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.77.2"
 description = "Passkey sign-in for Tauri 2 applications: Android Credential Manager, and the system browser with a loopback handoff on desktop."
