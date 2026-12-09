@@ -1,0 +1,21 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Allows every passkey command: asking what works on this device, signing in and registering with
+the platform's passkeys, managing the account's passkeys, and signing in through the system browser.
+
+The address the system browser opens is the plugin's configuration; no command accepts one.
+"""
+permissions = [
+    "allow-support",
+    "allow-sign-in",
+    "allow-register",
+    "allow-list",
+    "allow-rename",
+    "allow-remove",
+    "allow-browser-sign-in",
+    "allow-cancel-browser-sign-in",
+    "allow-create",
+    "allow-get",
+]

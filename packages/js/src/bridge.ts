@@ -1,4 +1,4 @@
-import { PASSKEY_ERROR_CODES, PasskeyError, type PasskeyErrorCode } from './errors.js';
+import { PASSKEY_ERROR_CODES, PasskeyError, type PasskeyErrorCode, type PasskeyErrorDetails } from './errors.js';
 import type { AuthenticationResponseJSON, Authenticator, RegistrationResponseJSON } from './types.js';
 
 /**
@@ -48,8 +48,9 @@ const REACT_NATIVE_PASSKEY_ERRORS: Record<string, PasskeyErrorCode> = {
 
 /**
  * Translates what a bridge threw. Understood shapes: `{ code }` holding one of this library's own
- * codes (what the Android helper of this repository reports), and `{ error }` holding an error
- * name of `react-native-passkey`.
+ * codes (what the Android helper and the Tauri plugin of this repository report; the plugin adds
+ * `status` and `serverCode`, which are kept), and `{ error }` holding an error name of
+ * `react-native-passkey`.
  */
 export function fromBridgeError(error: unknown): PasskeyError {
   if (error instanceof PasskeyError) {
@@ -57,8 +58,14 @@ export function fromBridgeError(error: unknown): PasskeyError {
   }
   const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
   const message = typeof record.message === 'string' && record.message !== '' ? record.message : 'The passkey prompt failed.';
-  const details = { cause: error };
+  const details: PasskeyErrorDetails = { cause: error };
   if (typeof record.code === 'string' && (PASSKEY_ERROR_CODES as readonly string[]).includes(record.code)) {
+    if (typeof record.status === 'number' && Number.isInteger(record.status)) {
+      details.status = record.status;
+    }
+    if (typeof record.serverCode === 'string' && record.serverCode !== '') {
+      details.serverCode = record.serverCode;
+    }
     return new PasskeyError(record.code as PasskeyErrorCode, message, details);
   }
   if (typeof record.error === 'string') {

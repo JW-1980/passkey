@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-support"
+description = "Enables the support command without any pre-configured scope."
+commands.allow = ["support"]
+
+[[permission]]
+identifier = "deny-support"
+description = "Denies the support command without any pre-configured scope."
+commands.deny = ["support"]

@@ -1,0 +1,5 @@
+# Copied from the tauri crate by the plugin's build script when it is built for Android.
+/.tauri
+/build
+/.gradle
+/local.properties
