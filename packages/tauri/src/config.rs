@@ -36,6 +36,8 @@ pub struct Config {
     pub timeout_seconds: Option<u64>,
     /// Title of the page the browser tab shows after the redirect. Default `Sign-in`.
     pub page_title: Option<String>,
+    /// Language of that page, a BCP 47 tag such as `nl` (the `lang` of the page). Default `en`.
+    pub page_lang: Option<String>,
     /// What the browser tab shows after a successful redirect.
     pub success_text: Option<String>,
     /// What the browser tab shows after a declined or invalid redirect, when `deniedText` or
@@ -119,6 +121,16 @@ impl Settings {
             )));
         }
 
+        let page_lang = overrides
+            .page_lang
+            .or(file.page_lang)
+            .unwrap_or(defaults.page_lang);
+        if !passkey_desktop::is_page_lang(&page_lang) {
+            return Err(ConfigError(
+                "`pageLang` must be a language tag such as 'en' or 'nl-NL'".into(),
+            ));
+        }
+
         Ok(Self {
             base,
             handoff_page,
@@ -129,6 +141,7 @@ impl Settings {
                     .page_title
                     .or(file.page_title)
                     .unwrap_or(defaults.page_title),
+                page_lang,
                 denied_text: overrides.denied_text.or(file.denied_text),
                 invalid_text: overrides.invalid_text.or(file.invalid_text),
                 success_note: overrides.success_note.or(file.success_note),
@@ -208,6 +221,7 @@ mod tests {
             HandoffConfig::default().failure_text
         );
         assert_eq!(settings.handoff.page_title, "Sign-in");
+        assert_eq!(settings.handoff.page_lang, "en");
         assert_eq!(settings.handoff.denied_text, None);
         assert_eq!(settings.handoff.invalid_text, None);
         assert_eq!(settings.handoff.success_note, None);
@@ -222,6 +236,7 @@ mod tests {
                 "callbackPath": "/done",
                 "timeoutSeconds": 60,
                 "pageTitle": "Aanmelden",
+                "pageLang": "nl",
                 "successText": "Ingelogd.",
                 "failureText": "Mislukt.",
                 "deniedText": "Geweigerd.",
@@ -240,6 +255,7 @@ mod tests {
         assert_eq!(settings.handoff.success_text, "Ingelogd.");
         assert_eq!(settings.handoff.failure_text, "Mislukt.");
         assert_eq!(settings.handoff.page_title, "Aanmelden");
+        assert_eq!(settings.handoff.page_lang, "nl");
         assert_eq!(settings.handoff.denied_text.as_deref(), Some("Geweigerd."));
         assert_eq!(
             settings.handoff.invalid_text.as_deref(),
@@ -419,5 +435,28 @@ mod tests {
             serde_json::json!({ "baseUrl": "https://app.example/passkey", "handoffpage": "x" })
         )
         .is_err());
+    }
+
+    #[test]
+    fn refuses_a_page_language_that_is_not_a_language_tag() {
+        for lang in [
+            "",
+            "nl_NL",
+            "\"><script>x()</script>",
+            "nl\" onload=\"x()",
+            "nl-",
+        ] {
+            let result = Settings::resolve(
+                Some(config(serde_json::json!({
+                    "baseUrl": "https://app.example/passkey",
+                    "pageLang": lang
+                }))),
+                Config::default(),
+            );
+            assert!(
+                matches!(&result, Err(e) if e.0.contains("pageLang")),
+                "accepted {lang:?}"
+            );
+        }
     }
 }

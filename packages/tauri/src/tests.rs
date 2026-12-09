@@ -392,12 +392,14 @@ async fn the_texts_of_the_answer_page_come_from_the_file_and_the_builder() {
         Builder::new()
             .invalid_text("Ongeldig of verlopen.")
             .page_title("Titel")
+            .page_lang("nl-NL")
             .denied_text("Nee.")
             .success_note("Afgemeld."),
     )
     .unwrap();
     let handoff = &app.passkey().settings().handoff;
     assert_eq!(handoff.page_title, "Titel");
+    assert_eq!(handoff.page_lang, "nl-NL");
     assert_eq!(handoff.denied_text.as_deref(), Some("Nee."));
     assert_eq!(
         handoff.invalid_text.as_deref(),

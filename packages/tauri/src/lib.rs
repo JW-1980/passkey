@@ -169,6 +169,13 @@ impl Builder {
         self
     }
 
+    /// Language of that page, a BCP 47 tag such as `nl`. Default `en`. An invalid tag stops the
+    /// plugin at setup.
+    pub fn page_lang(mut self, lang: impl Into<String>) -> Self {
+        self.overrides.page_lang = Some(lang.into());
+        self
+    }
+
     /// What the browser tab shows after the person declined. Default: the failure text.
     pub fn denied_text(mut self, text: impl Into<String>) -> Self {
         self.overrides.denied_text = Some(text.into());

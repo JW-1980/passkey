@@ -73,6 +73,7 @@ wins over the file).
 | `successText` | `success_text` | Text of the browser tab after a successful sign-in | English |
 | `failureText` | `failure_text` | Text when the sign-in did not succeed | English |
 | `pageTitle` | `page_title` | Title of that page | `Sign-in` |
+| `pageLang` | `page_lang` | Language of that page (`lang` of the `html` element), a BCP 47 tag such as `nl`; anything else stops the plugin at setup | `en` |
 | `deniedText` | `denied_text` | Text after the person declined in the browser | `failureText` |
 | `invalidText` | `invalid_text` | Text for a request that is not a valid callback (also an expired one) | `failureText` |
 | `successNote` | `success_note` | An extra sentence after a successful sign-in | none |
