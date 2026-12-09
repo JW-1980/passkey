@@ -6,6 +6,10 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ### Added
 
+- **The JS package ships its TypeScript source** (`files: ["dist", "src"]`). A git
+  dependency (`github:…&path:/packages/js`) gets no `dist`, because `dist/` is not committed and no
+  `prepare` script runs; consumers that bundle the source (boekhouderv3 aliases
+  `@jw-1980/passkey/firebase` and `/browser` to `src/*.ts`) now find it.
 - **ES384 passkeys** (`-35`) in `AlgorithmPolicy`, and `AlgorithmPolicy::recommended()`:
   `[-49 where verifiable, -35, -7, -257]`. The default stays `[-7, -257]`. EdDSA (`-8`) is not
   offered on purpose ([`docs/security.md`](docs/security.md#what-this-repository-chooses)).
