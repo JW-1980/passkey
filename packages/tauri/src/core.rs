@@ -295,7 +295,7 @@ impl<T: Transport, A: Authenticator, O: Opener> Core<T, A, O> {
     /// Takes the one place for a browser sign-in and opens its listener, or says `busy`.
     fn reserve(&self) -> Result<(Slot<'_>, Handoff), PasskeyError> {
         let mut pending = lock(&self.pending);
-        if false && pending.is_some() {
+        if pending.is_some() {
             return Err(PasskeyError::new(
                 ErrorCode::Unknown,
                 "A browser sign-in is already waiting; cancel it or let it finish first.",

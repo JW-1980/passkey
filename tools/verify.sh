@@ -5,7 +5,8 @@
 #
 #   tools/verify.sh
 #
-# Android needs ANDROID_HOME (or packages/android/local.properties). PHPStan needs
+# Android needs ANDROID_HOME (or packages/android/local.properties). The Tauri plugin needs the
+# webkit2gtk-4.1 development files on Linux. PHPStan needs
 # vendor/bin/phpstan, or PHPSTAN=/path/to/phpstan.phar.
 
 set -uo pipefail
@@ -75,6 +76,23 @@ if command -v cargo >/dev/null; then
     else
         skip "rust client: wasm" "run 'rustup target add wasm32-unknown-unknown'"
     fi
+    # The Tauri plugin links against the system webview on Linux, so it needs its development files.
+    if [[ "$(uname -s)" != Linux ]] || pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+        run "tauri plugin: format" packages/tauri cargo fmt --check
+        run "tauri plugin: lints" packages/tauri cargo clippy --all-targets -- -D warnings
+        run "tauri plugin: tests" packages/tauri cargo test
+        run "tauri example: format" examples/tauri/src-tauri cargo fmt --check
+        run "tauri example: lints" examples/tauri/src-tauri cargo clippy --all-targets -- -D warnings
+        run "tauri example: tests" examples/tauri/src-tauri cargo test
+    else
+        skip "tauri plugin" "needs the webkit2gtk-4.1 development files (libwebkit2gtk-4.1-dev)"
+    fi
+    if rustup target list --installed 2>/dev/null | grep -qx aarch64-linux-android \
+        && [[ -n "${CC_aarch64_linux_android:-}" ]]; then
+        run "tauri plugin: check (android)" packages/tauri cargo check --target aarch64-linux-android
+    else
+        skip "tauri plugin: check (android)" "needs the aarch64-linux-android target and CC_aarch64_linux_android (NDK clang)"
+    fi
 else
     skip "rust" "cargo is not installed"
 fi
@@ -84,6 +102,14 @@ if [[ -n "${ANDROID_HOME:-}" || -f packages/android/local.properties ]] && comma
     run "android: tests and build" packages/android gradle --no-daemon -q testDebugUnitTest assembleRelease
 else
     skip "android" "needs gradle and an Android SDK (ANDROID_HOME)"
+fi
+# The plugin's Kotlin part compiles against Tauri's Android API, which the plugin's build script
+# copies to android/.tauri when the crate is built or checked for an Android target.
+if [[ -n "${ANDROID_HOME:-}" || -f packages/tauri/android/local.properties ]] && command -v gradle >/dev/null \
+    && [[ -d packages/tauri/android/.tauri/tauri-api ]]; then
+    run "tauri plugin android: tests and build" packages/tauri/android gradle --no-daemon -q testDebugUnitTest assembleRelease
+else
+    skip "tauri plugin android" "needs gradle, an Android SDK and 'cargo check --target aarch64-linux-android' in packages/tauri"
 fi
 
 # End to end
