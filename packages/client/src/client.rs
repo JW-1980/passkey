@@ -20,6 +20,39 @@ pub type HeaderProvider = std::sync::Arc<dyn Fn() -> Vec<(String, String)> + Sen
 #[cfg(target_arch = "wasm32")]
 pub type HeaderProvider = std::rc::Rc<dyn Fn() -> Vec<(String, String)>>;
 
+/// Which of the application's extra headers a request carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Headers {
+    /// All of them.
+    All,
+    /// All but `Authorization`: a discoverable sign-in must stay one, whatever session the
+    /// application holds (a bearer token on `login/options` means re-confirmation, L18).
+    WithoutAuthorization,
+    /// None (the handoff exchange is anonymous by contract).
+    Nothing,
+}
+
+/// The purposes a passkey can have (L19): 1 to 32 of `a-z`, `0-9`, `-` and `_`, starting with a
+/// letter. Checked before anything is sent; the server checks it again.
+fn check_purpose(purpose: Option<&str>) -> Result<Option<&str>, PasskeyError> {
+    match purpose {
+        None => Ok(None),
+        Some(text)
+            if (1..=32).contains(&text.len())
+                && text.as_bytes()[0].is_ascii_lowercase()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') =>
+        {
+            Ok(Some(text))
+        }
+        Some(_) => Err(PasskeyError::new(
+            ErrorCode::Unknown,
+            "A purpose is 1 to 32 characters: lower-case letters, digits, - and _, starting with a letter.",
+        )),
+    }
+}
+
 /// A stored passkey as the server describes it. Never holds key material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,8 +177,20 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         name: Option<&str>,
         user: Option<&AccountName>,
     ) -> Result<PasskeySummary, PasskeyError> {
+        self.register_for(name, user, None).await
+    }
+
+    /// [`register_as`](Self::register_as) for a purpose (L19): each purpose has its own `user.id`
+    /// at the authenticator, so passkeys of different purposes under one relying party never
+    /// replace each other. Only a server that knows purposes accepts it (the Firebase hub).
+    pub async fn register_for(
+        &self,
+        name: Option<&str>,
+        user: Option<&AccountName>,
+        purpose: Option<&str>,
+    ) -> Result<PasskeySummary, PasskeyError> {
         self.require_support().await?;
-        let start = self.begin_registration_as(user).await?;
+        let start = self.begin_registration_for(user, purpose).await?;
         let credential = self.authenticator.create(start.public_key).await?;
         self.finish_registration(&start.ceremony, credential, name)
             .await
@@ -187,9 +232,27 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         &self,
         user: Option<&AccountName>,
     ) -> Result<Ceremony, PasskeyError> {
-        let body = user.map(|user| json!({ "user": user }));
+        self.begin_registration_for(user, None).await
+    }
+
+    /// [`begin_registration_as`](Self::begin_registration_as) for a purpose (L19): the body
+    /// `{"user":…,"purpose":…}`, with only the fields that are given.
+    pub async fn begin_registration_for(
+        &self,
+        user: Option<&AccountName>,
+        purpose: Option<&str>,
+    ) -> Result<Ceremony, PasskeyError> {
+        let purpose = check_purpose(purpose)?;
+        let mut body = serde_json::Map::new();
+        if let Some(user) = user {
+            body.insert("user".to_owned(), json!(user));
+        }
+        if let Some(purpose) = purpose {
+            body.insert("purpose".to_owned(), json!(purpose));
+        }
+        let body = (!body.is_empty()).then_some(Value::Object(body));
         ceremony(
-            self.call(Method::Post, "/register/options", body, true)
+            self.call(Method::Post, "/register/options", body, Headers::All)
                 .await?,
         )
     }
@@ -207,7 +270,7 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
             body["name"] = json!(name);
         }
         summary(
-            self.call(Method::Post, "/register/verify", Some(body), true)
+            self.call(Method::Post, "/register/verify", Some(body), Headers::All)
                 .await?,
         )
     }
@@ -215,7 +278,44 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     /// First half of [`sign_in`](Self::sign_in).
     pub async fn begin_sign_in(&self) -> Result<Ceremony, PasskeyError> {
         ceremony(
-            self.call(Method::Post, "/login/options", None, true)
+            self.call(
+                Method::Post,
+                "/login/options",
+                None,
+                Headers::WithoutAuthorization,
+            )
+            .await?,
+        )
+    }
+
+    /// Re-confirms the signed-in account with one of its own passkeys (L18). The options request
+    /// carries the client's `Authorization` header (see [`with_headers`](Self::with_headers)), so
+    /// the server lists only that account's passkeys, never an empty list, and refuses an answer
+    /// of anyone else's passkey. `purpose` limits the passkeys to one purpose (L19). The answer is
+    /// the server's, as with [`sign_in`](Self::sign_in).
+    pub async fn reconfirm(&self, purpose: Option<&str>) -> Result<Value, PasskeyError> {
+        self.reconfirm_secret(purpose).await?.to_value()
+    }
+
+    /// [`reconfirm`](Self::reconfirm) with the answer as a [`SecretAnswer`].
+    pub async fn reconfirm_secret(
+        &self,
+        purpose: Option<&str>,
+    ) -> Result<SecretAnswer, PasskeyError> {
+        self.require_support().await?;
+        let start = self.begin_reconfirm(purpose).await?;
+        let credential = self.authenticator.get(start.public_key).await?;
+        let id = credential_id(&credential);
+        self.finish_sign_in_secret(&start.ceremony, credential)
+            .await
+            .map_err(|error| error.with_credential_id(id.as_deref()))
+    }
+
+    /// First half of [`reconfirm`](Self::reconfirm).
+    pub async fn begin_reconfirm(&self, purpose: Option<&str>) -> Result<Ceremony, PasskeyError> {
+        let body = check_purpose(purpose)?.map(|purpose| json!({ "purpose": purpose }));
+        ceremony(
+            self.call(Method::Post, "/login/options", body, Headers::All)
                 .await?,
         )
     }
@@ -245,14 +345,26 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
             Method::Post,
             "/login/verify",
             Some(json!({ "ceremony": ceremony, "credential": credential })),
-            true,
+            Headers::WithoutAuthorization,
         )
         .await
     }
 
     /// The passkeys of the signed-in account, oldest first.
     pub async fn list(&self) -> Result<Vec<PasskeySummary>, PasskeyError> {
-        let answer = self.call(Method::Get, "/passkeys", None, true).await?;
+        self.list_for(None).await
+    }
+
+    /// [`list`](Self::list) limited to the passkeys of one purpose (L19).
+    pub async fn list_for(
+        &self,
+        purpose: Option<&str>,
+    ) -> Result<Vec<PasskeySummary>, PasskeyError> {
+        let path = match check_purpose(purpose)? {
+            None => "/passkeys".to_owned(),
+            Some(purpose) => format!("/passkeys?purpose={purpose}"),
+        };
+        let answer = self.call(Method::Get, &path, None, Headers::All).await?;
         answer
             .get("passkeys")
             .cloned()
@@ -268,15 +380,20 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     pub async fn rename(&self, id: &str, name: &str) -> Result<PasskeySummary, PasskeyError> {
         let path = passkey_path(id)?;
         summary(
-            self.call(Method::Patch, &path, Some(json!({ "name": name })), true)
-                .await?,
+            self.call(
+                Method::Patch,
+                &path,
+                Some(json!({ "name": name })),
+                Headers::All,
+            )
+            .await?,
         )
     }
 
     /// Deletes a passkey of the signed-in account.
     pub async fn remove(&self, id: &str) -> Result<(), PasskeyError> {
         let path = passkey_path(id)?;
-        self.call(Method::Delete, &path, None, true)
+        self.call(Method::Delete, &path, None, Headers::All)
             .await
             .map(|_| ())
     }
@@ -291,7 +408,7 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         let body =
             json!({ "challenge": request.challenge, "port": request.port, "state": request.state });
         let answer = self
-            .call(Method::Post, "/handoff/authorize", Some(body), true)
+            .call(Method::Post, "/handoff/authorize", Some(body), Headers::All)
             .await?;
         let expected = format!("http://127.0.0.1:{}/", request.port);
         match answer.get("redirect").and_then(Value::as_str) {
@@ -325,7 +442,7 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
             Method::Post,
             "/handoff/exchange",
             Some(json!({ "code": code, "code_verifier": code_verifier })),
-            false,
+            Headers::Nothing,
         )
         .await
     }
@@ -347,7 +464,7 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         method: Method,
         path: &str,
         body: Option<Value>,
-        with_headers: bool,
+        with_headers: Headers,
     ) -> Result<Value, PasskeyError> {
         match self.send(method, path, body, with_headers).await? {
             None => Ok(Value::Null),
@@ -362,7 +479,7 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         method: Method,
         path: &str,
         body: Option<Value>,
-        with_headers: bool,
+        with_headers: Headers,
     ) -> Result<SecretAnswer, PasskeyError> {
         match self.send(method, path, body, with_headers).await? {
             None => Ok(SecretAnswer::new(Zeroizing::new("null".to_owned()))),
@@ -380,13 +497,13 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         method: Method,
         path: &str,
         body: Option<Value>,
-        with_headers: bool,
+        with_headers: Headers,
     ) -> Result<Option<Zeroizing<String>>, PasskeyError> {
         let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
         }
-        if with_headers {
+        if with_headers != Headers::Nothing {
             if let Some(provider) = &self.headers {
                 for (name, value) in provider() {
                     if !valid_header(&name, &value) {
@@ -399,6 +516,11 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
                     // The contract's own two headers are not the application's to change.
                     if name.eq_ignore_ascii_case("accept")
                         || name.eq_ignore_ascii_case("content-type")
+                    {
+                        continue;
+                    }
+                    if with_headers == Headers::WithoutAuthorization
+                        && name.eq_ignore_ascii_case("authorization")
                     {
                         continue;
                     }

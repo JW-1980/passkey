@@ -681,12 +681,22 @@ async fn the_extra_headers_go_with_every_request_but_the_exchange() {
             "{}",
             request.url
         );
-        assert_eq!(
-            header(request, "Authorization"),
-            ["Bearer s3cr3t-bearer"],
-            "{}",
-            request.url
-        );
+        // The two requests of a plain sign-in stay discoverable: a bearer token on `login/options`
+        // would turn it into a re-confirmation (L18).
+        if request.url.ends_with("/login/options") || request.url.ends_with("/login/verify") {
+            assert!(
+                header(request, "Authorization").is_empty(),
+                "{}",
+                request.url
+            );
+        } else {
+            assert_eq!(
+                header(request, "Authorization"),
+                ["Bearer s3cr3t-bearer"],
+                "{}",
+                request.url
+            );
+        }
         assert_eq!(header(request, "Accept"), ["application/json"]);
     }
     assert_eq!(*asked.lock().unwrap(), 8);
@@ -1607,4 +1617,181 @@ fn with_a_send_transport_and_authenticator_the_futures_are_send() {
     assert_send(&client.exchange_handoff("c", "v"));
     assert_send(&client.exchange_handoff_secret("c", "v"));
     assert_send(&client.sign_in_secret());
+}
+
+// --- Purpose (L19) and re-confirmation (L18) -------------------------------------------------
+
+#[tokio::test]
+async fn a_purpose_goes_to_register_options_and_to_a_list_request_only_when_given() {
+    use passkey_client::AccountName;
+
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "c", "publicKey": creation_options() }),
+        )
+        .json(201, json!({ "passkey": summary_json("a", "n") }))
+        .json(
+            200,
+            json!({ "ceremony": "c", "publicKey": creation_options() }),
+        )
+        .json(201, json!({ "passkey": summary_json("a", "n") }))
+        .json(200, json!({ "passkeys": [] }))
+        .json(200, json!({ "passkeys": [] }));
+    let authenticator = ScriptedAuthenticator::working();
+    let client = client(&transport, &authenticator);
+    let user = AccountName {
+        name: "ada".into(),
+        display_name: None,
+    };
+
+    client
+        .register_for(Some("Laptop"), Some(&user), Some("hub"))
+        .await
+        .unwrap();
+    client.register_for(None, None, None).await.unwrap();
+    client.list_for(Some("app-lock")).await.unwrap();
+    client.list_for(None).await.unwrap();
+
+    let requests = transport.requests();
+    assert_eq!(
+        body(&requests[0]),
+        json!({ "user": { "name": "ada" }, "purpose": "hub" })
+    );
+    assert_eq!(
+        requests[2].body, None,
+        "no purpose, no user: no body, as before"
+    );
+    assert_eq!(
+        requests[4].url,
+        "https://app.example/passkey/passkeys?purpose=app-lock"
+    );
+    assert_eq!(requests[5].url, "https://app.example/passkey/passkeys");
+}
+
+#[tokio::test]
+async fn a_bad_purpose_is_refused_before_anything_is_sent() {
+    for bad in [
+        "",
+        "Hub",
+        "1hub",
+        "a b",
+        "hub&x=1",
+        "hub/../x",
+        &"a".repeat(33),
+        "ünï",
+    ] {
+        let transport = ScriptedTransport::new();
+        let authenticator = ScriptedAuthenticator::working();
+        let client = client(&transport, &authenticator);
+        let results = [
+            client.register_for(None, None, Some(bad)).await.err(),
+            client.list_for(Some(bad)).await.err(),
+            client.reconfirm(Some(bad)).await.err(),
+        ];
+        for error in results {
+            assert_eq!(error.expect("refused").code, ErrorCode::Unknown, "{bad:?}");
+        }
+        assert!(transport.requests().is_empty(), "{bad:?}");
+        assert!(authenticator.calls().is_empty(), "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn reconfirm_sends_the_bearer_token_with_the_options_request_and_not_with_the_verify_request()
+{
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "cer-9", "publicKey": request_options() }),
+        )
+        .json(200, json!({ "ok": true }));
+    let authenticator = ScriptedAuthenticator::working();
+    let (provider, _asked) = counting_headers();
+    let client = client(&transport, &authenticator).with_headers(provider);
+
+    let answer = client.reconfirm(Some("hub")).await.unwrap();
+
+    assert_eq!(answer, json!({ "ok": true }));
+    let requests = transport.requests();
+    assert_eq!(requests[0].url, "https://app.example/passkey/login/options");
+    assert_eq!(
+        header(&requests[0], "Authorization"),
+        ["Bearer s3cr3t-bearer"]
+    );
+    assert_eq!(body(&requests[0]), json!({ "purpose": "hub" }));
+    assert!(header(&requests[1], "Authorization").is_empty());
+    assert_eq!(
+        body(&requests[1]),
+        json!({ "ceremony": "cer-9", "credential": authentication_response() })
+    );
+}
+
+#[tokio::test]
+async fn a_refused_reconfirmation_names_the_chosen_passkey_and_a_missing_token_is_the_servers_refusal(
+) {
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "c", "publicKey": request_options() }),
+        )
+        .json(
+            401,
+            json!({ "error": { "code": "invalid_passkey", "message": "no" } }),
+        )
+        .json(
+            401,
+            json!({ "error": { "code": "unauthenticated", "message": "Please sign in again." } }),
+        );
+    let authenticator = ScriptedAuthenticator::working();
+    let client = client(&transport, &authenticator);
+
+    let refused = client.reconfirm(None).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Server);
+    assert_eq!(refused.server_code.as_deref(), Some("invalid_passkey"));
+    assert!(
+        refused.credential_id.is_some(),
+        "the chosen passkey is named"
+    );
+
+    let unauthenticated = client.reconfirm(None).await.unwrap_err();
+    assert_eq!(
+        unauthenticated.server_code.as_deref(),
+        Some("unauthenticated")
+    );
+    assert_eq!(
+        authenticator.calls().len(),
+        1,
+        "no passkey was asked for without a token"
+    );
+}
+
+#[tokio::test]
+async fn a_plain_sign_in_never_sends_the_authorization_header_but_keeps_the_others() {
+    let transport = ScriptedTransport::new()
+        .json(
+            200,
+            json!({ "ceremony": "c", "publicKey": request_options() }),
+        )
+        .json(200, json!({ "ok": true }));
+    let authenticator = ScriptedAuthenticator::working();
+    let provider: HeaderProvider = Arc::new(|| {
+        vec![
+            ("authorization".to_owned(), "Bearer x".to_owned()),
+            ("X-CSRF-Token".to_owned(), "t".to_owned()),
+        ]
+    });
+    client(&transport, &authenticator)
+        .with_headers(provider)
+        .sign_in()
+        .await
+        .unwrap();
+    for request in transport.requests() {
+        assert!(
+            header(&request, "authorization").is_empty(),
+            "{}",
+            request.url
+        );
+        assert_eq!(header(&request, "X-CSRF-Token"), ["t"]);
+    }
 }
