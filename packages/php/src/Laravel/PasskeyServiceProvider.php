@@ -203,9 +203,12 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(HandoffServer::class),
             new CustomTokenIssuer($app->make(ServiceAccount::class), (int) self::config($app)->get('passkey.firebase.custom_token_ttl')),
             $app->make(IdTokenVerifier::class),
-            self::config($app)->get('passkey.firebase.check_user_exists') === true ? $app->make(AdminClient::class) : null,
+            // Registration always needs the admin client (existing second factor, NIST SP 800-63B-4).
+            $app->make(AdminClient::class),
             (int) self::config($app)->get('passkey.firebase.recent_sign_in'),
+            // Without a notifier registration refuses (NIST SP 800-63B-4).
             self::notifier($app),
+            self::config($app)->get('passkey.firebase.check_user_exists') === true,
         ));
 
         $this->app->singleton(AuthHub::class, static fn (Application $app): AuthHub => new AuthHub(
@@ -214,13 +217,26 @@ final class PasskeyServiceProvider extends ServiceProvider
             array_values(array_map('strval', (array) self::config($app)->get('passkey.firebase.cors_origins'))),
             new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
+            handoff: self::config($app)->get('passkey.handoff.enabled') === true,
         ));
     }
 
-    private static function notifier(Application $app): PasskeyNotifier
+    /**
+     * A `PasskeyNotifier` bound in the container wins; otherwise the class in
+     * `passkey.firebase.notifier` (default {@see EventNotifier}). Set that to null to run without a
+     * notifier: passkey registration then refuses.
+     */
+    private static function notifier(Application $app): ?PasskeyNotifier
     {
-        $class = self::config($app)->get('passkey.firebase.notifier') ?? EventNotifier::class;
-        $notifier = is_string($class) ? $app->make($class) : null;
+        if ($app->bound(PasskeyNotifier::class)) {
+            $notifier = $app->make(PasskeyNotifier::class);
+        } else {
+            $class = self::config($app)->get('passkey.firebase.notifier', EventNotifier::class);
+            if ($class === null) {
+                return null;
+            }
+            $notifier = is_string($class) ? $app->make($class) : null;
+        }
         if (! $notifier instanceof PasskeyNotifier) {
             throw FirebaseException::configuration('passkey.firebase.notifier must name a class implementing '.PasskeyNotifier::class.'.');
         }

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Firebase;
 
 use Jw1980\Passkey\Base64Url;
-use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
@@ -17,13 +16,12 @@ use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\Storage\PdoRateLimiter;
-use Jw1980\Passkey\StoredPasskey;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
 use Jw1980\Passkey\Tests\Support\Fixture;
+use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 
 final class AuthHubTest extends TestCase
 {
@@ -39,77 +37,53 @@ final class AuthHubTest extends TestCase
 
     private AuthHub $hub;
 
+    private RecordingNotifier $notifier;
+
     /** @var list<array{int, string}> Answers of the fake Identity Toolkit. */
     private array $toolkit = [];
 
-    /** @var list<array{string, string, string}> What the notifier was told: [event, uid, detail]. */
-    private array $notified = [];
-
-    private bool $notifierFails = false;
-
-    private function makeHub(bool $withAdmin = false, int $limit = 30): AuthHub
+    /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
+    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true): AuthHub
     {
-        $admin = null;
-        if ($withAdmin) {
-            $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(function (string $method, string $url) {
-                if (str_contains($url, 'oauth2')) {
-                    return new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}');
-                }
-                [$status, $body] = array_shift($this->toolkit) ?? [200, '{}'];
-
-                return new HttpResponse($status, [], $body);
-            }), $this->fixture->clock);
+        $this->passkeys = $this->makePasskeys($withNotifier);
+        foreach (PdoRateLimiter::statements('sqlite') as $statement) {
+            $this->fixture->pdo->exec($statement);
         }
-        $passkeys = new FirebasePasskeys(
+
+        return new AuthHub($this->passkeys, '/passkey', [self::WEB, Fixture::ORIGIN], new PdoRateLimiter($this->fixture->pdo, clock: $this->fixture->clock), $limit, [
+            '/.well-known/webauthn' => ['origins' => [self::WEB]],
+        ], $handoff);
+    }
+
+    private FirebasePasskeys $passkeys;
+
+    private function makePasskeys(bool $withNotifier): FirebasePasskeys
+    {
+        // Without queued answers the fake Identity Toolkit knows an active user without MFA.
+        $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(function (string $method, string $url) {
+            if (str_contains($url, 'oauth2')) {
+                return new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}');
+            }
+            [$status, $body] = array_shift($this->toolkit) ?? [200, '{"users":[{"localId":"firebase-uid-1"}]}'];
+
+            return new HttpResponse($status, [], $body);
+        }), $this->fixture->clock);
+
+        return new FirebasePasskeys(
             $this->fixture->server,
             new HandoffServer($this->fixture->challenges),
             new CustomTokenIssuer(FirebaseKeys::serviceAccount(), 300, $this->fixture->clock),
             IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys, $this->fixture->clock),
             $admin,
             600,
-            $this->notifier(),
+            $withNotifier ? $this->notifier : null,
         );
-        foreach (PdoRateLimiter::statements('sqlite') as $statement) {
-            $this->fixture->pdo->exec($statement);
-        }
-
-        return new AuthHub($passkeys, '/passkey', [self::WEB, Fixture::ORIGIN], new PdoRateLimiter($this->fixture->pdo, clock: $this->fixture->clock), $limit, [
-            '/.well-known/webauthn' => ['origins' => [self::WEB]],
-        ]);
-    }
-
-    private function notifier(): PasskeyNotifier
-    {
-        $test = $this;
-
-        return new class($test) implements PasskeyNotifier
-        {
-            public function __construct(private readonly AuthHubTest $test) {}
-
-            public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
-            {
-                $this->test->record('added', $userId, $proof);
-            }
-
-            public function passkeyRemoved(string $userId, string $credentialId): void
-            {
-                $this->test->record('removed', $userId, $credentialId);
-            }
-        };
-    }
-
-    /** @internal called by the test notifier */
-    public function record(string $event, string $uid, string $detail): void
-    {
-        if ($this->notifierFails) {
-            throw new RuntimeException('mail server down');
-        }
-        $this->notified[] = [$event, $uid, $detail];
     }
 
     protected function setUp(): void
     {
         $this->fixture = new Fixture;
+        $this->notifier = new RecordingNotifier;
         $this->hub = $this->makeHub();
     }
 
@@ -237,14 +211,17 @@ final class AuthHubTest extends TestCase
         $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
         self::assertSame(422, $this->call('POST', '/passkey/register/verify', ['ceremony' => $options['ceremony'], 'credential' => [], 'proof' => 'text'], $token)->status);
         self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'), 'nothing was stored');
-        self::assertSame([], $this->notified);
+        self::assertSame([], $this->notifier->events);
 
         $response = $attempt(['idToken' => $this->idToken(['auth_time' => $this->now()])]);
         self::assertSame(201, $response->status, $response->body);
-        self::assertSame([['added', 'firebase-uid-1', 'reauthentication']], $this->notified);
+        self::assertSame([['added', 'firebase-uid-1', 'reauthentication']], $this->notifier->events);
 
-        // From now on the account's own passkey is the proof that is asked for.
-        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        // From now on the account's own passkey is the proof that is asked for, and the session
+        // itself must have used a second factor (NIST SP 800-63B-4, SR-15).
+        self::assertSame(403, $this->call('POST', '/passkey/register/options', [], $token)->status, 'a password session no longer suffices');
+        $viaPasskey = $this->idToken(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $viaPasskey));
         self::assertSame('passkey', $options['proof']['method'], 'the account has a passkey now');
     }
 
@@ -259,7 +236,7 @@ final class AuthHubTest extends TestCase
             'proof' => ['idToken' => $fresh],
         ], $token);
         self::assertSame(201, $response->status, $response->body);
-        self::assertSame([['added', 'firebase-uid-1', 'reauthentication-mfa']], $this->notified);
+        self::assertSame([['added', 'firebase-uid-1', 'reauthentication-mfa']], $this->notifier->events);
     }
 
     public function test_an_account_with_a_passkey_confirms_with_it_before_adding_another(): void
@@ -268,8 +245,9 @@ final class AuthHubTest extends TestCase
         self::assertSame(201, $this->register($first)->status);
         $stranger = new SoftPasskey;
         self::assertSame(201, $this->register($stranger, claims: ['sub' => 'mallory', 'user_id' => 'mallory'])->status);
-        $this->notified = [];
-        $token = $this->idToken();
+        $this->notifier->events = [];
+        // The account has a second factor now, so the session must have used one (SR-15).
+        $token = $this->idToken(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
 
         $start = function () use ($token): array {
             $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
@@ -305,13 +283,13 @@ final class AuthHubTest extends TestCase
         $options = $start();
         self::assertSame(401, $finish($options, ['ceremony' => $options['proof']['ceremony'], 'credential' => $first->assert($options['proof']['publicKey'], Fixture::ORIGIN, SoftPasskey::UP)])->status);
         self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
-        self::assertSame([], $this->notified);
+        self::assertSame([], $this->notifier->events);
 
         $options = $start();
         $response = $finish($options, ['ceremony' => $options['proof']['ceremony'], 'credential' => $first->assert($options['proof']['publicKey'], Fixture::ORIGIN)]);
         self::assertSame(201, $response->status, $response->body);
         self::assertCount(2, $this->fixture->server->passkeys('firebase-uid-1'));
-        self::assertSame([['added', 'firebase-uid-1', 'passkey']], $this->notified);
+        self::assertSame([['added', 'firebase-uid-1', 'passkey']], $this->notifier->events);
 
         // The confirmation ceremony cannot be turned into a sign-in.
         $options = $start();
@@ -321,7 +299,7 @@ final class AuthHubTest extends TestCase
 
     public function test_no_passkey_is_kept_when_the_notification_fails(): void
     {
-        $this->notifierFails = true;
+        $this->notifier->fail = true;
         $device = new SoftPasskey;
         $response = $this->register($device);
         self::assertSame(503, $response->status, $response->body);
@@ -334,11 +312,11 @@ final class AuthHubTest extends TestCase
         $first = new SoftPasskey;
         $id = self::json($this->register($first))['passkey']['id'];
         self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken())->status);
-        self::assertSame(['removed', 'firebase-uid-1', $id], $this->notified[1]);
+        self::assertSame(['removed', 'firebase-uid-1', $id], $this->notifier->events[1]);
 
         $second = new SoftPasskey;
         $id = self::json($this->register($second))['passkey']['id'];
-        $this->notifierFails = true;
+        $this->notifier->fail = true;
         self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken())->status);
         self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
     }
@@ -515,7 +493,6 @@ final class AuthHubTest extends TestCase
 
     public function test_with_the_admin_client_a_deleted_firebase_user_cannot_sign_in_and_loses_its_passkeys(): void
     {
-        $this->hub = $this->makeHub(withAdmin: true);
         $device = new SoftPasskey;
         $this->register($device);
 
@@ -547,5 +524,104 @@ final class AuthHubTest extends TestCase
         $response = $this->call('GET', '/.well-known/webauthn');
         self::assertSame(200, $response->status);
         self::assertSame(['origins' => [self::WEB]], self::json($response));
+    }
+
+    public function test_every_new_passkey_is_announced_to_the_holder(): void
+    {
+        self::assertSame(201, $this->register(new SoftPasskey)->status);
+        self::assertSame(['added:firebase-uid-1:Laptop'], $this->notifier->sent);
+    }
+
+    public function test_a_passkey_that_could_not_be_announced_is_removed_again(): void
+    {
+        $this->notifier->fail = true;
+        $device = new SoftPasskey;
+        $response = $this->register($device);
+        self::assertSame(503, $response->status, $response->body);
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+        self::assertSame(401, $this->signIn($device)->status, 'an unannounced passkey never signs in');
+    }
+
+    public function test_a_password_session_cannot_add_a_second_passkey(): void
+    {
+        $first = new SoftPasskey;
+        self::assertSame(201, $this->register($first)->status);
+
+        $response = $this->call('POST', '/passkey/register/options', [], $this->idToken());
+        self::assertSame(403, $response->status);
+        self::assertSame('second_factor_required', self::json($response)['error']['code']);
+
+        // A session that signed in with the existing passkey may add one (confirming with it, FR-4a).
+        $viaPasskey = $this->idToken(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
+        self::assertSame(201, $this->register(new SoftPasskey, $viaPasskey, $first)->status);
+    }
+
+    public function test_with_firebase_mfa_the_second_factor_is_asked_first(): void
+    {
+        $this->toolkit = [[200, '{"users":[{"localId":"firebase-uid-1","mfaInfo":[{"mfaEnrollmentId":"e1"}]}]}']];
+        $response = $this->call('POST', '/passkey/register/options', [], $this->idToken());
+        self::assertSame(403, $response->status);
+        self::assertSame('second_factor_required', self::json($response)['error']['code']);
+
+        $withTotp = $this->idToken(['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
+        self::assertSame(201, $this->register(new SoftPasskey, $withTotp)->status);
+    }
+
+    public function test_the_second_factor_rule_is_checked_again_when_finishing(): void
+    {
+        $token = $this->idToken();
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        // Meanwhile MFA was enrolled.
+        $this->toolkit = [[200, '{"users":[{"localId":"firebase-uid-1","mfaInfo":[{"mfaEnrollmentId":"e1"}]}]}']];
+        $response = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN),
+        ], $token);
+        self::assertSame(403, $response->status);
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_a_session_with_firebase_mfa_may_add_a_passkey_next_to_an_existing_one(): void
+    {
+        $first = new SoftPasskey;
+        self::assertSame(201, $this->register($first)->status);
+        $withTotp = $this->idToken(['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
+        self::assertSame(201, $this->register(new SoftPasskey, $withTotp, $first)->status);
+        self::assertCount(2, $this->notifier->sent);
+        self::assertSame(['added', 'firebase-uid-1', 'passkey'], $this->notifier->events[1]);
+    }
+
+    public function test_registration_for_a_deleted_or_disabled_firebase_user_is_refused(): void
+    {
+        $this->toolkit = [[200, '{}']];
+        self::assertSame(401, $this->call('POST', '/passkey/register/options', [], $this->idToken())->status, 'deleted');
+        $this->toolkit = [[200, '{"users":[{"localId":"firebase-uid-1","disabled":true}]}']];
+        self::assertSame(401, $this->call('POST', '/passkey/register/options', [], $this->idToken())->status, 'disabled');
+        self::assertSame([], $this->notifier->sent);
+    }
+
+    public function test_registration_refuses_without_a_notifier(): void
+    {
+        $this->hub = $this->makeHub(withNotifier: false);
+        $response = $this->call('POST', '/passkey/register/options', [], $this->idToken());
+        self::assertSame(500, $response->status);
+        self::assertSame([], $this->notifier->sent);
+    }
+
+    public function test_account_recovery_revokes_every_passkey_and_tells_the_holder(): void
+    {
+        $device = new SoftPasskey;
+        $this->register($device);
+        self::assertSame(1, $this->passkeys->revokeAfterRecovery('firebase-uid-1'));
+        self::assertSame('revoked:firebase-uid-1:1', $this->notifier->sent[1]);
+        self::assertSame(401, $this->signIn($device)->status);
+    }
+
+    public function test_with_the_handoff_switched_off_its_routes_do_not_exist(): void
+    {
+        $this->hub = $this->makeHub(handoff: false);
+        $authorize = $this->call('POST', '/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'port' => 51234, 'state' => self::STATE], $this->idToken());
+        self::assertSame(404, $authorize->status);
+        self::assertSame(404, $this->call('POST', '/passkey/handoff/exchange', ['code' => 'x', 'code_verifier' => self::VERIFIER])->status);
     }
 }

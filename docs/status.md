@@ -3,6 +3,23 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
+## Unreleased (breaking, next minor: v0.2.0)
+
+Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16) and a switchable handoff in Firebase mode:
+- registration needs an admin client and a `PasskeyNotifier` (`Jw1980\Passkey\Contracts`; in
+  Laravel one bound in the container, otherwise `passkey.firebase.notifier`, default
+  `EventNotifier`); without them it refuses;
+- an existing second factor (passkey or Firebase MFA) must have been used to add a passkey;
+- the holder is notified before the passkey is stored; `revokeAfterRecovery()` for recovery flows;
+- Laravel: `AdminClient` is always resolved in Firebase mode; `check_user_exists` now only governs
+  the sign-in lookup; the Firebase-mode handoff routes exist only with `passkey.handoff.enabled`
+  (default off, so integrators that used the handoff in Firebase mode must switch it on).
+
+Run on 9 December 2026 for commit `f2f8ce1` (PR #4, before it was merged with the algorithm,
+ES384 and registration-proof work below), Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests,
+965 assertions, OK, 2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not
+executed. For the merged state see *Executed on 9 December 2026, merge of `main` into PR #3*.
+
 ## Version
 
 The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** (27 November
@@ -10,6 +27,29 @@ The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** 
 `FileKeyCache` trust-anchor text to POSIX. The checks below were run on 20 and 21 November 2026 on Linux;
 the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windows x64 on 26 and
 27 November 2026.
+
+## Executed on 9 December 2026, merge of `main` into PR #3 (not tagged)
+
+`main` (passkey binding, SR-15/SR-16, switchable handoff) merged into the algorithm, ES384 and
+registration-proof branch. Both notifier interfaces became one, `Jw1980\Passkey\Contracts\PasskeyNotifier`
+(`passkeyAdded` with the proof, `passkeyRemoved`, `passkeysRevoked`); `Firebase\PasskeyNotifier` is gone.
+A new passkey is announced before it is stored (main's rule); the registration proof (FR-4a) and the
+second-factor rule (SR-15) both apply; the algorithm rule is now SR-17.
+
+Machine: Windows 11 x64, PHP 8.5.3 with OpenSSL 3.5.4, webauthn-lib 5.3.18, cose-lib 4.9.0,
+PHPUnit 12.5.48, PHPStan 2.4.0, Pint 1.32.3; Node 24.14.0 with vitest 3.2.7 and TypeScript 5.9.3 from
+`package-lock.json`; cargo and rustc 1.97.1.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | `vendor/bin/phpunit`: 266 tests, 1282 assertions; 3 skipped (2 emulator, the POSIX cache-mode test on Windows). The ML-DSA-65 round trip **ran and passed** on this PHP and OpenSSL | passed |
+| `packages/php` | PHPStan level 8 over `src`, `config`, `routes`, `database`; `vendor/bin/pint --test` | no errors; clean |
+| `packages/php` | Deliberate defect: the before-store notification hook not passed | 13 tests failed |
+| `packages/js` | `npm run typecheck`, `npm run build`, `npx vitest run`: 89 tests in 5 files | passed |
+| `packages/firebase` | `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo test --all-features` (23 tests; the 2 emulator tests return early without `FIREBASE_AUTH_EMULATOR_HOST`) | passed |
+
+Not executed: the emulator tests against a running emulator; MariaDB and MySQL; `packages/desktop`
+and Android; both end-to-end suites.
 
 ## Executed on 9 December 2026, second round (ES384, registration proof, Signal API; not tagged)
 

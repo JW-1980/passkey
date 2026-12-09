@@ -65,6 +65,13 @@ final class ContinueWithSecondFactor implements \Jw1980\Passkey\Laravel\Contract
 Listen to `PasskeyRegistered`, `PasskeyAuthenticated`, `PasskeyDeleted` and `PasskeyRejected` for
 the audit log.
 
+Registering a passkey needs a notifier (`Jw1980\Passkey\Contracts\PasskeyNotifier`): one bound in
+the container, otherwise the class in `passkey.firebase.notifier` (default `EventNotifier`, which
+dispatches `PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`; listen to them to send the
+e-mail to the account holder). With `passkey.firebase.notifier` set to null and nothing bound the
+hub refuses registration (SR-15). Call `FirebasePasskeys::revokeAfterRecovery($uid)` from the
+password-reset or support-recovery flow (SR-16).
+
 ### PHP without a framework
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole
@@ -97,7 +104,9 @@ the user has no passkey yet and must sign in to Firebase again, and resolves wit
 (`reauthenticateWithPopup(user, provider)` or `reauthenticateWithCredential(…)`, then
 `user.getIdToken(true)`). A user who has a passkey confirms with it; the client asks for that prompt
 itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, listen to
-`PasskeyRegistered` and `PasskeyDeleted`) to send the security e-mail.
+`PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`) to send the security e-mail. When the
+account already has a second factor, the session must have used one: otherwise `register()` fails
+with `second_factor_required` (403) and the user signs in again with that factor (SR-15).
 
 **For the product (not in the library).** Before removing the last passkey, check that another
 sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest

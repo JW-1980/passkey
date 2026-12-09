@@ -154,11 +154,15 @@ final class PasskeyServer
      * receives the context given to {@see beginRegistration()} and the start time of the ceremony
      * (Unix seconds), and refuses by throwing; the ceremony is then used up.
      *
+     * `$beforeStore` runs after the credential is verified and before it is stored; when it throws,
+     * nothing is stored (used to notify the holder first, NIST SP 800-63B-4).
+     *
      * @param  array<array-key, mixed>  $credential  The client's `RegistrationResponseJSON`.
      * @param  PasskeyUser  $user  The signed-in account; must be the one that started.
-     * @param  (Closure(array<string, mixed>, int): void)|null  $authorize  Optional step-up check (see below).
+     * @param  (Closure(array<string, mixed>, int): void)|null  $authorize  Optional step-up check (see above).
+     * @param  (Closure(StoredPasskey): void)|null  $beforeStore  Optional last step before storing (see above).
      */
-    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?Closure $authorize = null): StoredPasskey
+    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?Closure $authorize = null, ?Closure $beforeStore = null): StoredPasskey
     {
         $name = self::cleanName($name ?? 'Passkey');
         $state = $this->recall($ceremonyId, 'register');
@@ -222,6 +226,9 @@ final class PasskeyServer
             lastUsedAt: null,
             algorithm: $algorithm,
         );
+        if ($beforeStore !== null) {
+            $beforeStore($passkey);
+        }
         $this->credentials->add($passkey);
 
         return $passkey;

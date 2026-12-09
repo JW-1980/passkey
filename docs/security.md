@@ -28,8 +28,9 @@ What the library guarantees, what it leaves to the application, and why.
   lets the application answer a verified sign-in itself (`passkey.login`), for example with
   "continue with the second factor".
 - **Who may add a passkey.** The Firebase hub demands proof inside the request (a confirmation with
-  an existing passkey, or a Firebase sign-in made after the registration started) and reports every
-  new passkey to a `PasskeyNotifier`; send the security e-mail from there. On the Laravel session
+  an existing passkey, or a Firebase sign-in made after the registration started), requires that a
+  session of an account with a second factor used one (NIST SP 800-63B-4), and reports every new
+  passkey to a `PasskeyNotifier` before it is stored; send the security e-mail from there. On the Laravel session
   routes the library only requires a signed-in account: whether a session that was opened with a
   password may add a passkey is the application's rule; enforce it with middleware on `register/*`
   (for example a recent `SessionLogin::CONFIRMED_AT`), and send the notification from the

@@ -54,6 +54,11 @@ proof: `login/verify` refuses it with `ceremony_expired`. A client that does not
 must stop. When the hub cannot deliver the notification of a new passkey it answers `503
 unavailable` and keeps nothing.
 
+When the account already has a second factor (a passkey, or Firebase MFA) and the bearer's sign-in
+did not use one, `register/options` and `register/verify` answer `403 second_factor_required`
+(NIST SP 800-63B-4): sign in again with the second factor, then start over. Registration answers
+`500 configuration` when the hub has no admin client or no notifier.
+
 `POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop", "proof": { … } }`
 (`name` optional, 1–100 characters; `proof` as above) → `201`
 

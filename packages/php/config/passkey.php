@@ -129,7 +129,11 @@ return [
         'custom_token_ttl' => 300,
         /* Web origins whose pages may call the hub (CORS, without cookies). */
         'cors_origins' => $list(env('PASSKEY_CORS_ORIGINS')),
-        /* Ask Firebase whether the user still exists before minting a token (needs credentials). */
+        /*
+        | Ask Firebase whether the user still exists before minting a sign-in token. Registering a
+        | passkey always asks Firebase (existing second factor) and needs a notifier (see
+        | `notifier` below); without one, registration refuses (NIST SP 800-63B-4).
+        */
         'check_user_exists' => true,
         /*
         | Where Google's public keys are cached (null: the application's cache store). A file path
@@ -137,9 +141,11 @@ return [
         */
         'key_cache' => env('FIREBASE_KEY_CACHE'),
         /*
-        | Told about every added and removed passkey (Jw1980\Passkey\Contracts\PasskeyNotifier). The
-        | default dispatches PasskeyRegistered and PasskeyDeleted: listen to them to send the security
-        | e-mail through a channel independent of the request (NIST SP 800-63B-4 §4.1.2).
+        | Told about every added, removed and revoked passkey (Jw1980\Passkey\Contracts\PasskeyNotifier);
+        | a PasskeyNotifier bound in the container wins over this class. The default dispatches
+        | PasskeyRegistered (before the passkey is stored), PasskeyDeleted and PasskeysRevoked: listen
+        | to them to send the security e-mail through a channel independent of the request (NIST
+        | SP 800-63B-4 §4.1.2). Null: no notifier, and passkey registration refuses.
         */
         'notifier' => EventNotifier::class,
         'middleware' => [],

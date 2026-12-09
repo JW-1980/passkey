@@ -6,15 +6,20 @@ namespace Jw1980\Passkey\Tests\Laravel;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
+use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
+use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
+use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
+use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 
-final class FirebaseModeTest extends TestCase
+class FirebaseModeTest extends TestCase
 {
     private string $credentials;
 
@@ -27,10 +32,22 @@ final class FirebaseModeTest extends TestCase
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
+        $app['config']->set('passkey.handoff.enabled', $this->handoffEnabled());
         $app['config']->set('passkey.firebase.cors_origins', ['https://shop.example']);
         $app['config']->set('passkey.relying_party.related_origins', ['https://shop.example']);
+        $app->singleton(AdminClient::class, static fn () => AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(
+            static fn (string $method, string $url) => str_contains($url, 'oauth2')
+                ? new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}')
+                : new HttpResponse(200, [], '{"users":[{"localId":"firebase-uid-1"}]}'),
+        )));
+        // No notifier is bound: the configured default (EventNotifier) is used.
         // Google's keys are the test's stand-in key.
         $app->singleton(IdTokenVerifier::class, static fn () => IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys));
+    }
+
+    protected function handoffEnabled(): bool
+    {
+        return true;
     }
 
     protected function defineRoutes($router): void
@@ -94,6 +111,28 @@ final class FirebaseModeTest extends TestCase
         self::assertSame('firebase-uid-1', $token['payload']['uid']);
         self::assertSame('passkey', $token['payload']['claims']['login_method']);
         $this->assertGuest();
+    }
+
+    public function test_a_notifier_bound_in_the_container_wins_over_the_configured_one(): void
+    {
+        $notifier = new RecordingNotifier;
+        $this->app->instance(PasskeyNotifier::class, $notifier);
+        Event::fake([PasskeyRegistered::class]);
+        $options = $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk()->json();
+        $this->postJson('/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], self::ORIGIN),
+            'proof' => ['idToken' => FirebaseKeys::idToken(time(), ['auth_time' => time()])],
+        ], $this->bearer())->assertCreated();
+        self::assertSame([['added', 'firebase-uid-1', 'reauthentication']], $notifier->events);
+        Event::assertNotDispatched(PasskeyRegistered::class);
+    }
+
+    public function test_without_a_notifier_registration_refuses(): void
+    {
+        $this->app['config']->set('passkey.firebase.notifier', null);
+        $this->postJson('/passkey/register/options', [], $this->bearer())
+            ->assertStatus(500)->assertJsonPath('error.code', 'configuration');
     }
 
     public function test_no_bearer_no_registration_and_no_session_routes(): void

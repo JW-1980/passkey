@@ -16,6 +16,7 @@ declare(strict_types=1);
  * of ServiceAccount::forEmulator(), IdTokenVerifier::forProject() instead of forEmulator().
  */
 
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -31,6 +32,7 @@ use Jw1980\Passkey\Storage\PdoChallengeStore;
 use Jw1980\Passkey\Storage\PdoCredentialStore;
 use Jw1980\Passkey\Storage\PdoRateLimiter;
 use Jw1980\Passkey\Storage\Schema;
+use Jw1980\Passkey\StoredPasskey;
 
 require __DIR__.'/../../../packages/php/vendor/autoload.php';
 
@@ -136,6 +138,26 @@ $hub = new AuthHub(
         new CustomTokenIssuer(ServiceAccount::forEmulator($project)),
         $verifier,
         AdminClient::forEmulator($project, $emulator),
+        600,
+        // The example has no mail server: it writes the notification to the server log. A real hub
+        // sends an e-mail to the account holder (NIST SP 800-63B-4).
+        new class implements PasskeyNotifier
+        {
+            public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
+            {
+                error_log("passkey added for {$userId}: {$passkey->name} (proof: {$proof})");
+            }
+
+            public function passkeyRemoved(string $userId, string $credentialId): void
+            {
+                error_log("passkey removed for {$userId}");
+            }
+
+            public function passkeysRevoked(string $userId, int $count): void
+            {
+                error_log("{$count} passkey(s) revoked for {$userId}");
+            }
+        },
     ),
     '/passkey',
     [$origin],

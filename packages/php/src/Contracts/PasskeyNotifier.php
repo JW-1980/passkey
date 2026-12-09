@@ -13,8 +13,10 @@ use Jw1980\Passkey\StoredPasskey;
  * require an e-mail and an audit entry.
  *
  * Implementations should hand the work to a queue: {@see passkeyAdded()} runs inside the
- * registration request. When it throws, the new passkey is removed again and the registration
- * fails, so a passkey is never kept without its notification.
+ * registration request, after the credential and the proof are verified and **before** the passkey
+ * is stored. When it throws, nothing is stored and the registration fails (503), so a passkey never
+ * counts as a factor without its notification. Never put the credential's public key in the
+ * message; the name and time are enough.
  */
 interface PasskeyNotifier
 {
@@ -33,4 +35,7 @@ interface PasskeyNotifier
      * @param  string  $credentialId  base64url
      */
     public function passkeyRemoved(string $userId, string $credentialId): void;
+
+    /** Every passkey of `$userId` was revoked after an account recovery; `$count` may be 0. */
+    public function passkeysRevoked(string $userId, int $count): void;
 }
