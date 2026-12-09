@@ -92,7 +92,10 @@ final class FirebaseIdentity
         return $this->now - $this->effectiveAuthTime() <= $seconds;
     }
 
-    /** A display name for the passkey prompt: the email address, else the name, else the uid. */
+    /**
+     * The default name for the passkey prompt: the email address, else the name, else the uid.
+     * {@see AccountNames} decides whether it is used.
+     */
     public function label(): string
     {
         return $this->email ?? $this->name ?? $this->uid;

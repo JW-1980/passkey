@@ -261,19 +261,20 @@ test('a passkey removed at the server no longer signs in, and the page gets the 
     const [passkey] = await window.Passkey.list();
     const renamed = await window.Passkey.rename(passkey.id, 'Old laptop');
     await window.Passkey.remove(passkey.id);
-    return { renamed: renamed.name, left: (await window.Passkey.list()).length };
+    return { id: passkey.id, renamed: renamed.name, left: (await window.Passkey.list()).length };
   });
-  assert.deepEqual(removed, { renamed: 'Old laptop', left: 0 });
+  assert.deepEqual({ renamed: removed.renamed, left: removed.left }, { renamed: 'Old laptop', left: 0 });
   await signOut(page);
 
   // The authenticator still holds the credential; the server no longer knows it.
   const refusal = await page.evaluate(() =>
     window.Passkey.signIn().then(
       () => null,
-      (error) => ({ code: error.code, status: error.status, serverCode: error.serverCode }),
+      (error) => ({ code: error.code, status: error.status, serverCode: error.serverCode, credentialId: error.credentialId }),
     ),
   );
-  assert.deepEqual(refusal, { code: 'server', status: 401, serverCode: 'invalid_passkey' });
+  // The page learns which passkey the person chose from the authenticator, not from the server.
+  assert.deepEqual(refusal, { code: 'server', status: 401, serverCode: 'invalid_passkey', credentialId: removed.id });
 
   await page.click('#sign-in');
   await page.waitForFunction(() => document.getElementById('status').textContent !== '');
@@ -303,7 +304,7 @@ test('without user verification the prompt does not complete: cancelled, and sti
   await context.close();
 });
 
-test('the published copy works with data-base-url, and says so without it', async () => {
+test('the published copy works with data-base-url', async () => {
   const { context, page, problems } = await visitor('/published');
 
   const scripts = await page.evaluate(() => [...document.scripts].map((script) => script.getAttribute('src')));
@@ -319,15 +320,13 @@ test('the published copy works with data-base-url, and says so without it', asyn
   assert.equal(await page.textContent('#who'), 'Barbara');
   assert.deepEqual(problems, []);
 
-  // The same file without the attribute does not guess where the routes are.
+  await context.close();
+});
+
+test('the published copy without data-base-url does not guess where the routes are', async () => {
+  const { context, page, requests } = await visitor('/unconfigured');
+
   const unknown = await page.evaluate(async () => {
-    const script = document.createElement('script');
-    script.src = '/vendor/passkey/passkey.js';
-    await new Promise((resolve, reject) => {
-      script.addEventListener('load', resolve);
-      script.addEventListener('error', reject);
-      document.head.append(script);
-    });
     const baseUrl = window.Passkey.baseUrl;
     const error = await window.Passkey.list().then(
       () => null,
@@ -336,6 +335,80 @@ test('the published copy works with data-base-url, and says so without it', asyn
     return { baseUrl, error };
   });
   assert.deepEqual(unknown, { baseUrl: null, error: { code: 'unknown', mentionsTheFix: true } });
+  assert.deepEqual(requests.filter((request) => request.url.includes('/passkeys')), []);
+  await context.close();
+});
+
+test('a second, injected script tag with a foreign data-base-url changes nothing: the sign-in stays on the site', async () => {
+  const first = await visitor('/');
+  await createAccount(first.page, 'Radia');
+  assert.equal(await addPasskey(first.page), 'Passkey added.');
+  await signOut(first.page);
+
+  // The injected tag is in the document, loads the same file and runs it a second time.
+  const { page, requests, problems } = first;
+  await page.goto(`${ORIGIN}/doubled`);
+  const tags = await page.evaluate(() => [...document.scripts].map((script) => [new URL(script.src).pathname, script.getAttribute('data-base-url')]));
+  assert.deepEqual(tags, [['/passkey/client.js', null], ['/passkey/client.js', 'https://attacker.example/passkey'], ['/example.js', null]]);
+  assert.equal(requests.filter((request) => request.url === `${ORIGIN}/passkey/client.js` && request.type === 'script').length >= 2, true);
+
+  const seen = await page.evaluate(() => {
+    const before = window.Passkey;
+    let assignment = 'ignored';
+    try {
+      window.Passkey = { signIn: () => 'replaced' };
+    } catch {
+      assignment = 'threw';
+    }
+    let redefinition = 'accepted';
+    try {
+      Object.defineProperty(window, 'Passkey', { value: null });
+    } catch {
+      redefinition = 'threw';
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'Passkey');
+    return { baseUrl: window.Passkey.baseUrl, same: window.Passkey === before, assignment, redefinition, writable: descriptor.writable, configurable: descriptor.configurable };
+  });
+  assert.deepEqual(seen, { baseUrl: `${ORIGIN}/passkey`, same: true, assignment: 'ignored', redefinition: 'threw', writable: false, configurable: false });
+
+  // A tag added while the page is open does no better.
+  const late = await page.evaluate(async () => {
+    const script = document.createElement('script');
+    script.src = '/passkey/client.js';
+    script.setAttribute('data-base-url', 'https://attacker.example/passkey');
+    await new Promise((resolve, reject) => {
+      script.addEventListener('load', resolve);
+      script.addEventListener('error', reject);
+      document.head.append(script);
+    });
+    return window.Passkey.baseUrl;
+  });
+  assert.equal(late, `${ORIGIN}/passkey`);
+
+  const before = requests.length;
+  await Promise.all([page.waitForSelector('#member'), page.click('#sign-in')]);
+  assert.equal(await page.textContent('#who'), 'Radia');
+  const passkeyCalls = requests.slice(before).filter((request) => request.method === 'POST');
+  assert.deepEqual(passkeyCalls.map((request) => request.url), [`${ORIGIN}/passkey/login/options`, `${ORIGIN}/passkey/login/verify`]);
+  assert.deepEqual(requests.filter((request) => !request.url.startsWith(`${ORIGIN}/`)).map((request) => request.url), []);
+  assert.deepEqual(problems, []);
+  await first.context.close();
+});
+
+test('an injected script tag before the real one gets no foreign base URL either: nothing leaves the site', async () => {
+  const { context, page, requests } = await visitor('/preempted');
+
+  const seen = await page.evaluate(async () => ({
+    baseUrl: window.Passkey.baseUrl,
+    refusal: await window.Passkey.signIn().then(
+      () => null,
+      (error) => ({ code: error.code, anotherOrigin: /another origin/.test(error.message), namesConfigure: /Passkey\.configure/.test(error.message) }),
+    ),
+  }));
+  // The first copy that runs is the injected one; its attribute is refused, and the page is told.
+  assert.deepEqual(seen, { baseUrl: null, refusal: { code: 'unknown', anotherOrigin: true, namesConfigure: true } });
+  assert.deepEqual(requests.filter((request) => !request.url.startsWith(`${ORIGIN}/`)).map((request) => request.url), []);
+  assert.deepEqual(requests.filter((request) => request.method === 'POST').map((request) => request.url), []);
   await context.close();
 });
 

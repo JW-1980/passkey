@@ -23,6 +23,10 @@ final class FirebaseModeTest extends TestCase
         $this->credentials = (string) tempnam(sys_get_temp_dir(), 'sa');
         file_put_contents($this->credentials, FirebaseKeys::serviceAccountJson());
         $app['config']->set('passkey.firebase.enabled', true);
+        // Firebase mode takes nothing from APP_URL (FirebaseConfigurationTest).
+        $app['config']->set('passkey.relying_party.id', 'app.example');
+        $app['config']->set('passkey.relying_party.origins', [self::ORIGIN]);
+        $app['config']->set('passkey.handoff.enabled', true);
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
@@ -122,7 +126,7 @@ final class FirebaseModeTest extends TestCase
             ->assertOk()->assertExactJson(['uid' => 'firebase-uid-1', 'method' => 'passkey']);
     }
 
-    public function test_handoff_is_available_in_firebase_mode(): void
+    public function test_handoff_is_available_in_firebase_mode_when_it_is_enabled(): void
     {
         $redirect = $this->postJson('/passkey/handoff/authorize', [
             'challenge' => 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', 'port' => 50000, 'state' => str_repeat('s', 43),

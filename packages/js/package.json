@@ -36,7 +36,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node scripts/build-dist.mjs",
+    "check:dist": "node scripts/build-dist.mjs --check",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "build:dropin": "node scripts/build-dropin.mjs",

@@ -14,8 +14,10 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
+use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FileKeyCache;
@@ -25,6 +27,7 @@ use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ProjectId;
+use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\Firebase\ServiceAccount;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\Laravel\Contracts\CompletesHandoff;
@@ -49,17 +52,34 @@ final class PasskeyServiceProvider extends ServiceProvider
         $this->app->singleton(RelyingParty::class, static function (Application $app): RelyingParty {
             $config = (array) self::config($app)->get('passkey.relying_party');
             $url = (string) self::config($app)->get('app.url');
-            $origins = array_values((array) ($config['origins'] ?? []));
-            if ($origins === []) {
-                $origins = [$url];
+            $firebase = self::config($app)->get('passkey.firebase.enabled') === true;
+            $origins = [];
+            foreach ((array) ($config['origins'] ?? []) as $origin) {
+                if (is_string($origin) && trim($origin) !== '') {
+                    $origins[] = $origin;
+                }
             }
+            $hasOrigins = $origins !== [];
             foreach ((array) self::config($app)->get('passkey.android.fingerprints') as $fingerprint) {
                 $origins[] = WellKnown::androidOrigin((string) $fingerprint);
             }
             $id = $config['id'] ?? null;
+            $hasId = is_string($id) && trim($id) !== '';
+            if ($firebase) {
+                // The hub is the relying party of other sites and apps. Deriving who it is from
+                // APP_URL would silently bind every passkey to whatever that happens to hold.
+                if (! $hasId) {
+                    throw FirebaseException::configuration('Firebase mode needs PASSKEY_RP_ID (passkey.relying_party.id); the host of APP_URL is not used.');
+                }
+                if ($origins === []) {
+                    throw FirebaseException::configuration('Firebase mode needs PASSKEY_ORIGINS (passkey.relying_party.origins) or an Android app; APP_URL is not used.');
+                }
+            } elseif (! $hasOrigins) {
+                array_unshift($origins, $url);
+            }
 
             return new RelyingParty(
-                is_string($id) && $id !== '' ? $id : strtolower((string) parse_url($url, PHP_URL_HOST)),
+                $hasId ? trim((string) $id) : strtolower((string) parse_url($url, PHP_URL_HOST)),
                 (string) ($config['name'] ?? self::config($app)->get('app.name')),
                 $origins,
                 array_values(array_map('strval', (array) ($config['related_origins'] ?? []))),
@@ -80,6 +100,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             self::userHandleSecret($app),
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
+            registrationEnabled: self::switchedOn(self::config($app)->get('passkey.registration.enabled')),
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -203,7 +224,27 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(IdTokenVerifier::class),
             self::config($app)->get('passkey.firebase.check_user_exists') === true ? $app->make(AdminClient::class) : null,
             (int) self::config($app)->get('passkey.firebase.recent_sign_in'),
+            $app->make(AccountNames::class),
         ));
+
+        $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
+            $config = (array) self::config($app)->get('passkey.firebase.account_name');
+            $resolver = $config['resolver'] ?? null;
+            $default = $config['default'] ?? null;
+            if ($resolver !== null && (! is_string($resolver) || ! is_subclass_of($resolver, ResolvesAccountName::class))) {
+                throw FirebaseException::configuration('passkey.firebase.account_name.resolver must be a class implementing ResolvesAccountName.');
+            }
+            try {
+                return new AccountNames(
+                    self::switchedOn($config['email'] ?? null),
+                    ($config['from_request'] ?? false) === true,
+                    $resolver === null ? null : $app->make($resolver),
+                    is_string($default) && $default !== '' ? $default : null,
+                );
+            } catch (InvalidArgumentException $invalid) {
+                throw FirebaseException::configuration('passkey.firebase.account_name.default: '.$invalid->getMessage(), $invalid);
+            }
+        });
 
         $this->app->singleton(AuthHub::class, static fn (Application $app): AuthHub => new AuthHub(
             $app->make(FirebasePasskeys::class),
@@ -211,7 +252,18 @@ final class PasskeyServiceProvider extends ServiceProvider
             array_values(array_map('strval', (array) self::config($app)->get('passkey.firebase.cors_origins'))),
             new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
+            handoff: self::config($app)->get('passkey.handoff.enabled') === true,
         ));
+    }
+
+    /**
+     * A switch that is on by default: a configuration without the key (published before the key
+     * existed) keeps the default, and any value other than true switches it off, so that a typing
+     * error in a restriction restricts.
+     */
+    private static function switchedOn(mixed $value): bool
+    {
+        return $value === null || $value === true;
     }
 
     private static function projectId(Application $app): string

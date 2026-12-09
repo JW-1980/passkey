@@ -30,6 +30,7 @@ final class AuthHub
     /**
      * @param  list<string>  $allowedOrigins  Web origins (`https://host[:port]`) whose pages may call the hub.
      * @param  array<string, mixed>  $wellKnown  Path (`/.well-known/…`) → JSON document to serve.
+     * @param  bool  $handoff  False: `handoff/authorize` and `handoff/exchange` do not exist (404).
      */
     public function __construct(
         private readonly FirebasePasskeys $passkeys,
@@ -38,6 +39,7 @@ final class AuthHub
         private readonly ?RateLimiter $limiter = null,
         private readonly int $limitPerMinute = 30,
         private readonly array $wellKnown = [],
+        private readonly bool $handoff = true,
     ) {
         if (preg_match('#^(/[A-Za-z0-9_-]+)*$#', $basePath) !== 1) {
             throw new InvalidArgumentException('The base path must look like "/passkey" (or be empty).');
@@ -65,6 +67,10 @@ final class AuthHub
             return null;
         }
         $route = substr($request->path, strlen($prefix));
+        if (! $this->handoff && str_starts_with($route, 'handoff/')) {
+            // Before CORS, the rate limit and the token: a route that is off answers like no route.
+            return self::unknownRoute();
+        }
 
         $origin = $request->header('origin');
         $cors = [];
@@ -116,7 +122,10 @@ final class AuthHub
 
                     return HubResponse::json($this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'))->toArray());
                 case 'register/options':
-                    return HubResponse::json($this->passkeys->beginRegistration($this->identity($request))->toArray());
+                    $identity = $this->identity($request);
+                    [$accountName, $displayName] = self::accountName(self::body($request));
+
+                    return HubResponse::json($this->passkeys->beginRegistration($identity, $accountName, $displayName)->toArray());
                 case 'register/verify':
                     $identity = $this->identity($request);
                     $body = self::body($request);
@@ -162,7 +171,33 @@ final class AuthHub
             }
         }
 
+        return self::unknownRoute();
+    }
+
+    private static function unknownRoute(): HubResponse
+    {
         return HubResponse::json(['error' => ['code' => 'not_found', 'message' => 'Unknown sign-in route.']], 404);
+    }
+
+    /**
+     * The optional `user` object of `register/options`: `{ "name": "…", "displayName": "…" }`.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array{?string, ?string}
+     */
+    private static function accountName(array $body): array
+    {
+        $user = $body['user'] ?? null;
+        if ($user === null) {
+            return [null, null];
+        }
+        $name = is_array($user) ? ($user['name'] ?? null) : null;
+        $displayName = is_array($user) ? ($user['displayName'] ?? null) : null;
+        if (! is_string($name) || ($displayName !== null && ! is_string($displayName))) {
+            throw PasskeyException::invalidRequest("The field 'user' must be an object with a name.");
+        }
+
+        return [$name, $displayName];
     }
 
     private function identity(HubRequest $request): FirebaseIdentity

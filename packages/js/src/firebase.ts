@@ -1,4 +1,4 @@
-import { createPasskeyClient, type HandoffRequest } from './client.js';
+import { createPasskeyClient, type HandoffRequest, type RegisterInput } from './client.js';
 import { PasskeyError } from './errors.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 
@@ -37,7 +37,7 @@ export interface FirebasePasskeys<C> {
    * a `PasskeyError` for which {@link isReauthenticationRequired} is true: re-authenticate with
    * Firebase (or sign in with a passkey) and try again.
    */
-  register(input?: { name?: string }): Promise<PasskeySummary>;
+  register(input?: RegisterInput): Promise<PasskeySummary>;
   list(): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   /** Removes a passkey. Needs a recent sign-in, like {@link register}. */

@@ -31,9 +31,14 @@ Route::get('/', $page('route'));
 // The published copy (vendor:publish --tag=passkey-assets): the page says where the routes are.
 Route::get('/published', $page('published'));
 // Markup (not script) that an attacker could inject, and that must not move the passkey requests:
-// elements named currentScript and cookie, and a <base href> to another site.
+// elements named currentScript and cookie, a <base href> to another site, and (below) a second script tag.
 Route::get('/clobbered', $page('clobbered'));
 Route::get('/rebased', $page('rebased'));
+// The published copy without data-base-url: the script does not guess where the routes are.
+Route::get('/unconfigured', $page('unconfigured'));
+// A second copy of the script tag with a data-base-url on another site, after and before the real one.
+Route::get('/doubled', $page('doubled'));
+Route::get('/preempted', $page('preempted'));
 
 Route::get('/example.js', static fn () => response()->file(__DIR__.'/../resources/js/example.js', [
     'Content-Type' => 'text/javascript; charset=utf-8',

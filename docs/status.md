@@ -41,6 +41,66 @@ Firebase-hub mode in a browser (the route in that mode is covered by PHPUnit onl
 MariaDB, Windows, and a build of the script on a second machine (the reproducibility of the bytes
 was only checked by rebuilding on this one).
 
+### 9 December 2026, later: library requirements from a consumer's security review
+
+Same machine. Not released and not committed by the author: the working tree after the P3 work
+above. Built: L1 (the JavaScript package installs from git without a build script), L7 (the name
+in the passkey prompt in Firebase mode), L8 (the handoff switch counts in Firebase mode), L10
+(registration can be switched off), L11 (Firebase mode does not derive the relying party from
+`APP_URL`), L13 (a refused sign-in names the chosen passkey, client-side), and four points of an
+independent review of the drop-in script: R1 (a second, injected script tag), R2 (the callback
+path of `denyHandoffUrl`), R4 (redirects), R7 (plain `http` base URLs).
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit, all suites on **Laravel 13.46** with Testbench 11.3.1, SQLite: 248 tests, 1272 assertions; 2 skipped (emulator tests, `FIREBASE_AUTH_EMULATOR_HOST` not set). 28 are new: `FirebaseConfigurationTest` (15), `RegistrationSwitchTest` (4), 8 in `AuthHubTest`, 1 in `PasskeyServerTest` | passed |
+| `packages/php` | Pint `--test` | clean |
+| `packages/php` | PHPStan level 8 with the project's `phpstan.neon`, but **not with the usual phar**: PHPStan 2.1.55 from the development tools of a dependency in an older copy of the tree, which also loads rule sets this project does not use (`ergebnis`, type coverage, strict rules). Every message came from those extra rule sets; none from PHPStan's own level 8 rules | no level 8 errors; to repeat with the project's own phar |
+| `packages/js` | TypeScript 5.9.3 strict; Vitest 3.2.7: 162 tests in 6 files (21 more than before, in `client.test.ts`, `dropin.test.ts`, `handoff.test.ts`); one of them drives the real `fetch` of Node against a local server that redirects | passed |
+| `packages/js` | `npm run build` and the new `npm run check:dist`: the committed-to-be `packages/js/dist` (22 files) equals a fresh build, the manifest has no install-time script, no runtime dependency has one, git does not ignore `dist` | passed |
+| `packages/js` | `npm run check:dropin`: `packages/php/resources/dist/passkey.js` (18 511 bytes, esbuild 0.25.12) equals a fresh build; `build:example`, `build:firebase-example` | passed |
+| Installing | In a scratch git repository holding `packages/js` with `dist` committed: `pnpm add --ignore-scripts "git+file://…#path:/packages/js"` (pnpm 10.28.0) and `npm install --ignore-scripts` of the `npm pack` tarball (23 files); the package and its subpaths (`/handoff`, `/browser`) then import in Node 22 | passed |
+| End to end | `e2e/dropin.e2e.mjs`, 12 tests (3 new: the published copy without `data-base-url` on its own page, a second injected script tag after the real one, and one before it; the refused sign-in now also checks `credentialId`) | passed |
+| End to end | `e2e/passkey.e2e.mjs`, 9 tests, with the rebuilt example bundle | passed |
+| Deliberate defects | 31, each restored afterwards. PHP (14): the registration switch ignored in the core, checked after the recency check, on for any value but `false`; the handoff switch ignored in the hub and in the provider; the relying-party ID and the origins taken from `APP_URL`; a request name taken without the setting; `@` let through in a client name and in resolver or token text; a fallback to the e-mail address; the length bound raised; the character bound dropped; the e-mail switch ignored by the provider. JavaScript (9 in Vitest, 3 in the browser): the credential ID not attached or passed on unchecked; redirects followed; the callback path unchecked; a foreign `data-base-url` accepted; the global replaceable; `http` on any host; the account name not sent. L1 (5): a `prepare` and a `postinstall` script, an edited `dist`, the `.gitignore` exception removed, a source change without a rebuild | 30 made a test or check fail. One did not: with the path pattern of `denyHandoffUrl` intact, removing the second check (the host of the built address) changes no behaviour; it is a second line behind the pattern |
+
+**What the defects found in the new work itself.** The first version of `check:dist` did not notice
+the removed `.gitignore` exception (`git check-ignore -q` only accepts one path and failed
+silently); fixed, and the defect is now caught.
+
+**Behaviour that changed for existing deployments.**
+
+- *Firebase hub, handoff:* `handoff/authorize` and `handoff/exchange` now answer `404` unless
+  `passkey.handoff.enabled` is `true`. Before, a hub always served them. A hub that uses the
+  desktop handoff must set `PASSKEY_HANDOFF=true`.
+- *Firebase hub, relying party:* without `PASSKEY_RP_ID` and `PASSKEY_ORIGINS` (or an Android app)
+  every hub route answers `500 configuration`. Before, both came from `APP_URL`. Session mode is
+  unchanged.
+- *Drop-in script:* a `data-base-url` on another origin is refused (use `Passkey.configure` from
+  page script); `window.Passkey` is installed once and loading the script twice no longer replaces
+  it; a base URL with plain `http` is only accepted on a loopback host or the page's own origin;
+  `denyHandoffUrl` throws for a callback path outside `[A-Za-z0-9/_-]` and for a request with an
+  invalid port or state.
+- *JavaScript client:* requests are sent with `redirect: 'error'`; a passkey route behind a
+  redirect now fails with `network`.
+- Everything else keeps its default: registration allowed, the e-mail address as the name in the
+  prompt, no name taken from the request.
+
+Not executed in this round: Laravel 12; MySQL and MariaDB; the Firebase emulator (the 2 PHP
+emulator tests and `e2e/firebase.e2e.mjs`, so the new hub settings ran against the test's own keys
+only); the drop-in script in Firebase-hub mode in a browser; browsers other than Chromium; a real
+authenticator (so what an authenticator shows for an application-supplied name, and how it
+truncates 64 characters, was never seen); `PublicKeyCredential.signalUnknownCredential` with the
+credential ID of a refused sign-in; `pnpm add` from GitHub itself and with a pinned commit next to
+`#path:` (only a local git repository ran); npm installing from git (npm has no subdirectory form;
+not possible, see `integration.md`); Windows (the `dist` check relies on `newLine: lf` and
+`.gitattributes`, not run there); the Rust, Tauri and Android checks (other work in the same tree);
+`tools/verify.sh` as a whole. The Rust client and the Tauri plugin do not yet send the account
+name (L7) or report the credential ID of a refused sign-in (L13). `packages/js/dist` was built from
+the tree as it stood, including `tauri.ts` and `bridge.ts` that other work was still changing: it
+must be rebuilt (`npm run build`) when that work is done, or `check:dist` fails. No independent
+review of this round has run yet.
+
 ## Executed on 27 November 2026 (before v0.1.1)
 
 Machine: Windows x64, PHP 8.5.3, Node 24.14.0.
@@ -147,7 +207,10 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 
 | Point | Severity | Status |
 |---|---|---|
-| The JavaScript and Android packages are not published to a registry; consumers install from a checkout | LOW | REPORTED |
+| The JavaScript and Android packages are not published to a registry; consumers install from a checkout, or (JavaScript, since 9 December) from git with pnpm's `#path:` form: `dist` is committed and nothing is built at install | LOW | REPORTED |
+| The Rust client (`packages/client`) and the Tauri plugin cannot send the account name of L7 and do not report the credential ID of a refused sign-in (L13) | LOW | REPORTED |
+| Firebase hub: a registration that began with a name keeps it for the ceremony's lifetime even when the deployment's name settings change in between (at most `ceremony_ttl`, 300 s) | INFORMATIONAL | REPORTED |
+| An injected script tag that runs before the real one leaves `window.Passkey` without a base URL (denial of service, nothing leaves the site) | LOW | REPORTED |
 | The passkey limit per account can be exceeded by one under two simultaneous registrations | LOW | REPORTED |
 | No attestation verification (no restriction to authenticator models) | INFORMATIONAL | REPORTED |
 | No Swift helper; iOS goes through `react-native-passkey` only | INFORMATIONAL | REPORTED |

@@ -22,8 +22,24 @@ checkout use `{ "type": "path", "url": "../passkey" }`. Then `composer require j
 (the first stable tag is **`v0.1.0`** on `main`; Composer reads the tag through the `vcs` repository).
 To follow unreleased work, require `dev-main` instead of a version.
 
-**JavaScript** — `npm install ../passkey/packages/js` (run `npm run build` there first), or add it
-as a workspace package.
+**JavaScript** — the built package (`packages/js/dist`) is committed and the package has no
+`prepare`, `install` or `postinstall` script, so it installs straight from git with dependency
+build scripts switched off. The manifest sits in a subdirectory, which pnpm can address:
+
+```sh
+pnpm add "git+https://github.com/JW-1980/passkey.git#path:/packages/js"
+```
+
+(The `#path:` form was run against a local git repository, with `--ignore-scripts`; pinning a
+commit or tag next to the path follows pnpm's documentation and was not run here.)
+
+npm has no form for a subdirectory of a git repository: install from a checkout
+(`npm install ../passkey/packages/js`) or from the tarball of `npm pack` there, or add it as a
+workspace package. No build step is needed in either case. Its only runtime dependency is
+`@simplewebauthn/browser`, which has no install script either. `npm run check:dist` (part of
+`tools/verify.sh`) fails when the committed `dist` is not a fresh build of `src`, when the
+manifest gains an install-time script, or when git would ignore `dist`; after a change in `src`
+run `npm run build` and commit `dist` with it.
 
 **Rust** — `passkey-desktop = { git = "https://github.com/JW-1980/passkey" }` or a `path` dependency.
 
@@ -59,6 +75,43 @@ final class ContinueWithSecondFactor implements \Jw1980\Passkey\Laravel\Contract
 
 Listen to `PasskeyRegistered`, `PasskeyAuthenticated`, `PasskeyDeleted` and `PasskeyRejected` for
 the audit log.
+
+**Switching registration off.** `passkey.registration.enabled` (`PASSKEY_REGISTRATION=false`)
+makes `register/options` and `register/verify` answer `403` with the code `registration_disabled`,
+in session mode and in Firebase mode, for deployments that must not let a session add a passkey
+until a stronger proof exists. A registration that had begun does not finish. Signing in with,
+listing, renaming and removing existing passkeys keeps working. Only `true` (or a configuration
+file without the key) allows registration; any other value switches it off.
+
+### Laravel as the Firebase hub
+
+`PASSKEY_FIREBASE=true` with `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS` turns the routes into
+the auth hub of [`functional-design.md`](functional-design.md). What differs from session mode:
+
+- **The relying party is stated, never derived.** Set `PASSKEY_RP_ID` and `PASSKEY_ORIGINS` (or
+  configure an Android app, whose origin then is the only one). In this mode the library does not
+  fall back to the host of `APP_URL` or to `APP_URL` as the only origin: with either one empty,
+  every hub route (and `/.well-known/webauthn`) answers `500` with the code `configuration`, and
+  the server log names the missing setting. The rule also holds when the application resolves the
+  hub's classes itself with `passkey.routes.enabled` off. Session mode keeps the `APP_URL` default.
+- **The desktop handoff is off unless enabled.** `passkey.handoff.enabled` (`PASSKEY_HANDOFF=true`)
+  counts in this mode too; without it `handoff/authorize` and `handoff/exchange` answer `404`.
+  No `completer` is needed: the answer is a Firebase custom token. *Before this setting counted, a
+  hub always served both routes; a hub that uses the handoff must now enable it.* A hub built on
+  `AuthHub` without Laravel passes `handoff: false` to its constructor to get the same.
+- **What the passkey prompt shows** (`passkey.firebase.account_name`). The authenticator stores a
+  name with every passkey and shows it in its picker. By default that is the e-mail address of the
+  ID token (else its name, else the uid), as before. The application can supply it instead:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `from_request` (`PASSKEY_FIREBASE_NAME_FROM_REQUEST`) | `false` | Take `user.name` / `user.displayName` from the body of `register/options` (`Passkey.register({ user: { name, displayName } })`). Bounded by the server: 1–64 letters, digits, spaces and `.,'_()&+@-`; otherwise `invalid_request` |
+  | `resolver` | `null` | A class implementing `Jw1980\Passkey\Firebase\ResolvesAccountName`: the name from the application's own data. Its text is cleaned to the same alphabet and length |
+  | `email` (`PASSKEY_FIREBASE_NAME_EMAIL`) | `true` | With `false` the e-mail address is never used and no source may supply a name with an `@`: after the request and the resolver come the token's `name` claim and `default`, and then the registration is refused with `account_name_required`. Any value other than `true` excludes the address |
+  | `default` (`PASSKEY_FIREBASE_NAME_DEFAULT`) | `null` | A fixed text for accounts without a name when `email` is `false`, for example the product name |
+
+  The name only matters at registration; it is not stored at the hub beyond the pending ceremony.
+  Passkeys registered earlier keep the name their authenticator stored.
 
 ### PHP without a framework
 
@@ -100,10 +153,12 @@ document.getElementById('sign-in').addEventListener('click', async () => {
 document.getElementById('add').addEventListener('click', () => Passkey.register({ name: 'Laptop' }));
 ```
 
-**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`, `register({ name? })`,
+**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`, `register({ name?, user? })`,
 `signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(id)`, for the desktop handoff page
 `handoffRequest()` (the request in the page address, or `null`), `authorizeHandoff(request?)` and
-`denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given),
+`denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given;
+`callbackPath` defaults to `/callback` and must equal the server's `passkey.handoff.callback_path`
+and the path the desktop app listens on: letters, digits, `/`, `_` and `-` only),
 `isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials? })`, the read-only `baseUrl` and
 the `PasskeyError` class. Everything that can fail rejects with a `PasskeyError` with one of the nine
 codes; the script shows no text and touches no element of the page.
@@ -118,16 +173,24 @@ codes; the script shows no text and touches no element of the page.
 The script only derives the base URL from its own address when it is named `client.js` **and** was
 loaded from the page's own origin. In every other case it does not guess; the page says where the
 routes are, on the tag or in code, and until then every server call rejects with code `unknown`
-and a message that names the fix:
+and a message that names the fix. On the tag, only for routes on the page's own origin:
 
 ```blade
 <script src="{{ asset('vendor/passkey/passkey.js') }}" data-base-url="{{ url('passkey') }}" defer></script>
 ```
 
+A `data-base-url` on another origin is refused. Routes on another origin (a central hub) are named
+in the page's own script, because a tag is markup and markup can be injected:
+
 ```js
 Passkey.configure({ baseUrl: 'https://login.example/passkey', credentials: 'omit',
                     headers: async () => ({ Authorization: `Bearer ${await idToken()}` }) });
 ```
+
+A base URL is `https`, or `http` on a loopback host or on the page's own origin (development).
+
+`window.Passkey` is installed once and cannot be reassigned or redefined. Loading the script a
+second time, from whatever tag, changes nothing: the first copy that ran stays, with its base URL.
 
 `headers` (an object, or a function called per request) replaces the CSRF header; `null` brings it
 back. Use `configure` for a token API and for Firebase-hub mode (`PASSKEY_FIREBASE=true`: the hub
@@ -138,10 +201,25 @@ the script route is served in that mode too).
 through a bundler: it finds its own tag through `document.currentScript`. Applications with a
 bundler import `@jw-1980/passkey` instead.
 
-**Content-Security-Policy.** The script has no inline handlers and uses no `eval`; it works under
-`script-src 'self'`. Its requests need `connect-src 'self'` (or the origin of the base URL). Set
-`base-uri 'none'` or `'self'` as well: the script refuses to follow a `<base href>` that points
-its address to another site, but the rest of the page has no such protection.
+**Content-Security-Policy (required).** A page that loads the script must send a
+`Content-Security-Policy` with `connect-src` limited to `'self'` (plus the origin of the base URL
+when the routes live elsewhere) and `script-src` without `'unsafe-inline'`. This is a requirement
+of the integration, not advice: the script takes nothing from injected markup (a second tag, a
+foreign `data-base-url`, a `<base href>`, elements named `currentScript` or `cookie`), but
+`Passkey.configure` is open to any script that runs in the page, and only the policy keeps an
+injected script from running and a passkey answer from leaving for another site. The script has no
+inline handlers and uses no `eval`; it works under `script-src 'self'`. Set `base-uri 'none'` or
+`'self'` as well: the script refuses to follow a `<base href>` that points its address to another
+site, but the rest of the page has no such protection.
+
+**A refused sign-in names the passkey.** When `signIn()` fails at the server after the person chose
+a passkey, the `PasskeyError` has `credentialId` (the passkey's ID, as in `list()`), next to
+`serverCode: 'invalid_passkey'`. The server's answer is unchanged; the ID comes from the
+authenticator. Use it to say which passkey was refused, or to tell the authenticator that the
+server no longer knows it (`PublicKeyCredential.signalUnknownCredential`).
+
+**Redirects are not followed.** Every request is sent with `redirect: 'error'`; a server or proxy
+that redirects a passkey route makes the call fail with the code `network`.
 
 **Caching.** The route answers `Cache-Control: public, max-age=3600` with a strong `ETag` (the
 SHA-256 of the file) and `304` for a matching `If-None-Match`, so a new package version reaches

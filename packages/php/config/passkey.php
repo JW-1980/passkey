@@ -34,6 +34,17 @@ return [
 
     'max_passkeys' => 10,
 
+    /*
+    | Whether new passkeys may be registered. With false, `register/options` and `register/verify`
+    | refuse with the error code `registration_disabled` (HTTP 403), in session mode and in Firebase
+    | mode; signing in with, renaming and removing the passkeys that exist keeps working. For
+    | deployments that must not let a session add a passkey until a stronger proof exists. Any
+    | value other than true switches registration off.
+    */
+    'registration' => [
+        'enabled' => env('PASSKEY_REGISTRATION', true),
+    ],
+
     /* Database connection (null: the default) and table names, without the connection's prefix. */
     'connection' => null,
     'tables' => [
@@ -94,9 +105,11 @@ return [
     /*
     | Desktop sign-in through the system browser. Needs a `completer` (a class implementing
     | Jw1980\Passkey\Laravel\Contracts\CompletesHandoff) that issues the desktop app's session.
+    | In Firebase mode no completer is needed (the answer is a Firebase custom token), but `enabled`
+    | counts there too: with false, `handoff/authorize` and `handoff/exchange` answer 404.
     */
     'handoff' => [
-        'enabled' => false,
+        'enabled' => (bool) env('PASSKEY_HANDOFF', false),
         'completer' => null,
         'callback_path' => '/callback',
         'code_ttl' => 60,
@@ -112,6 +125,10 @@ return [
     | `credentials` is the path of the service account JSON (outside the web root). With
     | `emulator_host` (host:port of the Firebase Auth emulator) and a "demo-" project, no credentials
     | are needed and unsigned emulator tokens are accepted; that combination cannot reach production.
+    |
+    | Firebase mode does not derive the relying party from APP_URL: `relying_party.id`
+    | (PASSKEY_RP_ID) and `relying_party.origins` (PASSKEY_ORIGINS, or an Android app) must be set,
+    | otherwise every hub route answers the error code `configuration` (HTTP 500).
     */
     'firebase' => [
         'enabled' => (bool) env('PASSKEY_FIREBASE', false),
@@ -129,6 +146,21 @@ return [
         | must be in a directory only this application can write: the file is a trust anchor.
         */
         'key_cache' => env('FIREBASE_KEY_CACHE'),
+        /*
+        | What the passkey prompt shows for the account (`user.name`, `user.displayName`); the
+        | authenticator stores it with the passkey. Sources in order: the name the client sends
+        | with `register/options` (`from_request`), the `resolver` (a class implementing
+        | Jw1980\Passkey\Firebase\ResolvesAccountName), then the ID token: its e-mail address,
+        | else its name, else the uid. With `email` false the e-mail address is never used and no
+        | name may hold an `@`: the token's name, else `default` (a fixed text), else the
+        | registration is refused with `account_name_required`. Names are at most 64 characters.
+        */
+        'account_name' => [
+            'email' => env('PASSKEY_FIREBASE_NAME_EMAIL', true),
+            'from_request' => (bool) env('PASSKEY_FIREBASE_NAME_FROM_REQUEST', false),
+            'resolver' => null,
+            'default' => env('PASSKEY_FIREBASE_NAME_DEFAULT'),
+        ],
         'middleware' => [],
     ],
 ];

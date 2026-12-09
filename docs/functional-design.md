@@ -312,6 +312,13 @@ for a passkey assertion or a Firebase re-authentication inside the registration 
 `{"error":{"code":"unauthenticated",…}}`. Not recent enough where required: `403`
 `{"error":{"code":"reauthentication_required",…}}`.
 
+Registration switched off by the deployment: `403` `{"error":{"code":"registration_disabled",…}}`
+on `register/options` and `register/verify`, checked before the recency of the sign-in.
+
+`register/options` may carry `{ "user": { "name", "displayName" } }` when the hub takes the name
+for the passkey prompt from the request; see `docs/protocol.md` for its bounds and for
+`account_name_required`.
+
 ### 9.2 Answers that carry a custom token
 
 `login/verify` and `handoff/exchange` answer `200`, `Cache-Control: no-store`:
@@ -348,7 +355,11 @@ address or name is stored at the hub. Properties store the uid in their own user
 | Firebase project ID | hub, every verifier | — (required) |
 | Firebase Web API key | clients only (not a secret: it identifies the project) | — |
 | Service account JSON | hub only (file path or variable) | — (required at the hub) |
-| Relying-party ID, name, origins, related origins | hub | from the application URL |
+| Relying-party ID and origins | hub | — (required: the Laravel hub does not derive them from the application URL and answers `configuration` without them) |
+| Relying-party name, related origins | hub | the application name; none |
+| Desktop handoff (`passkey.handoff.enabled`) | hub | off: `handoff/authorize` and `handoff/exchange` answer `404` |
+| Registration (`passkey.registration.enabled`) | hub | on; off answers `registration_disabled` |
+| Name in the passkey prompt (`passkey.firebase.account_name`) | hub | the e-mail address of the ID token; can come from the request or a resolver, and the e-mail address can be excluded (`docs/integration.md`) |
 | Recent sign-in window | hub | 600 s |
 | Custom token lifetime | hub | 300 s |
 | Max passkeys per user | hub | 10 |

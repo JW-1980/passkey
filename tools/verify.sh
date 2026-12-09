@@ -41,6 +41,10 @@ fi
 if [[ -d packages/js/node_modules ]]; then
     run "js: types" packages/js npm run -s typecheck
     run "js: tests" packages/js npm test --silent
+    # dist is committed (the package is installed from git without a build step); it must equal a
+    # fresh build, and the package must have no install-time script. Before "js: build", which
+    # rewrites dist.
+    run "js: committed dist is current" packages/js npm run -s check:dist
     run "js: build" packages/js npm run -s build
     run "js: example bundle" packages/js npm run -s build:example
     run "js: firebase example bundle" packages/js npm run -s build:firebase-example

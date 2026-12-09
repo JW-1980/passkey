@@ -21,6 +21,8 @@ Every refusal has an HTTP status and this body:
 | `too_many_passkeys` | 409 | The account has the maximum number of passkeys |
 | `not_found` | 404 | The account has no such passkey |
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
+| `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
+| `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
 
 `message` is English and written for people, but applications with another interface language
 should show their own text per `code`.
@@ -32,6 +34,28 @@ should show their own text per `code`.
 ```json
 { "ceremony": "<id>", "publicKey": { "rp": {}, "user": {}, "challenge": "…", "…": "…" } }
 ```
+
+The request has no body, with one exception. In Firebase mode a deployment can let the application
+name the account in the passkey prompt (`publicKey.user.name` and `.displayName`, which the
+authenticator stores with the passkey and shows in its picker):
+
+```json
+{ "user": { "name": "ann-42", "displayName": "Ann de Vries" } }
+```
+
+`displayName` is optional (default: the name). Each is 1 to 64 characters out of letters, digits,
+spaces and `.,'_()&+@-`, without a space at either end; with the e-mail address excluded by the
+deployment also without `@`. Anything else, and a `user` sent to a server that does not take the
+name from the request (the default, and every session-mode server), answers `invalid_request`. The
+name is fixed for the ceremony when it begins; `register/verify` does not take one.
+
+Where the name comes from when the request has none is the server's setting: by default the e-mail
+address of the Firebase ID token (else its name, else the uid). A deployment that excludes the
+e-mail address uses the application's resolver, the token's name or a fixed text, and answers
+`account_name_required` when none of them has a name; it never falls back to the address.
+
+A deployment can switch registration off; both registration routes then answer
+`registration_disabled` (403) to a signed-in caller, and everything else keeps working.
 
 `POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop" }`
 (`name` optional, 1–100 characters) → `201`
@@ -73,6 +97,20 @@ someone already signed in, it lists that account's passkeys and only those are a
 
 The server builds the loopback address itself; a client cannot supply a redirect address. The code
 is single-use (also after a failed exchange) and lives 60 seconds by default.
+
+Both routes exist only when the deployment has the handoff enabled (`passkey.handoff.enabled` in
+Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
+
+## Clients
+
+- **No redirects.** A client never follows a redirect of these routes: the JavaScript client sends
+  every request with `redirect: "error"` and reports a redirect as `network`, as the Rust client does.
+- **Base URL.** `https`, or `http` on a loopback host (`localhost`, `127.0.0.1`, `[::1]`); in a
+  browser also a path on the page's own origin.
+- **Which passkey was refused.** `invalid_passkey` says nothing about the passkey, on purpose. The
+  client knows which one the person chose, because the authenticator's answer holds its credential
+  ID; the JavaScript client puts it on the error (`PasskeyError.credentialId`) for every failure of
+  `login/verify`. The server's answer is the same as before.
 
 ## Association files
 

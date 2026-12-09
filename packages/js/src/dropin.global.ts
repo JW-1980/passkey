@@ -1,5 +1,5 @@
 import { browserAuthenticator } from './browser.js';
-import { createDropIn } from './dropin.js';
+import { createDropIn, installGlobal } from './dropin.js';
 import type { DropInScript, PasskeyDropIn } from './dropin.js';
 
 /**
@@ -8,7 +8,8 @@ import type { DropInScript, PasskeyDropIn } from './dropin.js';
  *
  *   <script src="/passkey/client.js" defer></script>
  *
- * It defines `window.Passkey`. It must not be loaded as a module: a module has no
+ * It defines `window.Passkey`, once: the property cannot be reassigned, and loading the script a
+ * second time changes nothing. It must not be loaded as a module: a module has no
  * `document.currentScript`, so the script could not tell where it came from.
  */
 
@@ -40,12 +41,16 @@ function currentScript(): DropInScript | null {
 // `document.currentScript` only exists while the script is being evaluated: read it now.
 const script = currentScript();
 
-window.Passkey = createDropIn({
-  script,
-  pageUrl: () => window.location.href,
-  cookies: () => {
-    const cookies = documentProperty('cookie');
-    return typeof cookies === 'string' ? cookies : '';
-  },
-  authenticator: browserAuthenticator(),
-});
+// Once per page. A second run of this file (another tag, whoever added it) is a no-op: it cannot
+// replace `window.Passkey` or move its base URL.
+installGlobal(window, 'Passkey', () =>
+  createDropIn({
+    script,
+    pageUrl: () => window.location.href,
+    cookies: () => {
+      const cookies = documentProperty('cookie');
+      return typeof cookies === 'string' ? cookies : '';
+    },
+    authenticator: browserAuthenticator(),
+  }),
+);

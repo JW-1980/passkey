@@ -54,6 +54,30 @@ final class PasskeyServerTest extends TestCase
         self::assertSame([], $options['excludeCredentials']);
     }
 
+    public function test_a_server_with_registration_switched_off_refuses_to_begin_and_to_finish(): void
+    {
+        $pending = $this->server->beginRegistration(Fixture::user());
+        $device = $this->fixture->enroll('user-2');
+        $closed = new PasskeyServer(
+            new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]),
+            $this->fixture->credentials, $this->fixture->challenges, Fixture::SECRET,
+            clock: $this->fixture->clock, registrationEnabled: false,
+        );
+        self::assertTrue($this->server->registrationEnabled());
+        self::assertFalse($closed->registrationEnabled());
+
+        $refusal = $this->refused(PasskeyException::REGISTRATION_DISABLED, fn () => $closed->beginRegistration(Fixture::user()));
+        self::assertSame(403, $refusal->httpStatus);
+        $response = (new SoftPasskey)->register($pending->publicKey, Fixture::ORIGIN);
+        $this->refused(PasskeyException::REGISTRATION_DISABLED, fn () => $closed->finishRegistration($pending->id, $response, Fixture::user()));
+        self::assertSame([], $this->fixture->credentials->forUser('user-1'));
+
+        // The refused attempt did not use the ceremony up, and sign-in is not affected.
+        $login = $closed->beginAuthentication();
+        self::assertSame('user-2', $closed->finishAuthentication($login->id, $device->assert($login->publicKey, Fixture::ORIGIN))->userId);
+        self::assertCount(1, [$this->server->finishRegistration($pending->id, $response, Fixture::user())]);
+    }
+
     public function test_the_user_handle_is_opaque_stable_and_per_account(): void
     {
         $first = $this->server->beginRegistration(Fixture::user('user-1'))->publicKey['user']['id'];

@@ -31,7 +31,7 @@ final class Fixture
     public readonly PasskeyServer $server;
 
     /** @param list<string> $origins */
-    public function __construct(array $origins = [self::ORIGIN], int $maxPasskeys = 10)
+    public function __construct(array $origins = [self::ORIGIN], int $maxPasskeys = 10, bool $registrationEnabled = true)
     {
         // PASSKEY_TEST_DSN (with PASSKEY_TEST_USER and PASSKEY_TEST_PASSWORD) runs the same tests on
         // a MySQL or MariaDB server instead of in-memory SQLite. Its passkey tables are dropped.
@@ -59,6 +59,7 @@ final class Fixture
             ceremonyTtlSeconds: 300,
             maxPasskeysPerUser: $maxPasskeys,
             clock: $this->clock,
+            registrationEnabled: $registrationEnabled,
         );
     }
 

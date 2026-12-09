@@ -1,4 +1,5 @@
 import type { HandoffRequest } from './client.js';
+import { PasskeyError } from './errors.js';
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -32,7 +33,42 @@ export function readHandoffRequest(address: string | URL): HandoffRequest | null
   return { challenge: challengeValue, port: portNumber, state: stateValue };
 }
 
-/** The loopback address that tells the desktop app the person declined. */
+/**
+ * The loopback address that tells the desktop app the person declined.
+ *
+ * `callbackPath` must be the path the desktop app listens on, which is also what the server uses
+ * for the approval (`passkey.handoff.callback_path`, default `/callback`). It may hold letters,
+ * digits, `/`, `_` and `-` only, and the port must be the app's own (1024–65535): the address is
+ * built from text and must never leave 127.0.0.1. Anything else throws.
+ */
 export function handoffDeniedUrl(request: HandoffRequest, callbackPath = '/callback'): string {
-  return `http://127.0.0.1:${request.port}${callbackPath}?error=denied&state=${encodeURIComponent(request.state)}`;
+  const port = request?.port;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new PasskeyError('unknown', 'The desktop sign-in request has no valid port.');
+  }
+  if (typeof request.state !== 'string' || !TOKEN.test(request.state)) {
+    throw new PasskeyError('unknown', 'The desktop sign-in request has no valid state.');
+  }
+  if (typeof callbackPath !== 'string' || !/^\/[A-Za-z0-9/_-]*$/.test(callbackPath)) {
+    throw new PasskeyError('unknown', 'The callback path must start with "/" and hold only letters, digits, "/", "_" and "-".');
+  }
+  const address = `http://127.0.0.1:${port}${callbackPath}?error=denied&state=${request.state}`;
+  // Checked once more on the parsed address: what the browser will navigate to is the loopback.
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(address);
+  } catch {
+    parsed = null;
+  }
+  if (
+    parsed === null ||
+    parsed.protocol !== 'http:' ||
+    parsed.hostname !== '127.0.0.1' ||
+    parsed.port !== String(port) ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    throw new PasskeyError('unknown', 'The desktop sign-in address would leave this computer.');
+  }
+  return address;
 }

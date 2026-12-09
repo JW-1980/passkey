@@ -9,12 +9,22 @@
     <img name="currentScript" src="https://attacker.example/passkey/client.js" alt="">
     <form name="cookie"></form>
 @endif
+@if ($variant === 'preempted')
+    {{-- An injected copy of the tag before the real one, pointing the requests at another site. --}}
+    <script src="{{ route('passkey.client') }}" data-base-url="https://attacker.example/passkey" defer></script>
+@endif
 @if ($variant === 'published')
     <script src="{{ asset('vendor/passkey/passkey.js') }}" data-base-url="{{ url('passkey') }}" defer></script>
+@elseif ($variant === 'unconfigured')
+    <script src="{{ asset('vendor/passkey/passkey.js') }}" defer></script>
 @elseif ($variant === 'rebased')
     <script src="{{ route('passkey.client', [], false) }}" defer></script>
 @else
     <script src="{{ route('passkey.client') }}" defer></script>
+@endif
+@if ($variant === 'doubled')
+    {{-- An injected second copy of the tag, after the real one. --}}
+    <script src="{{ route('passkey.client') }}" data-base-url="https://attacker.example/passkey" defer></script>
 @endif
     <script src="{{ url('example.js') }}" defer></script>
 </head>

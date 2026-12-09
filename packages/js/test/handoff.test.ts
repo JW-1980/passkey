@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PasskeyError } from '../src/errors.js';
 import { handoffDeniedUrl, readHandoffRequest } from '../src/handoff.js';
 
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
@@ -42,5 +43,22 @@ describe('handoffDeniedUrl', () => {
   it('points at the loopback callback of the desktop app', () => {
     expect(handoffDeniedUrl(EXPECTED)).toBe(`http://127.0.0.1:51234/callback?error=denied&state=${STATE}`);
     expect(handoffDeniedUrl(EXPECTED, '/terug')).toBe(`http://127.0.0.1:51234/terug?error=denied&state=${STATE}`);
+  });
+
+  it('accepts only a plain path, so the address cannot name another host', () => {
+    for (const path of ['@evil.example/x', '.evil.example/x', '0@evil.example/', '', 'callback', '/x?y=1', '/x#y', '/a b', '/%2e%2e', '/\\evil.example', '/x\n', '/é']) {
+      expect(() => handoffDeniedUrl(EXPECTED, path), JSON.stringify(path)).toThrowError(PasskeyError);
+    }
+    expect(new URL(handoffDeniedUrl(EXPECTED, '/desktop/sign_in-done')).host).toBe('127.0.0.1:51234');
+    expect(new URL(handoffDeniedUrl(EXPECTED, '//evil/x')).host).toBe('127.0.0.1:51234');
+  });
+
+  it('refuses a request whose port or state is not what the desktop app sends', () => {
+    for (const port of [80, 1023, 65536, 51234.5, Number.NaN, '51234@evil.example' as unknown as number]) {
+      expect(() => handoffDeniedUrl({ ...EXPECTED, port }), String(port)).toThrowError(PasskeyError);
+    }
+    for (const state of ['', 'short', `${STATE}&error=none`, `${STATE.slice(0, 42)}#`]) {
+      expect(() => handoffDeniedUrl({ ...EXPECTED, state }), state).toThrowError(PasskeyError);
+    }
   });
 });

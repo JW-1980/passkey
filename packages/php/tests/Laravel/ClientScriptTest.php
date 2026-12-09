@@ -40,7 +40,11 @@ final class ClientScriptTest extends TestCase
         $script = self::script();
 
         self::assertGreaterThan(5000, strlen($script));
-        self::assertStringContainsString('.Passkey=', $script, 'the script must define window.Passkey');
+        // The global is installed once as a fixed property, never by assignment (a second load is a no-op).
+        self::assertMatchesRegularExpression('/\(window,"Passkey",/', $script, 'the script must define window.Passkey');
+        self::assertStringContainsString('writable:!1,configurable:!1', $script);
+        self::assertStringNotContainsString('.Passkey=', $script, 'window.Passkey must not be assigned');
+        self::assertStringContainsString('redirect:"error"', $script);
         self::assertStringContainsString('/login/verify', $script);
         self::assertStringContainsString('X-XSRF-TOKEN', $script);
         // LR-5: nothing in it needs 'unsafe-eval' or 'unsafe-inline'.

@@ -1,5 +1,5 @@
 import { createPasskeyClient, laravelCsrfHeaders } from './client.js';
-import type { HandoffRequest, PasskeyClient } from './client.js';
+import type { HandoffRequest, PasskeyClient, RegisterInput } from './client.js';
 import { isPasskeyError, PasskeyError } from './errors.js';
 import { handoffDeniedUrl, readHandoffRequest } from './handoff.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
@@ -14,7 +14,10 @@ import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 type HeaderSource = () => Record<string, string> | Promise<Record<string, string>>;
 
 export interface DropInConfig {
-  /** Where the passkey routes live: an absolute `http(s)` address, or a path on the page's origin. */
+  /**
+   * Where the passkey routes live: an absolute `https` address (`http` only on a loopback host or
+   * on the page's own origin), or a path on the page's origin.
+   */
   baseUrl?: string;
   /**
    * Headers for every request, as an object or as a function called per request. Replaces the
@@ -29,7 +32,7 @@ export interface DropInConfig {
 export interface DropInScript {
   /** The absolute address the script was loaded from. */
   src: string;
-  /** The `data-base-url` attribute, `null` when absent. */
+  /** The `data-base-url` attribute, `null` when absent. Only an address on the page's origin counts. */
   baseUrl: string | null;
 }
 
@@ -48,7 +51,7 @@ export interface DropInEnvironment {
 export interface PasskeyDropIn {
   isSupported(): Promise<boolean>;
   supportsAutofill(): Promise<boolean>;
-  register(input?: { name?: string }): Promise<PasskeySummary>;
+  register(input?: RegisterInput): Promise<PasskeySummary>;
   signIn<T = unknown>(options?: GetOptions): Promise<T>;
   list(): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
@@ -77,32 +80,7 @@ function configurationError(message: string): PasskeyError {
   return new PasskeyError('unknown', message);
 }
 
-/**
- * Turns a configured base URL into an absolute one without a trailing slash. Only `http(s)`
- * addresses without credentials, query or fragment are accepted; a relative value is resolved
- * against the page address (not against `<base href>`).
- */
-export function resolveBaseUrl(value: string, pageUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(value, pageUrl);
-  } catch {
-    throw configurationError('The passkey base URL is not a valid address.');
-  }
-  if (
-    value.trim() === '' ||
-    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    value.includes('?') ||
-    value.includes('#')
-  ) {
-    throw configurationError('The passkey base URL must be an http(s) address without credentials, query or fragment.');
-  }
-  return url.origin + url.pathname.replace(/\/+$/, '');
-}
+const LOOPBACK: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 function sameOrigin(address: string, pageUrl: string): boolean {
   try {
@@ -113,10 +91,49 @@ function sameOrigin(address: string, pageUrl: string): boolean {
 }
 
 /**
+ * Turns a configured base URL into an absolute one without a trailing slash. Accepted, as by the
+ * Rust client: `https` anywhere, `http` on a loopback host (`localhost`, `127.0.0.1`, `[::1]`),
+ * and a relative value, which is resolved against the page address (not against `<base href>`).
+ * An absolute address on the page's own origin counts as relative, so a site developed over plain
+ * `http` on another host name keeps working for its own routes and for nothing else. No
+ * credentials, query or fragment.
+ */
+export function resolveBaseUrl(value: string, pageUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(value, pageUrl);
+  } catch {
+    throw configurationError('The passkey base URL is not a valid address.');
+  }
+  const secure =
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' && (LOOPBACK.includes(url.hostname.toLowerCase()) || sameOrigin(url.href, pageUrl)));
+  if (
+    value.trim() === '' ||
+    !secure ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    value.includes('?') ||
+    value.includes('#')
+  ) {
+    throw configurationError(
+      'The passkey base URL must be an https address (http only on a loopback host or on the page\'s own origin) without credentials, query or fragment.',
+    );
+  }
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
+/**
  * The base URL a script tag stands for: its `data-base-url` when present, otherwise the directory
- * of the script when it was loaded from the package's route (`…/client.js`) on the page's own
- * origin. Anything else gives no answer, and the page has to say where the routes are:
+ * of the script when it was loaded from the package's route (`…/client.js`). Either way only an
+ * address on the page's own origin: a tag is markup, and markup can be injected. Routes on another
+ * origin are named by page script, with `configure`. Anything else gives no answer, and the page
+ * has to say where the routes are:
  *
+ * - a `data-base-url` on another origin is refused: a tag that injected markup adds (or the
+ *   attribute it adds to the real tag) would otherwise send the sign-in to another server;
  * - a copy under another name (the published `vendor/passkey/passkey.js`, a CDN) says nothing
  *   about the routes;
  * - a script address on another origin is not trusted as a base URL. The address a script element
@@ -128,7 +145,14 @@ export function scriptBaseUrl(script: DropInScript | null, pageUrl: string): str
     return null;
   }
   if (script.baseUrl !== null) {
-    return resolveBaseUrl(script.baseUrl, pageUrl);
+    const stated = resolveBaseUrl(script.baseUrl, pageUrl);
+    if (!sameOrigin(stated, pageUrl)) {
+      throw configurationError(
+        'The data-base-url of the passkey script tag points to another origin than the page and is not used. ' +
+          'Call Passkey.configure({ baseUrl }) from the page script for passkey routes on another origin.',
+      );
+    }
+    return stated;
   }
   let source: URL;
   try {
@@ -146,6 +170,21 @@ export function scriptBaseUrl(script: DropInScript | null, pageUrl: string): str
     );
   }
   return resolveBaseUrl(source.origin + source.pathname.slice(0, -ROUTE_FILE.length), pageUrl);
+}
+
+/**
+ * Installs the global once, as a property that can be neither reassigned nor redefined. Returns
+ * false, without calling `create`, when it is already there: a second copy of the script (a tag
+ * that injected markup adds, with its own attributes) then changes nothing. A value that page
+ * script or a named element put there before the first run is replaced.
+ */
+export function installGlobal<T>(target: object, name: string, create: () => T): boolean {
+  const existing = Object.getOwnPropertyDescriptor(target, name);
+  if (existing !== undefined && existing.configurable === false) {
+    return false;
+  }
+  Object.defineProperty(target, name, { value: create(), writable: false, configurable: false, enumerable: true });
+  return true;
 }
 
 const CREDENTIALS: readonly string[] = ['omit', 'same-origin', 'include'];

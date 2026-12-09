@@ -203,6 +203,7 @@ runs every check that the machine has the tools for and says which ones it skipp
 | PHP static analysis, level 8 | `vendor/bin/phpstan analyse` |
 | PHP style | `vendor/bin/pint --test` |
 | JS types and tests | `cd packages/js && npm run typecheck && npm test` |
+| Committed JS build is current | `cd packages/js && npm run check:dist` (the committed `packages/js/dist` must equal a fresh build, the package must have no install-time script, and git must not ignore `dist`; rebuild with `npm run build`) |
 | Drop-in script is current | `cd packages/js && npm run check:dropin` (the committed `packages/php/resources/dist/passkey.js` must equal a fresh build; rebuild with `npm run build:dropin`) |
 | Rust | `cd packages/desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` |
 | Android | `cd packages/android && gradle testDebugUnitTest assembleRelease` (needs an Android SDK) |

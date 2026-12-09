@@ -8,6 +8,7 @@ interface Call {
   headers: Record<string, string>;
   body: unknown;
   credentials: RequestCredentials | undefined;
+  redirect?: RequestRedirect | undefined;
 }
 
 /** A fetch that answers from a queue and records what was sent. */
@@ -20,6 +21,7 @@ function fakeFetch(answers: (Response | Error)[]): { fetch: typeof fetch; calls:
       headers: init?.headers as Record<string, string>,
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       credentials: init?.credentials,
+      redirect: init?.redirect,
     });
     const answer = answers.shift();
     if (answer === undefined) {
@@ -85,6 +87,25 @@ describe('register', () => {
     expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ATTESTATION, name: 'Laptop' });
     expect(calls[1]?.headers['Content-Type']).toBe('application/json');
     expect(calls[0]?.credentials).toBe('same-origin');
+  });
+
+  it('sends the account name for the passkey prompt with the options request, and only when given', async () => {
+    const { fetch, calls } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: CREATION }),
+      json({ passkey: SUMMARY }, 201),
+      json({ ceremony: 'cer-2', publicKey: CREATION }),
+      json({ passkey: SUMMARY }, 201),
+    ]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await client.register({ name: 'Laptop', user: { name: 'ann-42', displayName: 'Ann de Vries' } });
+    expect(calls[0]?.body).toEqual({ user: { name: 'ann-42', displayName: 'Ann de Vries' } });
+    expect(calls[0]?.headers['Content-Type']).toBe('application/json');
+    expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ATTESTATION, name: 'Laptop' });
+
+    await client.register({ name: 'Phone' });
+    expect(calls[2]?.body).toBeUndefined();
+    expect(calls[2]?.headers).not.toHaveProperty('Content-Type');
   });
 
   it('leaves the name out when none is given', async () => {
@@ -155,6 +176,94 @@ describe('signIn', () => {
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(PasskeyError);
     expect(error).toMatchObject({ code: 'server', status: 401, serverCode: 'invalid_passkey', message: 'This passkey is not valid.' });
+  });
+
+  it('tells which passkey the person chose when the server refuses it', async () => {
+    const refusal = { error: { code: 'invalid_passkey', message: 'This passkey is not valid.' } };
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), json(refusal, 401)]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    const error = await client.signIn().then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect(error).toMatchObject({ code: 'server', status: 401, serverCode: 'invalid_passkey', message: 'This passkey is not valid.', credentialId: 'Y3JlZC1pZA' });
+    // Nothing about it goes to the server beyond the assertion itself, and nothing is asked again.
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ASSERTION });
+  });
+
+  it('keeps the chosen passkey on a verify request that never arrives, with the cause', async () => {
+    const cause = new TypeError('fetch failed');
+    const { fetch } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), cause]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await expect(client.signIn()).rejects.toMatchObject({ code: 'network', credentialId: 'Y3JlZC1pZA', cause });
+  });
+
+  it('names no passkey when none was chosen, or when the authenticator reports no usable ID', async () => {
+    const expired = { error: { code: 'ceremony_expired', message: 'Expired.' } };
+    const refused = { error: { code: 'invalid_passkey', message: 'This passkey is not valid.' } };
+    const first = fakeFetch([json(expired, 400)]);
+    const beforePrompt = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch: first.fetch });
+    const optionsError = await beforePrompt.signIn().then(() => null, (thrown: unknown) => thrown);
+    expect(optionsError).toMatchObject({ code: 'server', serverCode: 'ceremony_expired' });
+    expect((optionsError as PasskeyError).credentialId).toBeUndefined();
+
+    const closed = createPasskeyClient({
+      baseUrl: '/passkey',
+      authenticator: fakeAuthenticator({ get: async () => Promise.reject(new PasskeyError('cancelled', 'closed')) }),
+      fetch: fakeFetch([json({ ceremony: 'c', publicKey: REQUEST })]).fetch,
+    });
+    const cancelled = await closed.signIn().then(() => null, (thrown: unknown) => thrown);
+    expect((cancelled as PasskeyError).code).toBe('cancelled');
+    expect((cancelled as PasskeyError).credentialId).toBeUndefined();
+
+    for (const id of ['', 'not base64url!', '<img src=x>', 'a'.repeat(1401), 7]) {
+      const odd = createPasskeyClient({
+        baseUrl: '/passkey',
+        authenticator: fakeAuthenticator({ get: async () => ({ ...ASSERTION, id: id as string }) }),
+        fetch: fakeFetch([json({ ceremony: 'c', publicKey: REQUEST }), json(refused, 401)]).fetch,
+      });
+      const error = await odd.signIn().then(() => null, (thrown: unknown) => thrown);
+      expect(error).toMatchObject({ code: 'server', serverCode: 'invalid_passkey' });
+      expect((error as PasskeyError).credentialId).toBeUndefined();
+    }
+  });
+
+  it('never follows a redirect: every request says so, and a refused one is a network error', async () => {
+    // What fetch does with `redirect: "error"` when the server answers 3xx: it rejects.
+    const { fetch, calls } = fakeFetch([json({ passkeys: [] }), new TypeError('Failed to fetch')]);
+    const client = createPasskeyClient({ baseUrl: 'https://login.example/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await client.list();
+    await expect(client.list()).rejects.toMatchObject({ code: 'network' });
+    expect(calls.map((call) => call.redirect)).toEqual(['error', 'error']);
+  });
+
+  it('does not reach the address a server redirects to (a real fetch against a local server)', async () => {
+    const { createServer } = await import('node:http');
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      seen.push(`${request.method} ${request.url}`);
+      if (request.url === '/passkey/passkeys') {
+        response.writeHead(307, { Location: '/elsewhere' }).end();
+      } else {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"passkeys":[]}');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      const port = typeof address === 'object' && address !== null ? address.port : 0;
+      const client = createPasskeyClient({ baseUrl: `http://127.0.0.1:${port}/passkey`, authenticator: fakeAuthenticator(), credentials: 'omit' });
+
+      await expect(client.list()).rejects.toMatchObject({ code: 'network' });
+      expect(seen).toEqual(['GET /passkey/passkeys']);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('reports a server error without a JSON body', async () => {

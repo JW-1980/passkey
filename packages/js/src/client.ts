@@ -1,4 +1,5 @@
 import { PasskeyError } from './errors.js';
+import type { PasskeyErrorDetails } from './errors.js';
 import type {
   AuthenticationResponseJSON,
   Authenticator,
@@ -32,14 +33,28 @@ export interface HandoffRequest {
   state: string;
 }
 
+export interface RegisterInput {
+  /** The label of the new passkey in the account's list, such as "Laptop" (1–100 characters). */
+  name?: string;
+  /**
+   * What the passkey prompt and the authenticator's picker show for the account. Sent with
+   * `register/options`; only a server set up to take it accepts it (Firebase mode with
+   * `passkey.firebase.account_name.from_request`), any other refuses with `invalid_request`.
+   * At most 64 letters, digits, spaces and `.,'_()&+@-`.
+   */
+  user?: { name: string; displayName?: string };
+}
+
 export interface PasskeyClient {
   isSupported(): Promise<boolean>;
   supportsAutofill(): Promise<boolean>;
   /** Creates a passkey for the signed-in account and stores it at the server. */
-  register(input?: { name?: string }): Promise<PasskeySummary>;
+  register(input?: RegisterInput): Promise<PasskeySummary>;
   /**
    * Signs in with a passkey. Resolves with the server's own answer to a successful sign-in (what
    * that holds is the app's choice: a redirect, a token, a next step such as a second factor).
+   * When the server refuses after the person chose a passkey, the `PasskeyError` carries that
+   * passkey's `credentialId`.
    */
   signIn<T = unknown>(options?: GetOptions): Promise<T>;
   list(): Promise<PasskeySummary[]>;
@@ -94,6 +109,25 @@ function summary(value: unknown): PasskeySummary {
   throw new PasskeyError('invalid_response', 'The server sent a passkey this client cannot read.');
 }
 
+/** The same error, knowing which passkey the person chose. Anything that is not an ID is left out. */
+function withCredentialId(error: unknown, credentialId: unknown): unknown {
+  if (!(error instanceof PasskeyError) || typeof credentialId !== 'string' || !/^[A-Za-z0-9_-]{1,1400}$/.test(credentialId)) {
+    return error;
+  }
+  const details: PasskeyErrorDetails = { credentialId, cause: error.cause };
+  if (error.status !== undefined) {
+    details.status = error.status;
+  }
+  if (error.serverCode !== undefined) {
+    details.serverCode = error.serverCode;
+  }
+  const known = new PasskeyError(error.code, error.message, details);
+  if (error.stack !== undefined) {
+    known.stack = error.stack;
+  }
+  return known;
+}
+
 export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClient {
   const base = options.baseUrl.replace(/\/+$/, '');
   const { authenticator } = options;
@@ -102,7 +136,9 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
   async function call(method: string, path: string, body?: unknown): Promise<unknown> {
     const doFetch = options.fetch ?? globalThis.fetch;
     const headers: Record<string, string> = { Accept: 'application/json', ...(await options.headers?.()) };
-    const init: RequestInit = { method, headers, credentials, cache: 'no-store' };
+    // A redirect is never followed: it could carry a passkey answer or a bearer token to another
+    // address. `fetch` then rejects, which is reported as `network` (as the Rust client does).
+    const init: RequestInit = { method, headers, credentials, cache: 'no-store', redirect: 'error' };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
@@ -152,7 +188,9 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
 
     async register(input = {}) {
       await requireSupport();
-      const start = ceremonyStart<CreationOptionsJSON>(await call('POST', '/register/options'));
+      const start = ceremonyStart<CreationOptionsJSON>(
+        await call('POST', '/register/options', input.user === undefined ? undefined : { user: input.user }),
+      );
       const credential: RegistrationResponseJSON = await authenticator.create(start.publicKey);
       const body: Record<string, unknown> = { ceremony: start.ceremony, credential };
       if (input.name !== undefined) {
@@ -165,7 +203,11 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
       await requireSupport();
       const start = ceremonyStart<RequestOptionsJSON>(await call('POST', '/login/options'));
       const credential: AuthenticationResponseJSON = await authenticator.get(start.publicKey, getOptions);
-      return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential })) as T;
+      try {
+        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential })) as T;
+      } catch (error) {
+        throw withCredentialId(error, credential.id);
+      }
     },
 
     async list() {

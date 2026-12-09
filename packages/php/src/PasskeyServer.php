@@ -59,6 +59,9 @@ final class PasskeyServer
      * @param  string  $userHandleSecret  At least 32 bytes, kept on the server. The opaque user handle
      *                                    of an account is derived from it. Existing passkeys keep
      *                                    working when it changes, because each one stores its handle.
+     * @param  bool  $registrationEnabled  False refuses every new registration with
+     *                                     `registration_disabled`; signing in with and managing
+     *                                     the passkeys that exist is not affected.
      */
     public function __construct(
         private readonly RelyingParty $relyingParty,
@@ -68,6 +71,7 @@ final class PasskeyServer
         private readonly int $ceremonyTtlSeconds = 300,
         private readonly int $maxPasskeysPerUser = 10,
         ?ClockInterface $clock = null,
+        private readonly bool $registrationEnabled = true,
     ) {
         if (strlen($userHandleSecret) < 32) {
             throw new InvalidArgumentException('The user handle secret must be at least 32 bytes.');
@@ -89,9 +93,15 @@ final class PasskeyServer
         return hash_hmac('sha256', "passkey-user-handle\0".$userId, $this->userHandleSecret);
     }
 
+    public function registrationEnabled(): bool
+    {
+        return $this->registrationEnabled;
+    }
+
     /** Starts registering a passkey for an account that is already signed in. */
     public function beginRegistration(PasskeyUser $user): Ceremony
     {
+        $this->requireRegistration();
         $existing = $this->credentials->forUser($user->id);
         if (count($existing) >= $this->maxPasskeysPerUser) {
             throw PasskeyException::tooManyPasskeys($this->maxPasskeysPerUser);
@@ -131,6 +141,8 @@ final class PasskeyServer
      */
     public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null): StoredPasskey
     {
+        // Checked before the ceremony is read: a registration started before the switch does not finish.
+        $this->requireRegistration();
         $name = self::cleanName($name ?? 'Passkey');
         $state = $this->recall($ceremonyId, 'register');
         if (! hash_equals((string) ($state['userId'] ?? ''), $user->id)) {
@@ -184,6 +196,13 @@ final class PasskeyServer
         $this->credentials->add($passkey);
 
         return $passkey;
+    }
+
+    private function requireRegistration(): void
+    {
+        if (! $this->registrationEnabled) {
+            throw PasskeyException::registrationDisabled();
+        }
     }
 
     /**

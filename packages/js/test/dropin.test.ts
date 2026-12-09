@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDropIn, resolveBaseUrl, scriptBaseUrl } from '../src/dropin.js';
+import { createDropIn, installGlobal, resolveBaseUrl, scriptBaseUrl } from '../src/dropin.js';
 import type { DropInEnvironment, DropInScript } from '../src/dropin.js';
 import { PASSKEY_ERROR_CODES, PasskeyError } from '../src/index.js';
 import type { Authenticator } from '../src/index.js';
@@ -102,18 +102,51 @@ describe('scriptBaseUrl', () => {
     expect(scriptBaseUrl(null, PAGE)).toBeNull();
   });
 
-  it('lets data-base-url win, resolved against the page address', () => {
+  it('lets a data-base-url on the page origin win, resolved against the page address', () => {
     expect(scriptBaseUrl({ src: 'https://app.example/vendor/passkey/passkey.js', baseUrl: '/passkey/' }, PAGE)).toBe('https://app.example/passkey');
-    expect(scriptBaseUrl({ src: 'https://app.example/passkey/client.js', baseUrl: 'https://login.example/keys' }, PAGE)).toBe('https://login.example/keys');
+    expect(scriptBaseUrl({ src: 'https://cdn.example/passkey.js', baseUrl: 'https://app.example/auth/keys' }, PAGE)).toBe('https://app.example/auth/keys');
+    expect(scriptBaseUrl({ src: 'https://app.example/passkey/client.js', baseUrl: 'keys' }, PAGE)).toBe('https://app.example/account/keys');
+  });
+
+  it('refuses a data-base-url on another origin: a tag is markup, and markup can be injected', () => {
+    for (const baseUrl of [
+      'https://attacker.example/passkey',
+      '//attacker.example/passkey',
+      'https://app.example.attacker.example/passkey',
+      'https://app.example:8443/passkey',
+      'https://login.app.example/passkey',
+      'http://localhost:8000/passkey',
+    ]) {
+      expect(() => scriptBaseUrl({ src: 'https://app.example/passkey/client.js', baseUrl }, PAGE), baseUrl).toThrowError(/another origin/);
+    }
   });
 });
 
 describe('resolveBaseUrl', () => {
-  it('accepts http(s) addresses and paths', () => {
+  it('accepts https addresses, http on a loopback host, and paths', () => {
     expect(resolveBaseUrl('/passkey', PAGE)).toBe('https://app.example/passkey');
     expect(resolveBaseUrl('passkey//', 'https://app.example/')).toBe('https://app.example/passkey');
+    expect(resolveBaseUrl('https://login.example/keys/', PAGE)).toBe('https://login.example/keys');
     expect(resolveBaseUrl('http://localhost:8000/passkey', PAGE)).toBe('http://localhost:8000/passkey');
+    expect(resolveBaseUrl('http://LOCALHOST/passkey', PAGE)).toBe('http://localhost/passkey');
+    expect(resolveBaseUrl('http://127.0.0.1:8000/passkey', PAGE)).toBe('http://127.0.0.1:8000/passkey');
+    expect(resolveBaseUrl('http://[::1]:8000/passkey', PAGE)).toBe('http://[::1]:8000/passkey');
   });
+
+  it('accepts plain http elsewhere only for the page itself (a site developed without TLS)', () => {
+    const page = 'http://myapp.test/account';
+    expect(resolveBaseUrl('/passkey', page)).toBe('http://myapp.test/passkey');
+    expect(resolveBaseUrl('http://myapp.test/passkey', page)).toBe('http://myapp.test/passkey');
+    expect(() => resolveBaseUrl('http://other.test/passkey', page)).toThrowError(/https/);
+    expect(() => resolveBaseUrl('http://myapp.test:8080/passkey', page)).toThrowError(/https/);
+  });
+
+  it.each(['http://login.example/passkey', 'http://127.0.0.1.attacker.example/passkey', 'http://localhost.attacker.example/passkey', 'http://192.168.1.5/passkey', 'http://[::2]/passkey', 'ftp://app.example/passkey'])(
+    'refuses %j from an https page: not https and not loopback',
+    (value) => {
+      expect(() => resolveBaseUrl(value, PAGE)).toThrowError(PasskeyError);
+    },
+  );
 
   it.each(['', '  ', 'javascript:alert(1)', 'data:text/plain,x', 'https://user:secret@app.example/passkey', '/passkey?x=1', '/passkey?', '/passkey#top', 'https://'])(
     'refuses %j',
@@ -194,7 +227,7 @@ describe('createDropIn', () => {
     const { passkey, calls } = dropIn([], { script: { src: ROUTE_SCRIPT.src, baseUrl: 'javascript:alert(1)' } });
 
     expect(passkey.baseUrl).toBeNull();
-    expect((await refusal(() => passkey.signIn())).message).toMatch(/http\(s\)/);
+    expect((await refusal(() => passkey.signIn())).message).toMatch(/must be an https address/);
     expect(calls).toEqual([]);
   });
 
@@ -208,12 +241,34 @@ describe('createDropIn', () => {
     expect(calls).toEqual([]);
   });
 
+  it('sends nothing to the data-base-url of another origin, and says how to configure one', async () => {
+    const { passkey, calls } = dropIn([], { script: { src: ROUTE_SCRIPT.src, baseUrl: 'https://attacker.example/passkey' } });
+
+    expect(passkey.baseUrl).toBeNull();
+    for (const action of [() => passkey.signIn(), () => passkey.register(), () => passkey.list()]) {
+      const error = await refusal(action);
+      expect(error.code).toBe('unknown');
+      expect(error.message).toMatch(/another origin/);
+      expect(error.message).toMatch(/Passkey\.configure/);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('does not send the CSRF token to routes on another origin', async () => {
-    const { passkey, calls } = dropIn([json({ passkeys: [] })], { script: { src: ROUTE_SCRIPT.src, baseUrl: 'https://login.example/passkey' } });
+    const { passkey, calls } = dropIn([json({ passkeys: [] })]);
+    passkey.configure({ baseUrl: 'https://login.example/passkey' });
 
     await passkey.list();
     expect(calls[0]?.url).toBe('https://login.example/passkey/passkeys');
     expect(calls[0]?.headers).not.toHaveProperty('X-XSRF-TOKEN');
+  });
+
+  it('passes the account name for the prompt and the chosen passkey of a refused sign-in through', async () => {
+    const { passkey, calls } = dropIn([json(OPTIONS), json({ passkey: SUMMARY }, 201), json(OPTIONS), json({ error: { code: 'invalid_passkey', message: 'no' } }, 401)]);
+
+    await passkey.register({ user: { name: 'ann-42' } });
+    expect(calls[0]?.body).toEqual({ user: { name: 'ann-42' } });
+    expect(await refusal(() => passkey.signIn())).toMatchObject({ serverCode: 'invalid_passkey', credentialId: ASSERTION.id });
   });
 
   it('configure replaces base URL, headers and credentials', async () => {
@@ -301,5 +356,47 @@ describe('createDropIn', () => {
   it('cannot be modified by the page', () => {
     const { passkey } = dropIn([]);
     expect(Object.isFrozen(passkey)).toBe(true);
+  });
+});
+
+describe('installGlobal', () => {
+  it('installs the global once, as a property that cannot be reassigned or redefined', () => {
+    const target: Record<string, unknown> = {};
+    const first = { name: 'first' };
+
+    expect(installGlobal(target, 'Passkey', () => first)).toBe(true);
+    expect(target.Passkey).toBe(first);
+    expect(Object.getOwnPropertyDescriptor(target, 'Passkey')).toMatchObject({ writable: false, configurable: false });
+    expect(() => {
+      'use strict';
+      target.Passkey = { name: 'other' };
+    }).toThrowError(TypeError);
+    expect(() => Object.defineProperty(target, 'Passkey', { value: 1 })).toThrowError(TypeError);
+    expect(Reflect.deleteProperty(target, 'Passkey')).toBe(false);
+    expect(target.Passkey).toBe(first);
+  });
+
+  it('makes a second load a no-op: the second copy is not even created', () => {
+    const target: Record<string, unknown> = {};
+    let created = 0;
+    const make = (baseUrl: string | null) => () => {
+      created++;
+      return dropIn([], { script: { src: ROUTE_SCRIPT.src, baseUrl } }).passkey;
+    };
+
+    expect(installGlobal(target, 'Passkey', make(null))).toBe(true);
+    const installed = target.Passkey;
+    // What a second, injected tag would do: run the same file with its own attributes.
+    expect(installGlobal(target, 'Passkey', make('/elsewhere'))).toBe(false);
+    expect(target.Passkey).toBe(installed);
+    expect((target.Passkey as { baseUrl: string }).baseUrl).toBe('https://app.example/passkey');
+    expect(created).toBe(1);
+  });
+
+  it('replaces what was there before the script ran', () => {
+    const target: Record<string, unknown> = { Passkey: 'something else' };
+
+    expect(installGlobal(target, 'Passkey', () => 'ours')).toBe(true);
+    expect(target.Passkey).toBe('ours');
   });
 });

@@ -26,6 +26,8 @@ use Jw1980\Passkey\StoredPasskey;
  */
 final class FirebasePasskeys
 {
+    private readonly AccountNames $names;
+
     public function __construct(
         private readonly PasskeyServer $passkeys,
         private readonly HandoffServer $handoff,
@@ -33,7 +35,9 @@ final class FirebasePasskeys
         private readonly IdTokenVerifier $verifier,
         private readonly ?AdminClient $admin = null,
         private readonly int $recentSignInSeconds = 600,
+        ?AccountNames $names = null,
     ) {
+        $this->names = $names ?? new AccountNames;
         if ($recentSignInSeconds < 60 || $recentSignInSeconds > 3600) {
             throw new InvalidArgumentException('The recent sign-in window must be 60 to 3600 seconds.');
         }
@@ -56,19 +60,27 @@ final class FirebasePasskeys
         return $this->verifier->verify($match[1]);
     }
 
-    public function beginRegistration(FirebaseIdentity $identity): Ceremony
+    /**
+     * @param  string|null  $name  The account name the client asks for in the passkey prompt
+     *                             (`user.name`); see {@see AccountNames} for when it is taken.
+     * @param  string|null  $displayName  Likewise `user.displayName`.
+     */
+    public function beginRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null): Ceremony
     {
+        $this->requireRegistration();
         $this->requireRecent($identity);
 
-        return $this->passkeys->beginRegistration(self::user($identity));
+        return $this->passkeys->beginRegistration($this->names->user($identity, $name, $displayName));
     }
 
     /** @param array<array-key, mixed> $credential */
     public function finishRegistration(FirebaseIdentity $identity, string $ceremonyId, array $credential, ?string $name = null): StoredPasskey
     {
+        $this->requireRegistration();
         $this->requireRecent($identity);
 
-        return $this->passkeys->finishRegistration($ceremonyId, $credential, self::user($identity), $name);
+        // The prompt's texts were fixed when the ceremony began; here only the uid counts.
+        return $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name);
     }
 
     public function beginSignIn(): Ceremony
@@ -172,10 +184,11 @@ final class FirebasePasskeys
         }
     }
 
-    private static function user(FirebaseIdentity $identity): PasskeyUser
+    /** Before the recency check, so that nobody is asked to sign in again for something that is off. */
+    private function requireRegistration(): void
     {
-        $label = $identity->label();
-
-        return new PasskeyUser($identity->uid, $label, $identity->name ?? $label);
+        if (! $this->passkeys->registrationEnabled()) {
+            throw PasskeyException::registrationDisabled();
+        }
     }
 }
