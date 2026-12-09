@@ -114,7 +114,10 @@ final class AuthHub
                 case 'login/verify':
                     $body = self::body($request);
 
-                    return HubResponse::json($this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'))->toArray());
+                    $grant = $this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'));
+
+                    // `signal` is additive: input for the browser's signalAllAcceptedCredentials.
+                    return HubResponse::json($grant->toArray() + ['signal' => $this->passkeys->signals($grant->uid)]);
                 case 'register/options':
                     return HubResponse::json($this->passkeys->beginRegistration($this->identity($request))->toArray());
                 case 'register/verify':
@@ -124,7 +127,11 @@ final class AuthHub
                     if ($name !== null && ! is_string($name)) {
                         throw PasskeyException::invalidRequest('The name must be text.');
                     }
-                    $passkey = $this->passkeys->finishRegistration($identity, self::string($body, 'ceremony'), self::object($body, 'credential'), $name);
+                    $proof = $body['proof'] ?? [];
+                    if (! is_array($proof)) {
+                        throw PasskeyException::invalidRequest('The proof must be an object.');
+                    }
+                    $passkey = $this->passkeys->finishRegistration($identity, self::string($body, 'ceremony'), self::object($body, 'credential'), $name, $proof);
 
                     return HubResponse::json(['passkey' => $passkey->toSummary()], 201);
                 case 'handoff/authorize':
@@ -146,7 +153,12 @@ final class AuthHub
         if ($route === 'passkeys' && $method === 'GET') {
             $identity = $this->identity($request);
 
-            return HubResponse::json(['passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity))]);
+            $label = $identity->label();
+
+            return HubResponse::json([
+                'passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity)),
+                'signal' => $this->passkeys->signals($identity->uid) + ['name' => $label, 'displayName' => $identity->name ?? $label],
+            ]);
         }
         if (preg_match('#^passkeys/([A-Za-z0-9_-]{1,1400})$#', $route, $match) === 1) {
             if ($method === 'PATCH') {

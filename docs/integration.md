@@ -85,6 +85,25 @@ if (await passkeys.isSupported()) { showPasskeyButton(); }
 For passkeys in the username field's autofill, give the input `autocomplete="username webauthn"`
 and call `passkeys.signIn({ autofill: true })` when the page loads (check `supportsAutofill()`).
 
+**Signal API.** `browserAuthenticator()` sends WebAuthn signals where the browser supports them:
+after a sign-in and after `remove()` the passkey provider learns which passkeys still exist, and a
+sign-in with a deleted passkey tells the provider to hide it. Call `passkeys.signalAccount()` after
+the account's name or e-mail address changed. Nothing is needed otherwise; unsupported browsers
+are skipped silently. The helpers `signalUnknownCredential`, `signalAllAcceptedCredentials` and
+`signalCurrentUserDetails` are exported from `@jw-1980/passkey/browser` for other flows.
+
+**Adding a passkey with the Firebase hub.** Pass `reauthenticate` to `register()`: it is called when
+the user has no passkey yet and must sign in to Firebase again, and resolves with the new ID token
+(`reauthenticateWithPopup(user, provider)` or `reauthenticateWithCredential(…)`, then
+`user.getIdToken(true)`). A user who has a passkey confirms with it; the client asks for that prompt
+itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, listen to
+`PasskeyRegistered` and `PasskeyDeleted`) to send the security e-mail.
+
+**For the product (not in the library).** Before removing the last passkey, check that another
+sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest
+adding a second passkey or a recovery method. Map `aaguid` to a provider name with a list you keep
+current.
+
 ## 4. Android
 
 **Server.** Set `PASSKEY_ANDROID_PACKAGE` and `PASSKEY_ANDROID_FINGERPRINTS` (the SHA-256

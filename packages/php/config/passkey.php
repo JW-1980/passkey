@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Jw1980\Passkey\Laravel\DefaultUserResolver;
+use Jw1980\Passkey\Laravel\EventNotifier;
 use Jw1980\Passkey\Laravel\SessionLogin;
 
 /** @return list<string> */
@@ -135,6 +136,12 @@ return [
         | must be in a directory only this application can write: the file is a trust anchor.
         */
         'key_cache' => env('FIREBASE_KEY_CACHE'),
+        /*
+        | Told about every added and removed passkey (Jw1980\Passkey\Contracts\PasskeyNotifier). The
+        | default dispatches PasskeyRegistered and PasskeyDeleted: listen to them to send the security
+        | e-mail through a channel independent of the request (NIST SP 800-63B-4 §4.1.2).
+        */
+        'notifier' => EventNotifier::class,
         'middleware' => [],
     ],
 ];

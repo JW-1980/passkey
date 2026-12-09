@@ -39,8 +39,23 @@ preference (default ES256 `-7`, then RS256 `-257`; configurable on the server, s
 registration whose key uses an algorithm that is not in that list answers `invalid_registration`,
 and a sign-in with a passkey whose algorithm the server no longer lists answers `invalid_passkey`.
 
-`POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop" }`
-(`name` optional, 1–100 characters) → `201`
+**Proof before registration (Firebase hub, 0.2.0).** The hub's `register/options` answer carries
+`proof`; the session routes of the Laravel bridge do not.
+
+| `proof.method` | When | The client sends in `register/verify` |
+|---|---|---|
+| `passkey` (with `ceremony` and `publicKey`, WebAuthn request options listing the account's passkeys) | The account has a passkey | `"proof": { "ceremony": "<proof.ceremony>", "credential": <AuthenticationResponseJSON> }` |
+| `reauthentication` | The account has no passkey | `"proof": { "idToken": "<ID token of a Firebase sign-in made after register/options>" }` |
+
+Gather the proof before creating the passkey. A missing, wrong, foreign or too old proof answers
+`403 reauthentication_required`; a confirmation that does not verify answers `401 invalid_passkey`.
+The registration ceremony is used up in both cases. The confirmation ceremony can only serve as
+proof: `login/verify` refuses it with `ceremony_expired`. A client that does not know a `method`
+must stop. When the hub cannot deliver the notification of a new passkey it answers `503
+unavailable` and keeps nothing.
+
+`POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop", "proof": { … } }`
+(`name` optional, 1–100 characters; `proof` as above) → `201`
 
 ```json
 { "passkey": { "id": "<credential id>", "name": "Laptop", "createdAt": "2026-11-20T10:00:00Z",
@@ -64,6 +79,29 @@ someone already signed in, it lists that account's passkeys and only those are a
 `POST login/verify` with `{ "ceremony": "<id>", "credential": <AuthenticationResponseJSON> }` →
 `200` with the application's own answer. The Laravel default signs the session in and answers
 `{ "ok": true }`; an application may answer with a token or a next step instead.
+
+## Signal API (0.2.0, additive)
+
+WebAuthn's Signal API lets a site tell the passkey provider (password manager) which passkeys still
+exist. The server adds what the browser needs; clients that ignore it keep working.
+
+- **After a sign-in**, an answer that is a JSON object (the Laravel answer, the hub's custom-token
+  answer) gains
+  `"signal": { "rpId": "…", "userId": "<user handle, base64url>", "allAcceptedCredentialIds": ["…"] }`
+  for the account that just signed in. An application answer that already has `signal`, or that is
+  not a JSON object, is left alone. The browser passes it to
+  `PublicKeyCredential.signalAllAcceptedCredentials`.
+- **`GET passkeys`** gains `"signal"` with the same fields plus `"name"` and `"displayName"` (what the
+  passkey prompt shows for the account). After deleting a passkey, or after the account's name
+  changed, the browser passes it to `signalAllAcceptedCredentials` and `signalCurrentUserDetails`.
+- **A sign-in with a credential the server does not hold** (never registered, or deleted) answers
+  `invalid_passkey` with `"unknownCredential": true` in `error`. The browser then calls
+  `signalUnknownCredential({ rpId, credentialId })`. This reveals nothing the client did not send:
+  it holds the credential ID itself. Every other failure, including another account's valid passkey
+  during a re-confirmation, has no such field, so a valid passkey is never reported as unknown.
+
+The JavaScript client does all of this itself, feature-detected (Chrome and Edge 132+, Safari 26;
+not Firefox on 9 December 2026); a missing or refused signal never fails the ceremony.
 
 ## Managing passkeys (signed in)
 

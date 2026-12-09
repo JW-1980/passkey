@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Laravel;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
+use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
@@ -63,12 +65,24 @@ final class FirebaseModeTest extends TestCase
 
     public function test_register_with_a_firebase_token_then_sign_in_for_a_custom_token(): void
     {
+        Event::fake([PasskeyRegistered::class]);
         $device = new SoftPasskey;
+        $options = $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk()->json();
+        self::assertSame(['method' => 'reauthentication'], $options['proof']);
+        $response = [
+            'ceremony' => $options['ceremony'],
+            'credential' => $device->register($options['publicKey'], self::ORIGIN),
+        ];
+        // Without proof of a fresh sign-in the passkey is not added, and the ceremony is used up.
+        $this->postJson('/passkey/register/verify', $response, $this->bearer())
+            ->assertForbidden()->assertJsonPath('error.code', 'reauthentication_required');
         $options = $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk()->json();
         $this->postJson('/passkey/register/verify', [
             'ceremony' => $options['ceremony'],
             'credential' => $device->register($options['publicKey'], self::ORIGIN),
+            'proof' => ['idToken' => FirebaseKeys::idToken(time(), ['auth_time' => time()])],
         ], $this->bearer())->assertCreated();
+        Event::assertDispatched(PasskeyRegistered::class, fn (PasskeyRegistered $e): bool => $e->passkey->credentialId === $device->credentialId && $e->proof === 'reauthentication');
 
         $login = $this->postJson('/passkey/login/options')->assertOk()->json();
         $answer = $this->postJson('/passkey/login/verify', [

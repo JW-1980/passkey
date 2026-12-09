@@ -6,6 +6,7 @@ namespace Jw1980\Passkey;
 
 use CBOR\Decoder;
 use CBOR\Normalizable;
+use Closure;
 use Cose\Key\Key;
 use InvalidArgumentException;
 use Jw1980\Passkey\Contracts\ChallengeStore;
@@ -104,8 +105,14 @@ final class PasskeyServer
         return hash_hmac('sha256', "passkey-user-handle\0".$userId, $this->userHandleSecret);
     }
 
-    /** Starts registering a passkey for an account that is already signed in. */
-    public function beginRegistration(PasskeyUser $user): Ceremony
+    /**
+     * Starts registering a passkey for an account that is already signed in.
+     *
+     * @param  array<string, scalar>  $context  Kept with the ceremony and handed to the `$authorize`
+     *                                          check of {@see finishRegistration()}, for example which
+     *                                          proof the caller demands. Never sent to the client.
+     */
+    public function beginRegistration(PasskeyUser $user, array $context = []): Ceremony
     {
         $existing = $this->credentials->forUser($user->id);
         if (count($existing) >= $this->maxPasskeysPerUser) {
@@ -122,6 +129,8 @@ final class PasskeyServer
             'userId' => $user->id,
             'name' => $user->name,
             'displayName' => $user->displayName,
+            'startedAt' => $this->clock->now()->getTimestamp(),
+            'context' => $context,
         ]);
 
         return new Ceremony($id, [
@@ -141,15 +150,25 @@ final class PasskeyServer
     /**
      * Verifies a registration and stores the passkey.
      *
+     * `$authorize` runs after the ceremony is consumed and before anything is verified or stored. It
+     * receives the context given to {@see beginRegistration()} and the start time of the ceremony
+     * (Unix seconds), and refuses by throwing; the ceremony is then used up.
+     *
      * @param  array<array-key, mixed>  $credential  The client's `RegistrationResponseJSON`.
      * @param  PasskeyUser  $user  The signed-in account; must be the one that started.
+     * @param  (Closure(array<string, mixed>, int): void)|null  $authorize  Optional step-up check (see below).
      */
-    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null): StoredPasskey
+    public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?Closure $authorize = null): StoredPasskey
     {
         $name = self::cleanName($name ?? 'Passkey');
         $state = $this->recall($ceremonyId, 'register');
         if (! hash_equals((string) ($state['userId'] ?? ''), $user->id)) {
             throw PasskeyException::ceremonyExpired();
+        }
+        if ($authorize !== null) {
+            $context = is_array($state['context'] ?? null) ? $state['context'] : [];
+            /** @var array<string, mixed> $context */
+            $authorize($context, is_int($state['startedAt'] ?? null) ? $state['startedAt'] : 0);
         }
 
         try {
@@ -215,13 +234,38 @@ final class PasskeyServer
      */
     public function beginAuthentication(?string $userId = null): Ceremony
     {
+        return $this->beginAssertion('login', $userId);
+    }
+
+    /**
+     * Starts a confirmation: the signed-in account proves again, with one of its own passkeys, that
+     * the person is present (a step-up, for example before adding a passkey). Its ceremony can only
+     * be finished by {@see finishConfirmation()}, never by a sign-in, and the reverse.
+     */
+    public function beginConfirmation(string $userId): Ceremony
+    {
+        return $this->beginAssertion('confirm', $userId);
+    }
+
+    /**
+     * Verifies a confirmation for exactly this account and records the use of the passkey.
+     *
+     * @param  array<array-key, mixed>  $credential  The client's `AuthenticationResponseJSON`.
+     */
+    public function finishConfirmation(string $ceremonyId, array $credential, string $userId): AuthenticationResult
+    {
+        return $this->finishAssertion('confirm', $ceremonyId, $credential, $userId);
+    }
+
+    private function beginAssertion(string $purpose, ?string $userId): Ceremony
+    {
         $challenge = random_bytes(32);
         $allowed = $userId === null ? [] : $this->credentials->forUser($userId);
         if ($userId !== null && $allowed === []) {
             throw PasskeyException::invalidPasskey();
         }
         $id = $this->remember([
-            'purpose' => 'login',
+            'purpose' => $purpose,
             'challenge' => Base64Url::encode($challenge),
             'userId' => $userId,
         ]);
@@ -242,8 +286,18 @@ final class PasskeyServer
      */
     public function finishAuthentication(string $ceremonyId, array $credential): AuthenticationResult
     {
-        $state = $this->recall($ceremonyId, 'login');
+        return $this->finishAssertion('login', $ceremonyId, $credential, null);
+    }
+
+    /** @param array<array-key, mixed> $credential */
+    private function finishAssertion(string $purpose, string $ceremonyId, array $credential, ?string $requiredUser): AuthenticationResult
+    {
+        $state = $this->recall($ceremonyId, $purpose);
         $expectedUser = isset($state['userId']) ? (string) $state['userId'] : null;
+        if ($requiredUser !== null && ($expectedUser === null || ! hash_equals($expectedUser, $requiredUser))) {
+            throw PasskeyException::ceremonyExpired();
+        }
+        $unknown = false;
 
         try {
             $public = $this->parse($credential);
@@ -252,6 +306,7 @@ final class PasskeyServer
                 throw new InvalidArgumentException('Not a sign-in response.');
             }
             $stored = $this->credentials->find($public->rawId);
+            $unknown = $stored === null;
             if ($stored === null || ($expectedUser !== null && ! hash_equals($stored->userId, $expectedUser))) {
                 throw new InvalidArgumentException('Unknown passkey.');
             }
@@ -271,7 +326,7 @@ final class PasskeyServer
                 $expectedUser === null ? null : $stored->userHandle,
             );
         } catch (Throwable $failure) {
-            throw PasskeyException::invalidPasskey($failure);
+            throw PasskeyException::invalidPasskey($failure, $unknown);
         }
 
         $now = $this->clock->now();
@@ -289,6 +344,26 @@ final class PasskeyServer
     public function passkeys(string $userId): array
     {
         return $this->credentials->forUser($userId);
+    }
+
+    /**
+     * What a signed-in client needs for WebAuthn's Signal API: the relying-party ID, the account's
+     * user handle (base64url, as the authenticator stores it) and the IDs of every passkey the server
+     * still accepts for the account. Passing it to `signalAllAcceptedCredentials` lets the passkey
+     * provider hide passkeys deleted here. Only for the account itself, never for a guest.
+     *
+     * @return array{rpId: string, userId: string, allAcceptedCredentialIds: list<string>}
+     */
+    public function signals(string $userId): array
+    {
+        $passkeys = $this->credentials->forUser($userId);
+        $handle = $passkeys === [] ? $this->userHandle($userId) : $passkeys[0]->userHandle;
+
+        return [
+            'rpId' => $this->relyingParty->id,
+            'userId' => Base64Url::encode($handle),
+            'allAcceptedCredentialIds' => array_map(static fn (StoredPasskey $p): string => $p->id(), $passkeys),
+        ];
     }
 
     /** @param string $id The credential ID as the client knows it (base64url). */

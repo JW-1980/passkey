@@ -18,6 +18,7 @@ use InvalidArgumentException;
 use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FileKeyCache;
@@ -204,6 +205,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(IdTokenVerifier::class),
             self::config($app)->get('passkey.firebase.check_user_exists') === true ? $app->make(AdminClient::class) : null,
             (int) self::config($app)->get('passkey.firebase.recent_sign_in'),
+            self::notifier($app),
         ));
 
         $this->app->singleton(AuthHub::class, static fn (Application $app): AuthHub => new AuthHub(
@@ -213,6 +215,17 @@ final class PasskeyServiceProvider extends ServiceProvider
             new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
         ));
+    }
+
+    private static function notifier(Application $app): PasskeyNotifier
+    {
+        $class = self::config($app)->get('passkey.firebase.notifier') ?? EventNotifier::class;
+        $notifier = is_string($class) ? $app->make($class) : null;
+        if (! $notifier instanceof PasskeyNotifier) {
+            throw FirebaseException::configuration('passkey.firebase.notifier must name a class implementing '.PasskeyNotifier::class.'.');
+        }
+
+        return $notifier;
     }
 
     private static function projectId(Application $app): string

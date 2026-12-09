@@ -9,7 +9,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Signature, challenge, origin, relying-party hash, flags | `web-auth/webauthn-lib` runs the WebAuthn verification steps; nothing of it is reimplemented here |
 | User verification required | The options ask for it and the server refuses a response without the UV flag, at registration and at sign-in |
 | Phishing resistance | Only exact, listed origins are accepted. Subdomains of a listed origin are **not** accepted unless listed |
-| No account enumeration at sign-in | Sign-in is discoverable-only: no username goes to the server, and every failure answers `invalid_passkey` with the same text |
+| No account enumeration at sign-in | Sign-in is discoverable-only: no username goes to the server, and every failure answers `invalid_passkey` with the same text. The one addition is `unknownCredential: true` when the credential the client sent is not stored (for the Signal API); it says nothing about accounts and only repeats what the client already holds |
 | Replay | A ceremony is deleted when it is read; a response for another challenge fails verification. A ceremony lives 300 s by default and at most 600 s (WebAuthn Level 3 §15.1 recommends 300 to 600 s); a longer configuration is refused at construction |
 | Backup eligibility | The backup-eligible (BE) flag of a passkey may never change; a sign-in that flips it answers `invalid_passkey` (WebAuthn Level 3 §6.1.3, enforced by `webauthn-lib` and covered by a test) |
 | Cross-purpose and cross-account use of a ceremony | The stored state carries its purpose and, for registration, the account; a mismatch answers `ceremony_expired` |
@@ -27,15 +27,26 @@ What the library guarantees, what it leaves to the application, and why.
   biometric or PIN. Whether that replaces a second factor is a product decision. The Laravel bridge
   lets the application answer a verified sign-in itself (`passkey.login`), for example with
   "continue with the second factor".
-- **Who may add a passkey.** The library requires a signed-in account. Whether a session that was
-  opened with a password may add a passkey (and so reach passkey-level assurance) is the
-  application's rule; enforce it with middleware on `register/*`.
+- **Who may add a passkey.** The Firebase hub demands proof inside the request (a confirmation with
+  an existing passkey, or a Firebase sign-in made after the registration started) and reports every
+  new passkey to a `PasskeyNotifier`; send the security e-mail from there. On the Laravel session
+  routes the library only requires a signed-in account: whether a session that was opened with a
+  password may add a passkey is the application's rule; enforce it with middleware on `register/*`
+  (for example a recent `SessionLogin::CONFIRMED_AT`), and send the notification from the
+  `PasskeyRegistered` listener.
 - **Whether the account may sign in at all.** The library verifies the passkey; it does not know
   about blocked, unverified or suspended accounts. Check that where the sign-in is completed
   (`CompletesLogin` in Laravel), and on every request for accounts blocked later.
 - **Recovery.** A person who loses every passkey needs another way in. The library has none on purpose.
-- **Removing the last passkey.** Allowed by the library; block it in the application if a passkey is
-  the only way in.
+- **Removing the last passkey.** Allowed by the library. Before deleting, the application confirms
+  that another sign-in or recovery method remains (OWASP Passkey cheat sheet), and blocks the
+  removal otherwise.
+- **A single-device passkey.** When a new passkey's summary has `synced: false` (backup eligibility
+  0), it lives on one device only. WebAuthn Level 3 §6.1.3 asks the relying party to make sure
+  another authenticator or a recovery process exists; show a hint to add a second passkey or a
+  recovery method after such a registration. The library stores the flag; the hint is UI.
+- **Provider names.** The summary's `aaguid` identifies the passkey provider; mapping it to a name
+  and icon needs an AAGUID list the application keeps current.
 - **Audit log.** The Laravel bridge dispatches `PasskeyRegistered`, `PasskeyAuthenticated`,
   `PasskeyDeleted` and `PasskeyRejected` (with the underlying reason). Write them to the audit log.
 - **CSRF.** The browser routes change state on a cookie session. In Laravel they sit in the `web`
