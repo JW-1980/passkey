@@ -79,6 +79,34 @@ What the library guarantees, what it leaves to the application, and why.
 
 ## Known limits
 
+- **Revocation on every signed-in route (X33).** The Firebase hub asks Firebase (service account,
+  else the Web API key) before every signed-in route and before minting a handoff token, and fails
+  closed (`401`, `503`). Without either credential nothing can be asked and a revoked user's ID
+  token works until it expires (at most one hour); the Laravel provider always has the admin client.
+  The same lookup costs one call to Google per request.
+- **Unverified e-mail accounts (X36).** Firebase allows an account with an unverified e-mail
+  address, and Google documents that a trusted provider that verifies the same address overwrites
+  the unverified account's credentials (pre-account-takeover protection; Identity Platform,
+  "Linking multiple providers to an account",
+  https://docs.cloud.google.com/identity-platform/docs/link-accounts, read 9 December 2026; and
+  Firebase Auth, "Users in Firebase Projects", https://firebase.google.com/docs/auth/users). A
+  passkey in the hub's store is not a Firebase credential and would survive that overwrite, so
+  adding a passkey needs `email_verified` in the ID token (`403 email_not_verified`) when the
+  account has an address. **ONBEKEND:** whether Firebase offers a documented guarantee for phone-only
+  or custom-token accounts without an address (the hub allows them: nothing to claim by address),
+  and the exact Firebase Auth (not Identity Platform) wording of the overwrite rule: the Firebase
+  pages are consistent with it, but no Firebase page states it in the same words.
+- **A failing notifier (P28).** By default a passkey is never stored unannounced: if the
+  `PasskeyNotifier` throws, registration answers `503` and stores nothing. With
+  `passkey.firebase.notifier_failure_blocks_registration = false` the application accepts that a
+  mail outage lets a passkey be added without the holder being told; the failure is logged with
+  the exception class only (no address, uid or message). Revocation and removal notices never
+  blocked anything.
+- **Rate limits (X37).** Besides the per-address limit, the changing routes count per Firebase uid
+  (`passkey.rate_limit_account`, default 10 a minute); the counters live in the application's cache
+  or database, so one uid cannot spread over addresses. Reading `GET passkeys` is limited per
+  address only through the application's own middleware.
+
 - **The credential ID on a refused sign-in is client knowledge.** `PasskeyError.credentialId` is
   what the authenticator reported; the server confirms nothing about it and its `invalid_passkey`
   answer is unchanged. Do not treat it as proof that the passkey exists at the server or not.

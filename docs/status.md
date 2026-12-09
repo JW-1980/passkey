@@ -34,6 +34,14 @@ the PHP suite, PHPStan and the JavaScript and Rust checks were repeated on Windo
 >   from a multi-factor session (`403 second_factor_required`); the holder is notified before the
 >   passkey is stored (`503` and nothing stored when that fails); `revokeAfterRecovery()`;
 >   `check_user_exists` governs only the sign-in lookup.
+> - Audit round X32 to X37 (9 December 2026): passkey custom tokens now count from the assertion
+>   (`effectiveAuthTime()` takes `min(auth_time, login_auth_time)` for `passkey` as for `handoff`);
+>   every signed-in hub route checks revocation, deletion and disabling (`401`, `503` when
+>   unknown), `handoff/exchange` too, and the binding check looks the user up also for a
+>   multi-factor session; adding a passkey needs a verified e-mail address (`403
+>   email_not_verified`, JS `isEmailNotVerified`); changing routes are rate limited per uid
+>   (`passkey.rate_limit_account`) and `register/*` and `handoff/authorize` per address. PHPUnit
+>   and the JS checks are listed in the pull request; PHPStan was not executed.
 > - From PR #3 (merged into this branch on 9 December 2026): one notifier interface,
 >   `Jw1980\Passkey\Contracts\PasskeyNotifier` (`Firebase\PasskeyNotifier` is gone; Laravel's
 >   default `EventNotifier` dispatches events); Firebase-hub registration needs a `proof` (a
