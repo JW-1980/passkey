@@ -174,7 +174,8 @@ test('state-changing requests without the CSRF token are refused', async () => {
   await context.close();
 });
 
-const handoffBinary = join(root, 'packages/desktop/target/debug/examples/handoff');
+// Cargo names the example binary with .exe on Windows.
+const handoffBinary = join(root, 'packages/desktop/target/debug/examples/handoff' + (process.platform === 'win32' ? '.exe' : ''));
 
 const desktopApps = [];
 

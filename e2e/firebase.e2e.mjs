@@ -136,7 +136,8 @@ test('the property backend refuses an ID token of another project', { skip }, as
   assert.equal(session.status, 401);
 });
 
-const desktopBinary = join(root, 'packages/firebase/target/debug/examples/desktop_sign_in');
+// Cargo names the example binary with .exe on Windows.
+const desktopBinary = join(root, 'packages/firebase/target/debug/examples/desktop_sign_in' + (process.platform === 'win32' ? '.exe' : ''));
 
 test('a desktop app signs in through the browser and holds a Firebase session for the same user', { skip: skip || (!existsSync(desktopBinary) && 'build the desktop example first') }, async () => {
   const { context, page } = await visitor();
