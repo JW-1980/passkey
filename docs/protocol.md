@@ -33,6 +33,12 @@ should show their own text per `code`.
 { "ceremony": "<id>", "publicKey": { "rp": {}, "user": {}, "challenge": "…", "…": "…" } }
 ```
 
+`publicKey.pubKeyCredParams` lists the server's accepted signature algorithms in order of
+preference (default ES256 `-7`, then RS256 `-257`; configurable on the server, see
+[`security.md`](security.md#algorithms-and-post-quantum)). Clients pass it on unchanged. A
+registration whose key uses an algorithm that is not in that list answers `invalid_registration`,
+and a sign-in with a passkey whose algorithm the server no longer lists answers `invalid_passkey`.
+
 `POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop" }`
 (`name` optional, 1–100 characters) → `201`
 

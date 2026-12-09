@@ -14,6 +14,8 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
+use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
 use Jw1980\Passkey\Firebase\AdminClient;
@@ -80,6 +82,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             self::userHandleSecret($app),
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
+            algorithms: self::algorithms($app),
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -240,6 +243,30 @@ final class PasskeyServiceProvider extends ServiceProvider
         $prefix = $app->make(DatabaseManager::class)->connection(self::config($app)->get('passkey.connection'))->getTablePrefix();
 
         return $prefix.self::config($app)->get("passkey.tables.{$which}");
+    }
+
+    /**
+     * `passkey.algorithms` as a policy. Numeric strings (from PASSKEY_ALGORITHMS) become integers;
+     * anything else is a configuration error, as is an identifier this runtime cannot verify.
+     */
+    private static function algorithms(Application $app): AlgorithmPolicy
+    {
+        $configured = self::config($app)->get('passkey.algorithms');
+        if (! is_array($configured)) {
+            throw new InvalidArgumentException('passkey.algorithms must be a list of COSE identifiers.');
+        }
+        $identifiers = [];
+        foreach ($configured as $value) {
+            if (is_string($value) && preg_match('/^-?[0-9]{1,10}$/', trim($value)) === 1) {
+                $value = (int) trim($value);
+            }
+            if (! is_int($value)) {
+                throw new InvalidArgumentException('passkey.algorithms must be a list of COSE identifiers, got '.get_debug_type($value).'.');
+            }
+            $identifiers[] = $value;
+        }
+
+        return new AlgorithmPolicy($identifiers);
     }
 
     private static function userHandleSecret(Application $app): string

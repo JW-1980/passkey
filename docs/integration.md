@@ -39,7 +39,12 @@ as a workspace package.
    every origin in `PASSKEY_ORIGINS`.
 3. Set `PASSKEY_USER_HANDLE_SECRET` to 32 or more random bytes. Without it the secret is derived
    from `APP_KEY`.
-4. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
+4. Leave `passkey.algorithms` at its default (ES256, RS256) unless the hub runs PHP 8.4+ with
+   OpenSSL 3.5+ and should also accept ML-DSA passkeys: then `PASSKEY_ALGORITHMS=-49,-7,-257`. An
+   algorithm this PHP cannot verify is a configuration error, not a skipped entry; see
+   [`security.md`](security.md#algorithms-and-post-quantum). Run `php artisan migrate` after every
+   update of the package: the migration of 9 December 2026 adds the `algorithm` column.
+5. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
    For a token API set `passkey.routes.middleware` to `['api']`, `auth_middleware` to
    `['auth:sanctum']` and `passkey.login` to a class that issues the token.
 
@@ -64,6 +69,10 @@ the audit log.
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole
 server side in one file, including the CSRF check and session handling the application owns.
+Run `Schema::upgrade($pdo, $driver)` after `Schema::statements()`: it adds columns that later
+versions introduced (the `algorithm` column) to a table created by an earlier version, and does
+nothing on a current table. The algorithm list is the last constructor argument of
+`PasskeyServer` (`algorithms: new AlgorithmPolicy([-7, -257])`, the default).
 
 ## 3. Browser
 

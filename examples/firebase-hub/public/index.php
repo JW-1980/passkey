@@ -88,6 +88,7 @@ $pdo = new PDO('sqlite:'.$database);
 foreach ([...Schema::statements('sqlite'), ...PdoRateLimiter::statements('sqlite')] as $statement) {
     $pdo->exec($statement);
 }
+Schema::upgrade($pdo, 'sqlite');
 $secretFile = $database.'.secret';
 if (! is_file($secretFile)) {
     file_put_contents($secretFile, bin2hex(random_bytes(32)));

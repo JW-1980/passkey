@@ -15,7 +15,8 @@ What the library guarantees, what it leaves to the application, and why.
 | Cloned authenticator | When the authenticator uses a signature counter, a value that does not increase is refused. The stored counter never decreases under concurrent sign-ins |
 | Opaque user handle | The authenticator stores an HMAC-derived handle (64 hexadecimal characters), never the account ID or e-mail address. It is ASCII because iOS Safari is reported to alter handles of arbitrary bytes |
 | Server secrets at rest | The challenge table holds only the SHA-256 of ceremony IDs and handoff codes |
-| Passkey table | Public keys only. A leak of this table does not let anyone sign in |
+| Passkey table | Public keys only. A leak of this table does not let anyone sign in with today's computers (see [Algorithms and post-quantum](#algorithms-and-post-quantum) for what changes with a quantum computer) |
+| Signature algorithms | An ordered allow-list, ES256 and RS256 by default. The same list drives the options, the registration check and the sign-in verifier; only algorithms the running PHP can verify can be listed |
 | Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback |
 | Abuse | Laravel routes are rate limited per address (default 30 per minute); at most 10 passkeys per account |
 
@@ -53,3 +54,106 @@ What the library guarantees, what it leaves to the application, and why.
   without the verifier that never leaves the app.
 - **A local program can end a pending desktop handoff** by calling the callback with a wrong
   `state`. The app then has to start again; nothing leaks.
+
+## Algorithms and post-quantum
+
+Researched on 9 December 2026. Sources are listed at the end of this section.
+
+### What this repository chooses
+
+The only asymmetric algorithm choice the repository makes is which **passkey signature
+algorithms** the relying party accepts. It is an ordered list of COSE identifiers
+(`Jw1980\Passkey\AlgorithmPolicy`; in Laravel `passkey.algorithms` or `PASSKEY_ALGORITHMS`):
+
+- The default is `[-7, -257]` (ES256, RS256), the behaviour of every earlier version.
+- The order is the order of `pubKeyCredParams`. An authenticator takes the first entry it
+  supports, so the list is a preference and classical authenticators keep working when a newer
+  algorithm is put first.
+- The same list is used for the registration options, for the registration check and for the
+  verifier of sign-ins. A passkey whose algorithm is not on the list cannot register, and an
+  existing passkey whose algorithm is **removed** from the list can no longer sign in (it answers
+  `invalid_passkey`). Check the inventory before removing an algorithm.
+- Only identifiers this process can verify may be listed: ES256 (-7), RS256 (-257), and ML-DSA-44
+  (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50) of RFC 9964. ML-DSA is accepted only when
+  `web-auth/cose-lib` (4.9 or later) provides it **and** its runtime probe passes, which needs
+  PHP 8.4 or later and an OpenSSL library of 3.5 or later. Any other identifier, or ML-DSA on a
+  runtime without support, stops construction with an `InvalidArgumentException`. Nothing is
+  dropped silently: advertising an algorithm the server cannot verify would let an authenticator
+  create a passkey that can never be registered or used.
+- When the runtime supports it, the recommended order is `[-49, -7, -257]`: ML-DSA-65 for
+  authenticators that offer it, ES256 and RS256 for all others. Every server of a deployment needs
+  the same PHP and OpenSSL, or a passkey registered on one node fails on another.
+- Each passkey records its COSE algorithm (column `algorithm`). Passkeys stored before this column
+  existed keep `NULL`: not recorded, not assumed to be ES256. `CredentialStore::countByAlgorithm()`
+  gives the inventory per algorithm, with the unrecorded ones under `unknown`; that is the number a
+  later migration away from a classical algorithm needs.
+
+The other secrets the repository creates are symmetric or hash based: 32 random bytes for
+challenges, ceremony IDs, handoff codes, `state` and the PKCE verifier; SHA-256 for stored keys and
+PKCE; HMAC-SHA-256 for the user handle. A quantum computer does not break these in a useful way
+(Grover's algorithm leaves about 128 bits), so nothing changes there.
+
+### What Google fixes
+
+- **Firebase custom tokens are RS256**, signed with the service account's RSA key; Google's
+  documentation requires `alg` = `RS256` and offers no alternative.
+- **Firebase ID tokens are RS256**, signed with Google's keys; verifiers must require `RS256`.
+- **The admin client's OAuth assertion** (JWT bearer grant) is RS256 with the service account key.
+- **TLS certificates** of Google's endpoints and of the hub's own domain are classical (WebPKI).
+
+None of this can be changed in this repository.
+
+### Threat model for signatures
+
+- **Signatures are not exposed to "harvest now, decrypt later".** A recorded assertion or token
+  cannot be replayed later: challenges are single use and tokens expire (custom token at most one
+  hour, ID token one hour). A cryptographically relevant quantum computer helps an attacker only
+  from the day it exists, by forging new signatures.
+- **The passkey table becomes sensitive on that day.** Forging an ES256 or RS256 assertion needs
+  the credential's public key. It is stored only in the passkey table and is never returned by a
+  route, but it travels once inside the registration over TLS, and ECDSA public keys can also be
+  recovered from recorded signatures. Recorded TLS traffic that is decrypted later yields them too.
+- **RS256 at Google dominates the residual risk.** Google's token signing keys are public. Once RSA
+  can be broken, ID tokens for any project can be forged until Google changes the algorithm, and
+  passkey strength at the hub no longer matters. That is Google's to fix.
+- **Confidentiality in transit is where recording helps an attacker today.** Refresh tokens (long
+  lived) and the public keys travel over TLS. A hybrid key exchange closes that gap:
+  - The Rust crate `packages/firebase` offers **X25519MLKEM768 first** (rustls with aws-lc-rs and
+    its `prefer-post-quantum` feature), with X25519, P-256 and P-384 as fallback for servers that do
+    not support it. An application that installs its own rustls `CryptoProvider` or passes its own
+    `reqwest::Client` decides this itself. Whether Google's Firebase endpoints negotiate the hybrid
+    group was not verified; the fallback keeps them working either way.
+  - The PHP hub's outbound calls use libcurl with the system OpenSSL, and its inbound TLS is the web
+    server's. OpenSSL 3.5 or later offers X25519MLKEM768 by default; OpenSSL 3.0 cannot. Use
+    OpenSSL 3.5 or later on the hub's host where possible. That is a hosting setting, not code here.
+- **Nothing is encrypted with asymmetric cryptography** in this repository, and nothing is
+  encrypted at rest by it, so there is no stored ciphertext to migrate.
+
+### What is and is not possible today
+
+Possible now: ML-DSA passkeys for the few users whose passkey provider creates them (1Password
+since version 8.12.44, not on iOS), on a hub with PHP 8.4+ and OpenSSL 3.5+ that lists ML-DSA; the
+hybrid key exchange in the Rust clients; the inventory per algorithm.
+
+Not possible now:
+
+- **Post-quantum passkeys for ordinary users.** No FIDO-certified authenticator creates ML-DSA
+  passkeys. Windows Hello, Google Password Manager, Apple's passkeys and current security keys do
+  not; Firefox desktop does not support ML-DSA (bug 2064183 is open and unassigned); ML-DSA appears only in a review draft of FIDO's allowed
+  cryptography list. There is no standard way to upgrade an existing passkey to another algorithm.
+- **Post-quantum or hybrid Firebase tokens**: RS256 is Google's rule.
+- **Hybrid (composite) passkey signatures**: no COSE identifier is registered for them.
+- **Post-quantum certificates** for the hub or for Google.
+- **ML-DSA on the test machine of 9 December 2026** (PHP 8.3.6, OpenSSL 3.0.13): the ML-DSA test
+  is skipped there and the configuration refuses ML-DSA. Whether `web-auth/webauthn-lib` 5.3.18
+  verifies an ML-DSA registration and sign-in end to end is therefore not yet shown by a run; the
+  test `test_an_ml_dsa_65_passkey_registers_and_signs_in_where_the_runtime_supports_it` does that
+  on a capable runtime.
+
+Sources (read 9 December 2026): RFC 9964 (ML-DSA in COSE, identifiers -48/-49/-50, key type AKP);
+the `web-auth/cose-lib` 4.9.0 release and its pull request 223 (ML-DSA, PHP 8.4+ and OpenSSL 3.5+,
+runtime probe); 1Password's announcement of post-quantum passkeys (20 October 2026); Mozilla bug
+2064183 (ML-DSA in Firefox, unassigned); Corbado, "Are passkeys quantum safe?" (status per platform
+and FIDO certification); Firebase documentation on creating custom tokens and verifying ID tokens
+(RS256); the source of rustls 0.23.46 (`DEFAULT_KX_GROUPS` with and without
+`prefer-post-quantum`) and reqwest 0.13.5 (provider selection).

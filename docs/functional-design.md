@@ -294,6 +294,7 @@ anything itself.
 | SR-12 | The bearer token is accepted only in the `Authorization` header, never in a query string or cookie |
 | SR-13 | The cache of Google's keys is a trust anchor: it is shared by all processes (a file in a private directory, or the framework cache). On POSIX a cache file owned by another user or writable by group or others is ignored; on Windows there are no POSIX mode bits, so the caller must protect the directory with ACLs |
 | SR-14 | Middleware options are checked; an unknown option is a configuration error, never a silently skipped check |
+| SR-15 | An advertised passkey algorithm is always verifiable by the same process: the configured list may only name algorithms the runtime can verify (ML-DSA only behind the library's runtime probe), an unknown or unverifiable one is a configuration error, and the same list governs the options, the registration check and the sign-in verifier |
 
 **Residual risk (reported, not solved).** An ID token is a bearer token for every audience of the
 project. A property backend that receives a fresh ID token (F6) could, within the recent-sign-in
@@ -337,8 +338,9 @@ outside this repository).
 
 ## 10. Data
 
-The existing tables (`packages/php/src/Storage/Schema.php` and the Laravel migration) stay as they
-are. `passkeys.user_id` (`VARCHAR(191)`) holds the Firebase uid (at most 128 characters). No email
+The existing tables (`packages/php/src/Storage/Schema.php` and the Laravel migrations) stay as they
+are, plus one nullable column `passkeys.algorithm` (COSE identifier, added 9 December 2026 by a new
+migration and by `Schema::upgrade()`; `NULL` for passkeys stored before). `passkeys.user_id` (`VARCHAR(191)`) holds the Firebase uid (at most 128 characters). No email
 address or name is stored at the hub. Properties store the uid in their own user table.
 
 ## 11. Configuration
@@ -352,6 +354,7 @@ address or name is stored at the hub. Properties store the uid in their own user
 | Recent sign-in window | hub | 600 s |
 | Custom token lifetime | hub | 300 s |
 | Max passkeys per user | hub | 10 |
+| Accepted passkey algorithms, ordered (`passkey.algorithms`, `PASSKEY_ALGORITHMS`) | hub | ES256 (-7), RS256 (-257) |
 | Allowed CORS origins | hub | none |
 | Emulator host (`FIREBASE_AUTH_EMULATOR_HOST`) | development only | unset |
 
@@ -364,7 +367,7 @@ address or name is stored at the hub. Properties store the uid in their own user
 | MySQL 8.4 | yes | no (not available on the test machine) |
 | MariaDB 10.6+, 11.8 | yes | 11.8 in the earlier passkey run |
 | SQLite | yes | yes |
-| Rust desktop (Windows, macOS, Linux) | yes | Linux only |
+| Rust desktop (Windows, macOS, Linux) | yes | Linux and Windows x64 (`cargo test`, [`status.md`](status.md)); not macOS |
 | Rust on Android (Tauri 2) | yes (pure Rust, rustls) | no: no Android toolchain on the test machine (§18) |
 | Browsers | Chromium, Firefox, Safari (Related Origin Requests: Chromium 128+ and Safari 18+; others use the hub page) | Chromium |
 

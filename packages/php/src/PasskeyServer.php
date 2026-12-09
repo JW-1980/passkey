@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey;
 
-use Cose\Algorithm\Manager;
-use Cose\Algorithm\Signature\ECDSA\ES256;
-use Cose\Algorithm\Signature\RSA\RS256;
+use CBOR\Decoder;
+use CBOR\Normalizable;
+use Cose\Key\Key;
 use InvalidArgumentException;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
@@ -32,6 +32,7 @@ use Webauthn\PublicKeyCredentialParameters;
 use Webauthn\PublicKeyCredentialRequestOptions;
 use Webauthn\PublicKeyCredentialRpEntity;
 use Webauthn\PublicKeyCredentialUserEntity;
+use Webauthn\StringStream;
 use Webauthn\TrustPath\EmptyTrustPath;
 
 /**
@@ -43,22 +44,26 @@ use Webauthn\TrustPath\EmptyTrustPath;
  * - passkeys are **discoverable** (`residentKey: required`), so sign-in needs no username and the
  *   server reveals nothing about which accounts exist;
  * - no attestation is requested (`none`): the server learns nothing about the device model;
- * - ES256 and RS256;
+ * - the signature algorithms of an ordered allow-list ({@see AlgorithmPolicy}), ES256 and RS256 by
+ *   default; the same list governs the options, the registration check and the sign-in verifier;
  * - every challenge is random, single-use, bound to its purpose and expires;
  * - the signature counter must increase when the authenticator uses one (clone detection).
  */
 final class PasskeyServer
 {
-    private const ALGORITHMS = [-7, -257];
-
     private const NAME_MAX = 100;
 
     private readonly ClockInterface $clock;
+
+    private readonly AlgorithmPolicy $algorithms;
 
     /**
      * @param  string  $userHandleSecret  At least 32 bytes, kept on the server. The opaque user handle
      *                                    of an account is derived from it. Existing passkeys keep
      *                                    working when it changes, because each one stores its handle.
+     * @param  AlgorithmPolicy|null  $algorithms  The accepted signature algorithms, most preferred first
+     *                                            (null: ES256, RS256). A passkey whose algorithm is not
+     *                                            on the list can neither register nor sign in.
      */
     public function __construct(
         private readonly RelyingParty $relyingParty,
@@ -68,6 +73,7 @@ final class PasskeyServer
         private readonly int $ceremonyTtlSeconds = 300,
         private readonly int $maxPasskeysPerUser = 10,
         ?ClockInterface $clock = null,
+        ?AlgorithmPolicy $algorithms = null,
     ) {
         if (strlen($userHandleSecret) < 32) {
             throw new InvalidArgumentException('The user handle secret must be at least 32 bytes.');
@@ -76,6 +82,7 @@ final class PasskeyServer
             throw new InvalidArgumentException('The ceremony lifetime must be 30 to 3600 seconds and the passkey limit at least 1.');
         }
         $this->clock = $clock ?? new NativeClock;
+        $this->algorithms = $algorithms ?? new AlgorithmPolicy;
     }
 
     /**
@@ -113,7 +120,7 @@ final class PasskeyServer
             'rp' => ['id' => $this->relyingParty->id, 'name' => $this->relyingParty->name],
             'user' => ['id' => Base64Url::encode($handle), 'name' => $user->name, 'displayName' => $user->displayName],
             'challenge' => Base64Url::encode($challenge),
-            'pubKeyCredParams' => array_map(static fn (int $alg): array => ['type' => 'public-key', 'alg' => $alg], self::ALGORITHMS),
+            'pubKeyCredParams' => array_map(static fn (int $alg): array => ['type' => 'public-key', 'alg' => $alg], $this->algorithms->identifiers()),
             'timeout' => $this->ceremonyTtlSeconds * 1000,
             // The authenticator refuses to create a second passkey for the same account.
             'excludeCredentials' => array_map(self::descriptor(...), $existing),
@@ -147,7 +154,7 @@ final class PasskeyServer
                 PublicKeyCredentialRpEntity::create($this->relyingParty->name, $this->relyingParty->id),
                 PublicKeyCredentialUserEntity::create((string) $state['name'], $handle, (string) $state['displayName']),
                 self::bytes($state['challenge'] ?? null),
-                array_map(static fn (int $alg): PublicKeyCredentialParameters => PublicKeyCredentialParameters::createPk($alg), self::ALGORITHMS),
+                array_map(static fn (int $alg): PublicKeyCredentialParameters => PublicKeyCredentialParameters::createPk($alg), $this->algorithms->identifiers()),
                 AuthenticatorSelectionCriteria::create(
                     null,
                     AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_REQUIRED,
@@ -159,6 +166,12 @@ final class PasskeyServer
             );
             $record = (new AuthenticatorAttestationResponseValidator($this->steps()->creationCeremony()))
                 ->check($response, $options, $this->relyingParty->id);
+            // The library already refuses an algorithm that is not in the options; checked again here
+            // so that a change in the library can never store a passkey outside the policy.
+            $algorithm = self::algorithmOf($record->credentialPublicKey);
+            if (! $this->algorithms->allows($algorithm)) {
+                throw new InvalidArgumentException("The passkey algorithm {$algorithm} is not accepted.");
+            }
         } catch (Throwable $failure) {
             throw PasskeyException::invalidRegistration($failure);
         }
@@ -180,6 +193,7 @@ final class PasskeyServer
             name: $name,
             createdAt: $this->clock->now(),
             lastUsedAt: null,
+            algorithm: $algorithm,
         );
         $this->credentials->add($passkey);
 
@@ -259,7 +273,7 @@ final class PasskeyServer
         return new AuthenticationResult($stored->userId, new StoredPasskey(
             $stored->credentialId, $stored->userId, $stored->userHandle, $stored->publicKey, $record->counter,
             $stored->transports, $stored->aaguid, $stored->backupEligible, $backedUp, $stored->attestationType,
-            $stored->name, $stored->createdAt, $now,
+            $stored->name, $stored->createdAt, $now, $stored->algorithm,
         ));
     }
 
@@ -358,6 +372,24 @@ final class PasskeyServer
         return array_values(array_unique(array_filter($transports, static fn (mixed $t): bool => in_array($t, $known, true))));
     }
 
+    /** The COSE algorithm (label 3) of a verified credential public key. */
+    private static function algorithmOf(string $coseKey): int
+    {
+        // A raw P-256 point (an old U2F key), which the library itself reads as ES256.
+        if (strlen($coseKey) === 65 && $coseKey[0] === "\x04") {
+            return AlgorithmPolicy::ES256;
+        }
+        $stream = new StringStream($coseKey);
+        $object = Decoder::create()->decode($stream);
+        $data = $object instanceof Normalizable ? $object->normalize() : null;
+        if (! is_array($data)) {
+            throw new InvalidArgumentException('The credential public key is not a COSE key.');
+        }
+
+        /** @var array<int|string, mixed> $data */
+        return Key::create($data)->alg();
+    }
+
     private static function record(StoredPasskey $passkey): CredentialRecord
     {
         return CredentialRecord::create(
@@ -401,7 +433,7 @@ final class PasskeyServer
     {
         $factory = new CeremonyStepManagerFactory;
         $factory->setAllowedOrigins($this->relyingParty->allowedOrigins());
-        $factory->setAlgorithmManager(Manager::create()->add(ES256::create(), RS256::create()));
+        $factory->setAlgorithmManager($this->algorithms->manager());
         $factory->setAttestationStatementSupportManager($this->attestations());
 
         return $factory;

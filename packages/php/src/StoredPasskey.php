@@ -25,6 +25,11 @@ final class StoredPasskey
         public readonly string $name,
         public readonly DateTimeImmutable $createdAt,
         public readonly ?DateTimeImmutable $lastUsedAt,
+        /**
+         * The COSE signature algorithm of the key (-7 ES256, -257 RS256, -49 ML-DSA-65, ...). Null for a
+         * passkey stored before the algorithm was recorded: unknown, not a default.
+         */
+        public readonly ?int $algorithm = null,
     ) {}
 
     /** The credential ID as clients address it (base64url). */
