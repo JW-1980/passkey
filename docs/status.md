@@ -221,6 +221,70 @@ this round were not reviewed again.
 | Wiping of secrets covers the types' own buffers only, not copies in the HTTP stack, the JSON parser or the webview | INFORMATIONAL | REPORTED |
 | The open point below about L7 and L13 in the Rust client and the Tauri plugin is resolved by this round | LOW | RESOLVED |
 
+## Executed on 9 December 2026 (R20 to R24: points of the review of `bbf63a8` and `67b38fe`)
+
+Same machine. Not committed by the author: the working tree on top of `67b38fe`. The review found
+no CRITICAL or HIGH point; these are its LOW and INFORMATIONAL points.
+
+**Upgrade note: `PASSKEY_HANDOFF` is off by default, also on a Firebase hub (breaking).** Before
+this version a Firebase hub always served `handoff/authorize` and `handoff/exchange`. Now they
+answer `404` unless `passkey.handoff.enabled` is on. A hub whose desktop or mobile applications
+sign in through the browser handoff **must set `PASSKEY_HANDOFF=true` before upgrading**, or those
+sign-ins stop working. Session mode already had this default. The same note is in
+`integration.md`.
+
+Built:
+
+- **R20, loopback listener (`packages/desktop`).** Only a request on the callback path with a
+  wrong or missing state counts toward the limit of 32; any other request gets `404` and the
+  listener keeps waiting. Each connection is read on its own thread, so a connection that sends
+  nothing no longer delays the real callback. At most 8 connections are read at a time (one more
+  is closed unread), at most 1024 are accepted in total, and the time to send the request head is
+  2 seconds (was 5). The error of a stopped handoff says to start the sign-in again, in the crate
+  and in the plugin. `security.md` states that a local or web attacker can abort a handoff but
+  not take it over.
+- **R21, Tauri plugin.** The command `cancel_browser_sign_in` cancels only a sign-in that the
+  calling webview started. `Passkey::cancel_browser_sign_in()` in Rust still cancels any.
+- **R22, switches (`packages/php`).** `passkey.registration.enabled`, `passkey.handoff.enabled`,
+  `passkey.firebase.enabled`, `passkey.firebase.account_name.email` and
+  `passkey.firebase.account_name.from_request` are read by one rule: `true`/`false`, `1`/`0`,
+  `on`/`off`, `yes`/`no` in any case, and an empty value as `false`. Any other value stops the
+  application at start-up with a configuration error that names the key.
+- **R23.** The upgrade note above, and in `integration.md`.
+- **R24.** Tests that what is stored for a passkey does not depend on the name or display name
+  of the `PasskeyUser` at the finish of a registration.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/desktop` | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`: 25 tests (3 new), repeated 6 times; the example builds | passed |
+| `packages/tauri` | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`: 66 tests; `cargo check --target aarch64-linux-android` | passed |
+| `examples/tauri/src-tauri` | fmt, clippy, `cargo test`: 7 IPC tests (1 new) | passed |
+| `packages/firebase` | fmt, clippy, `cargo test`: 25 tests (it uses the desktop crate) | passed |
+| `packages/php` | PHPUnit on Laravel 13, SQLite: 289 tests, 1551 assertions, 2 skipped (emulator); Pint `--test` | passed |
+| `packages/js` | TypeScript strict, Vitest 173 tests, `check:dist` (24 files), `check:dropin` (19 124 bytes) | passed |
+| End to end | `e2e/passkey.e2e.mjs` 9 tests, `e2e/dropin.e2e.mjs` 12 tests | passed |
+| Deliberate defects | 10, each restored: other requests counted toward the limit; the cap on open connections removed; the total cap removed; the head read on the main thread; the plugin's message without the advice; the command cancelling any sign-in; an unreadable switch value read as `false`; the read value not written back to the configuration; one switch left out of the rule; the given name falling back to the user's name when stored | all 10 made a test fail |
+
+**Behaviour that changed for existing deployments.**
+
+- *Switches:* text is now read by its meaning. `PASSKEY_HANDOFF=off` or `=no` is off (a `(bool)`
+  cast read it as on). A value such as `PASSKEY_REGISTRATION=enabled` stops the application at
+  start-up instead of counting as on.
+- *Tauri:* a page can no longer cancel a sign-in that Rust code or another webview started.
+- *Desktop listener:* the request head must arrive within 2 seconds; a ninth simultaneous
+  connection is closed unread.
+
+Not executed in this round: `tools/verify.sh` as a whole (disk space); PHPStan (no phar on this
+machine); the WASM build and its end-to-end test; Gradle and the Android unit tests; the Firebase
+emulator; Laravel 12, MySQL, MariaDB; Windows and macOS; a real window (the `Destroyed` and
+page-load wiring still never ran). The fixes of this round were not reviewed again.
+
+| Point | Severity | Status |
+|---|---|---|
+| A local program, or a web page that guesses the port, can still stop a handoff: 33 callback requests with a wrong state, 1025 connections, or 8 connections kept silent and renewed every 2 seconds for the 60 seconds of the handoff. It cannot obtain or replace the code. Documented in `security.md` | LOW | REPORTED |
+| The switches are normalised when the package boots. A value that another provider writes into the configuration later is not normalised; the strict comparison then reads text as off | LOW | REPORTED |
+| An empty environment value counts as `false`, not as "not set", for every switch (also `PASSKEY_REGISTRATION=`) | INFORMATIONAL | REPORTED |
+
 ## Executed on 27 November 2026 (before v0.1.1)
 
 Machine: Windows x64, PHP 8.5.3, Node 24.14.0.

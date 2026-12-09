@@ -100,7 +100,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             self::userHandleSecret($app),
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
-            registrationEnabled: self::switchedOn(self::config($app)->get('passkey.registration.enabled')),
+            registrationEnabled: self::config($app)->get('passkey.registration.enabled') === true,
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -123,8 +123,53 @@ final class PasskeyServiceProvider extends ServiceProvider
         });
     }
 
+    /**
+     * The switches of the configuration, with their defaults. Each must hold a boolean, or a text
+     * that means one (see {@see switchValue}); {@see boot} replaces the text by the boolean.
+     */
+    private const SWITCHES = [
+        'passkey.registration.enabled' => true,
+        'passkey.handoff.enabled' => false,
+        'passkey.firebase.enabled' => false,
+        'passkey.firebase.account_name.email' => true,
+        'passkey.firebase.account_name.from_request' => false,
+    ];
+
+    /**
+     * The boolean a switch holds. `null` (a configuration published before the key existed) is
+     * the default; a boolean is itself; an integer or a text is read as PHP's boolean filter
+     * reads it (`1`, `true`, `on`, `yes` and `0`, `false`, `off`, `no`, in any letter case; an
+     * empty text is false). Anything else is a configuration error: a switch that guards
+     * registration or the handoff is not guessed from a typing error.
+     *
+     * @throws LogicException
+     */
+    public static function switchValue(mixed $value, bool $default, string $key): bool
+    {
+        if ($value === null) {
+            return $default;
+        }
+        if (is_bool($value)) {
+            return $value;
+        }
+        $read = is_int($value) || is_string($value)
+            ? filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE)
+            : null;
+        if ($read === null) {
+            throw new LogicException("The configuration value {$key} must be true or false (also accepted: 1, 0, on, off, yes, no).");
+        }
+
+        return $read;
+    }
+
     public function boot(): void
     {
+        // First of all: everything below, and every route, reads the switches as booleans.
+        $config = self::config($this->app);
+        foreach (self::SWITCHES as $key => $default) {
+            $config->set($key, self::switchValue($config->get($key), $default, $key));
+        }
+
         $this->publishes([__DIR__.'/../../config/passkey.php' => $this->app->configPath('passkey.php')], 'passkey-config');
         $this->publishesMigrations([__DIR__.'/../../database/migrations' => $this->app->databasePath('migrations')], 'passkey-migrations');
         // The drop-in browser script as a static file, for applications that serve assets from a CDN.
@@ -236,7 +281,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             }
             try {
                 return new AccountNames(
-                    self::switchedOn($config['email'] ?? null),
+                    ($config['email'] ?? null) === true,
                     ($config['from_request'] ?? false) === true,
                     $resolver === null ? null : $app->make($resolver),
                     is_string($default) && $default !== '' ? $default : null,
@@ -254,16 +299,6 @@ final class PasskeyServiceProvider extends ServiceProvider
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
         ));
-    }
-
-    /**
-     * A switch that is on by default: a configuration without the key (published before the key
-     * existed) keeps the default, and any value other than true switches it off, so that a typing
-     * error in a restriction restricts.
-     */
-    private static function switchedOn(mixed $value): bool
-    {
-        return $value === null || $value === true;
     }
 
     private static function projectId(Application $app): string

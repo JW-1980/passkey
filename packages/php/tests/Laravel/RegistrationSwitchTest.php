@@ -19,7 +19,7 @@ final class RegistrationSwitchTest extends TestCase
     protected function defineEnvironment($app): void
     {
         parent::defineEnvironment($app);
-        $app['config']->set('passkey.registration.enabled', $this->name() === 'test_any_value_other_than_true_switches_registration_off' ? 'true ' : false);
+        $app['config']->set('passkey.registration.enabled', $this->name() === 'test_a_text_that_means_false_switches_registration_off' ? 'Off' : false);
     }
 
     public function test_registration_is_refused_with_the_documented_code_and_nothing_is_stored(): void
@@ -62,7 +62,7 @@ final class RegistrationSwitchTest extends TestCase
         $this->actingAs($user)->deleteJson("/passkey/passkeys/{$id}")->assertNoContent();
     }
 
-    public function test_any_value_other_than_true_switches_registration_off(): void
+    public function test_a_text_that_means_false_switches_registration_off(): void
     {
         $this->actingAs($this->user())->postJson('/passkey/register/options')->assertForbidden()->assertJsonPath('error.code', 'registration_disabled');
     }

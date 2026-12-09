@@ -294,6 +294,11 @@ async fn more_wrong_requests_than_the_bound_end_the_sign_in_with_a_security_erro
     let error = waiting.await.unwrap().unwrap_err();
     assert_eq!(error.code, ErrorCode::Security);
     assert_eq!(error.server_code.as_deref(), Some(DETAIL_INVALID_CALLBACK));
+    assert!(
+        error.message.ends_with("Start the sign-in again."),
+        "the person is told that trying again is the way out: {}",
+        error.message
+    );
     assert!(server.requests().is_empty(), "nothing was exchanged");
     eventually(|| !listening(port)).await;
     assert!(!core.cancel_browser_sign_in(), "the place is free again");

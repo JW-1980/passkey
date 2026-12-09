@@ -56,7 +56,10 @@ export interface TauriPasskeys {
      * started it is reloaded or its window is closed.
      */
     signInWithBrowser<T = unknown>(options?: BrowserSignInOptions): Promise<T>;
-    /** Ends a waiting `signInWithBrowser`. Resolves with whether one was waiting. */
+    /**
+     * Ends the waiting `signInWithBrowser` of this webview. Resolves with whether one was waiting.
+     * A sign-in that another window or the application's Rust code started is not touched.
+     */
     cancelBrowserSignIn(): Promise<boolean>;
 }
 /**

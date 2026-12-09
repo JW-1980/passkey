@@ -26,8 +26,10 @@ pub const DETAIL_DENIED: &str = "denied";
 /// Detail code of a browser sign-in that received no callback in time.
 pub const DETAIL_TIMEOUT: &str = "timeout";
 /// Detail code of a browser sign-in that ended on its loopback requests: an answer with the right
-/// `state` and malformed parameters, or more requests that were not the valid answer than
-/// `passkey_desktop::MAX_IGNORED_REQUESTS`. A single request with a wrong `state` is ignored.
+/// `state` and malformed parameters, more callbacks with a wrong `state` than
+/// `passkey_desktop::MAX_IGNORED_REQUESTS`, or more connections than
+/// `passkey_desktop::MAX_CONNECTIONS`. A single request with a wrong `state` is ignored. Whoever
+/// caused it could abort the sign-in, not take it over: the application offers to start again.
 pub const DETAIL_INVALID_CALLBACK: &str = "invalid_callback";
 /// Detail code of a browser sign-in for which the browser could not be opened.
 pub const DETAIL_OPEN_FAILED: &str = "open_failed";
@@ -212,7 +214,7 @@ fn handoff_failure(error: HandoffError) -> PasskeyError {
         }
         HandoffError::InvalidCallback => PasskeyError::new(
             ErrorCode::Security,
-            "The browser sign-in ended on requests that failed their check; nothing was exchanged.",
+            "The browser sign-in was stopped by requests that failed their check; nothing was exchanged. Start the sign-in again.",
         )
         .with_detail(DETAIL_INVALID_CALLBACK),
         HandoffError::Setup(reason) => PasskeyError::new(

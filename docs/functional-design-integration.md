@@ -137,7 +137,7 @@ The flows are those of `protocol.md`. This section says which part runs which st
 
 The person can cancel in the app (the listener closes) or decline in the browser (`denied`). The
 wait ends after the configured timeout (default five minutes). A request to the listener that is
-not the callback with the right `state` is ignored, at most 32 times. A sign-in started by a page
+not the callback with the right `state` is ignored; callbacks with a wrong `state` at most 32 times. A sign-in started by a page
 also ends when its window is destroyed or its webview loads another page.
 
 ## 6. P3 — Drop-in browser script for Laravel
@@ -227,7 +227,7 @@ command with a permission of the same name; the default permission set allows al
 | `browser_sign_in` | §5.4 end to end; returns the session answer | yes | yes |
 | `begin_browser_sign_in` | §5.4 steps 1–2: opens the browser and returns `{ confirmationCode }` for the application to show | yes | yes |
 | `finish_browser_sign_in` | §5.4 steps 4–5 for the sign-in begun by the same webview; returns the session answer | yes | yes |
-| `cancel_browser_sign_in` | Ends a waiting browser sign-in (`cancelled`) | yes | yes |
+| `cancel_browser_sign_in` | Ends the waiting browser sign-in that the calling webview started (`cancelled`); the Rust method ends whichever is waiting | yes | yes |
 | `create`, `get` | Authenticator only: WebAuthn JSON in, JSON out, for applications that speak to the server themselves | `unsupported` | Credential Manager |
 
 ### 8.3 Requirements
@@ -290,7 +290,7 @@ Each line of this table is demonstrated by an example or a test in the repositor
 | Server refuses | `server` with status and server code (`invalid_passkey`, `ceremony_expired`, …) |
 | Browser sign-in: declined in the browser | `cancelled` with server code `denied` |
 | Browser sign-in: no callback in time | `cancelled` with server code `timeout` |
-| Browser sign-in: callback with a wrong or missing `state` | Ignored, the wait goes on. After 32 such requests: `security` with server code `invalid_callback`; the code is not exchanged |
+| Browser sign-in: callback with a wrong or missing `state` | Ignored, the wait goes on. After 32 such requests (or 1024 connections of any kind): `security` with server code `invalid_callback` and a message that asks to start again; the code is not exchanged. Requests elsewhere than the callback path get `404` and do not count |
 | Browser sign-in: the window that started it is destroyed, or its page is replaced | The sign-in ends (`cancelled`); the listener closes |
 | Browser sign-in: the code exchange does not answer | `network` after 60 seconds |
 | The server answers with a redirect | `network`; never followed |

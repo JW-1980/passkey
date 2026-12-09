@@ -456,6 +456,36 @@ fn a_sign_in_of_a_page_ends_when_its_window_or_page_goes() {
 }
 
 #[test]
+fn the_page_cancels_only_the_sign_in_it_started() {
+    let fixture = fixture();
+    fixture.approves.store(false, Ordering::SeqCst);
+    let passkey = fixture.main.app_handle().passkey();
+    let cancel = || {
+        invoke(
+            &fixture.main,
+            "plugin:passkey|cancel_browser_sign_in",
+            json!({}),
+        )
+    };
+
+    // A sign-in the application started from Rust: the page's cancel does not reach it.
+    tauri::async_runtime::block_on(passkey.begin_browser_sign_in()).expect("begun from Rust");
+    assert_eq!(cancel(), Ok(json!(false)));
+    // The Rust API ends whatever waits.
+    assert!(passkey.cancel_browser_sign_in(), "it was still there");
+
+    // The page's own sign-in: its cancel ends it.
+    invoke(
+        &fixture.main,
+        "plugin:passkey|begin_browser_sign_in",
+        json!({}),
+    )
+    .expect("begun by the page");
+    assert_eq!(cancel(), Ok(json!(true)));
+    assert_eq!(cancel(), Ok(json!(false)), "nothing is left");
+}
+
+#[test]
 fn the_application_starts_with_its_own_configuration() {
     // Exactly what `run()` registers, on the mock runtime, with this application's tauri.conf.json.
     let app = passkey_tauri_example::with_plugins(mock_builder())

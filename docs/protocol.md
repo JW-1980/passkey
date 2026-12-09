@@ -129,9 +129,15 @@ PKCE.
 ### What the app's listener accepts
 
 - Only `GET <callback path>` with the exact `state` ends the wait (as a grant, or as `denied`).
-- A request with a wrong or missing `state`, another path or another method is answered and
-  ignored: the wait goes on. After 32 such requests (`MAX_IGNORED_REQUESTS`) the app gives up with
-  `invalid_callback`, so a local program cannot keep it busy for the whole timeout.
+- A request on the callback path with a wrong or missing `state` is answered (`400`) and ignored:
+  the wait goes on. After 32 of them (`MAX_IGNORED_REQUESTS`) the app gives up with
+  `invalid_callback`; the person starts the sign-in again.
+- Any other request (another path, another method, another `Host`, a connection that sends
+  nothing) is answered with `404` and does not count against the handoff.
+- Each connection is read on its own, at most 8 at a time (`MAX_OPEN_CONNECTIONS`; one more is
+  closed unread) and for at most 2 seconds, so a silent connection does not delay the browser's
+  answer. After 1024 connections in all (`MAX_CONNECTIONS`) the app gives up with
+  `invalid_callback`, so its work stays bounded.
 
 Both routes exist only when the deployment has the handoff enabled (`passkey.handoff.enabled` in
 Laravel, in session mode and in Firebase mode); otherwise they answer `404`.

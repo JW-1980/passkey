@@ -29,8 +29,8 @@
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -40,16 +40,23 @@ use sha2::{Digest, Sha256};
 /// Largest request head the listener reads. A callback is a single short GET.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 /// How long one connection may take to deliver its request head.
-const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest single blocking read on a connection: after each one the cancel flag and the deadline
 /// of the handoff are looked at, so a connection that sends nothing cannot hold up either.
 const READ_SLICE: Duration = Duration::from_millis(100);
 /// Pause between two looks at the listener while waiting.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
-/// How many requests that are not the valid answer one handoff answers with an error page and
-/// ignores (a wrong path, another `Host`, a wrong or missing `state`, a silent connection). The
-/// next one ends the handoff with [`HandoffError::InvalidCallback`].
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How many requests **on the callback path** with a wrong or missing `state` one handoff
+/// answers with an error page and ignores. The next one ends the handoff with
+/// [`HandoffError::InvalidCallback`]. Requests elsewhere (another path, method or `Host`, a
+/// silent connection) are answered with `404` and do not count.
 pub const MAX_IGNORED_REQUESTS: usize = 32;
+/// How many connections one handoff reads at the same time; one more is closed unread. A browser
+/// needs one.
+pub const MAX_OPEN_CONNECTIONS: usize = 8;
+/// How many connections one handoff accepts in all, whatever they send, so that its work stays
+/// bounded. The next one ends the handoff with [`HandoffError::InvalidCallback`].
+pub const MAX_CONNECTIONS: usize = 1024;
 
 /// Prefix of the text that is hashed for the confirmation code (domain separation).
 const CODE_PREFIX: &str = "passkey-handoff-code-v1:";
@@ -67,9 +74,10 @@ pub enum HandoffError {
     Cancelled,
     /// The user declined on the browser page.
     Denied,
-    /// A callback with the right `state` held malformed parameters, or more than
-    /// [`MAX_IGNORED_REQUESTS`] requests arrived that were not the valid answer (for example with
-    /// a wrong or missing `state`). The handoff ends; nothing is exchanged.
+    /// A callback with the right `state` held malformed parameters, more than
+    /// [`MAX_IGNORED_REQUESTS`] callbacks arrived with a wrong or missing `state`, or more than
+    /// [`MAX_CONNECTIONS`] connections arrived in all. The handoff ends; nothing is exchanged.
+    /// Whoever caused it learned nothing and cannot sign in: the app can simply start again.
     InvalidCallback,
 }
 
@@ -81,7 +89,7 @@ impl fmt::Display for HandoffError {
             Self::Cancelled => f.write_str("the sign-in handoff was cancelled"),
             Self::Denied => f.write_str("the sign-in was declined in the browser"),
             Self::InvalidCallback => {
-                f.write_str("the browser returned an invalid sign-in callback")
+                f.write_str("the sign-in handoff received invalid callbacks and was stopped; start the sign-in again")
             }
         }
     }
@@ -283,12 +291,23 @@ impl Handoff {
     /// continues: a connection that is not a `GET` on the callback path with
     /// `Host: 127.0.0.1:<port>` (`404`), and a callback whose `state` is missing, repeated or
     /// different (`400`). Another program on the machine therefore cannot end the handoff with
-    /// one request. At most [`MAX_IGNORED_REQUESTS`] are ignored; the next one ends the handoff
-    /// with [`HandoffError::InvalidCallback`]. A callback with the right `state` and malformed
-    /// parameters ends it at once.
+    /// one request. Only the second kind counts: at most [`MAX_IGNORED_REQUESTS`] of them are
+    /// ignored, and the next one ends the handoff with [`HandoffError::InvalidCallback`]. A
+    /// callback with the right `state` and malformed parameters ends it at once.
+    ///
+    /// Each connection is read on a thread of its own, at most [`MAX_OPEN_CONNECTIONS`] at a
+    /// time (one more is closed unread), so a connection that sends nothing does not delay the
+    /// browser's answer. After [`MAX_CONNECTIONS`] connections in all the handoff ends with
+    /// [`HandoffError::InvalidCallback`].
     pub fn wait(self) -> Result<HandoffGrant, HandoffError> {
         let deadline = Instant::now() + self.config.timeout;
-        let mut ignored = 0usize;
+        // Each connection delivers its request head on a thread of its own, so one that sends
+        // nothing cannot hold up the browser's answer. `stop` ends those threads when this
+        // function returns, whatever the outcome.
+        let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+        let reading = Arc::new(AtomicUsize::new(0));
+        let (heads, arrived) = mpsc::channel::<(TcpStream, Option<String>)>();
+        let (mut wrong_states, mut connections) = (0usize, 0usize);
         loop {
             if self.cancelled.load(Ordering::SeqCst) {
                 return Err(HandoffError::Cancelled);
@@ -296,71 +315,100 @@ impl Handoff {
             if Instant::now() >= deadline {
                 return Err(HandoffError::TimedOut);
             }
-            match self.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let head = read_head(&mut stream, &self.cancelled, deadline);
-                    // A connection that sent nothing must not delay a cancel or the timeout, and
-                    // must not turn them into another outcome.
-                    if self.cancelled.load(Ordering::SeqCst) {
-                        return Err(HandoffError::Cancelled);
+            let mut idle = true;
+            if let Ok((stream, _)) = self.listener.accept() {
+                idle = false;
+                connections += 1;
+                if connections > MAX_CONNECTIONS {
+                    return Err(HandoffError::InvalidCallback);
+                }
+                // More open connections than a browser ever makes: this one is closed unread.
+                if reading.load(Ordering::SeqCst) < MAX_OPEN_CONNECTIONS {
+                    reading.fetch_add(1, Ordering::SeqCst);
+                    let (stop, busy, heads) =
+                        (Arc::clone(&stop.0), Arc::clone(&reading), heads.clone());
+                    let spawned = std::thread::Builder::new()
+                        .name("passkey-handoff".into())
+                        .spawn(move || {
+                            let mut stream = stream;
+                            let head = read_head(&mut stream, &stop, deadline);
+                            busy.fetch_sub(1, Ordering::SeqCst);
+                            let _ = heads.send((stream, head));
+                        });
+                    if spawned.is_err() {
+                        reading.fetch_sub(1, Ordering::SeqCst);
                     }
-                    if Instant::now() >= deadline {
-                        return Err(HandoffError::TimedOut);
+                }
+            }
+            // Without a new connection, wait a moment for a request head instead of spinning.
+            let mut next = if idle {
+                arrived.recv_timeout(POLL_INTERVAL).ok()
+            } else {
+                arrived.try_recv().ok()
+            };
+            while let Some((mut stream, head)) = next.take() {
+                let verdict = head
+                    .map(|head| judge(&head, &self.config.callback_path, &self.state, self.port))
+                    .unwrap_or(Verdict::Ignore);
+                let config = &self.config;
+                match verdict {
+                    // Not on the callback: answered, and not counted against this handoff.
+                    Verdict::Ignore => {
+                        respond(&mut stream, "404 Not Found", config, config.invalid(), None)
                     }
-                    let verdict = head
-                        .map(|head| {
-                            judge(&head, &self.config.callback_path, &self.state, self.port)
-                        })
-                        .unwrap_or(Verdict::Ignore);
-                    let config = &self.config;
-                    match verdict {
-                        Verdict::Ignore => {
-                            respond(&mut stream, "404 Not Found", config, config.invalid(), None)
-                        }
-                        Verdict::WrongState => respond(
+                    Verdict::WrongState => {
+                        respond(
                             &mut stream,
                             "400 Bad Request",
                             config,
                             config.invalid(),
                             None,
-                        ),
-                        Verdict::Code(code) => {
-                            respond(
-                                &mut stream,
-                                "200 OK",
-                                config,
-                                &config.success_text,
-                                config.success_note.as_deref(),
-                            );
-                            return Ok(HandoffGrant {
-                                code,
-                                code_verifier: self.code_verifier,
-                            });
-                        }
-                        Verdict::Denied => {
-                            respond(&mut stream, "200 OK", config, config.denied(), None);
-                            return Err(HandoffError::Denied);
-                        }
-                        Verdict::Invalid => {
-                            respond(
-                                &mut stream,
-                                "400 Bad Request",
-                                config,
-                                config.invalid(),
-                                None,
-                            );
+                        );
+                        wrong_states += 1;
+                        if wrong_states > MAX_IGNORED_REQUESTS {
                             return Err(HandoffError::InvalidCallback);
                         }
                     }
-                    ignored += 1;
-                    if ignored > MAX_IGNORED_REQUESTS {
+                    Verdict::Code(code) => {
+                        respond(
+                            &mut stream,
+                            "200 OK",
+                            config,
+                            &config.success_text,
+                            config.success_note.as_deref(),
+                        );
+                        return Ok(HandoffGrant {
+                            code,
+                            code_verifier: self.code_verifier,
+                        });
+                    }
+                    Verdict::Denied => {
+                        respond(&mut stream, "200 OK", config, config.denied(), None);
+                        return Err(HandoffError::Denied);
+                    }
+                    Verdict::Invalid => {
+                        respond(
+                            &mut stream,
+                            "400 Bad Request",
+                            config,
+                            config.invalid(),
+                            None,
+                        );
                         return Err(HandoffError::InvalidCallback);
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL_INTERVAL),
-                Err(_) => std::thread::sleep(POLL_INTERVAL),
+                next = arrived.try_recv().ok();
             }
         }
+    }
+}
+
+/// Sets its flag when dropped: the reading threads of a handoff stop with it.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

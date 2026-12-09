@@ -38,8 +38,13 @@ return [
     | Whether new passkeys may be registered. With false, `register/options` and `register/verify`
     | refuse with the error code `registration_disabled` (HTTP 403), in session mode and in Firebase
     | mode; signing in with, renaming and removing the passkeys that exist keeps working. For
-    | deployments that must not let a session add a passkey until a stronger proof exists. Any
-    | value other than true switches registration off.
+    | deployments that must not let a session add a passkey until a stronger proof exists.
+    |
+    | This and the other switches of this file (`handoff.enabled`, `firebase.enabled`,
+    | `firebase.account_name.email`, `firebase.account_name.from_request`) take true or false, or
+    | from the environment one of true, false, 1, 0, on, off, yes, no (any letter case). Any other
+    | value stops the application at start-up with a configuration error, instead of being read
+    | as on or off by guess.
     */
     'registration' => [
         'enabled' => env('PASSKEY_REGISTRATION', true),
@@ -109,7 +114,7 @@ return [
     | counts there too: with false, `handoff/authorize` and `handoff/exchange` answer 404.
     */
     'handoff' => [
-        'enabled' => (bool) env('PASSKEY_HANDOFF', false),
+        'enabled' => env('PASSKEY_HANDOFF', false),
         'completer' => null,
         'callback_path' => '/callback',
         'code_ttl' => 60,
@@ -131,7 +136,7 @@ return [
     | otherwise every hub route answers the error code `configuration` (HTTP 500).
     */
     'firebase' => [
-        'enabled' => (bool) env('PASSKEY_FIREBASE', false),
+        'enabled' => env('PASSKEY_FIREBASE', false),
         'project_id' => env('FIREBASE_PROJECT_ID'),
         'credentials' => env('FIREBASE_CREDENTIALS'),
         'emulator_host' => env('FIREBASE_AUTH_EMULATOR_HOST'),
@@ -157,7 +162,7 @@ return [
         */
         'account_name' => [
             'email' => env('PASSKEY_FIREBASE_NAME_EMAIL', true),
-            'from_request' => (bool) env('PASSKEY_FIREBASE_NAME_FROM_REQUEST', false),
+            'from_request' => env('PASSKEY_FIREBASE_NAME_FROM_REQUEST', false),
             'resolver' => null,
             'default' => env('PASSKEY_FIREBASE_NAME_DEFAULT'),
         ],

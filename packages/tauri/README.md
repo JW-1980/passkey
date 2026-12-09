@@ -119,7 +119,7 @@ Each command has a permission `passkey:allow-<name>` (and `passkey:deny-<name>`)
 | `begin_browser_sign_in` | Opens the browser; answers `{ confirmationCode }` | yes | yes |
 | `finish_browser_sign_in` | Waits for the browser and exchanges the code; the session answer | yes | yes |
 | `browser_sign_in` | Both in one call (the code is not shown) | yes | yes |
-| `cancel_browser_sign_in` | Ends a waiting browser sign-in | yes | yes |
+| `cancel_browser_sign_in` | Ends the waiting browser sign-in of the calling webview | yes | yes |
 | `create`, `get` | The authenticator only, WebAuthn JSON in and out | `unsupported` | yes |
 
 `support().browser` is true only when a handoff page is configured and the platform has a way to
@@ -149,6 +149,9 @@ waited for. `signInWithBrowser({ onCode })` in the JavaScript package does both 
   `serverCode: "busy"`; the first goes on.
 - `cancel_browser_sign_in` ends a sign-in that waits for the browser (`cancelled`). A cancel that
   answered `true` wins over a browser answer that arrives at the same moment.
+- **The command cancels only what its own webview started.** A page cannot end the sign-in of
+  another window, nor one the application started from Rust (it answers `false`). The Rust
+  method `app.passkey().cancel_browser_sign_in()` has no such limit: it ends whichever is waiting.
 - A sign-in that a webview started ends when its window is destroyed or the webview loads another
   page: the page that waited is gone. A sign-in started from Rust is not tied to a window;
   `cancel_browser_sign_in_of_window(label)` and `cancel_browser_sign_in_of_webview(label)` are
@@ -156,8 +159,11 @@ waited for. `signInWithBrowser({ onCode })` in the JavaScript package does both 
 - A sign-in that was begun and never finished gives its place to a new one after 5 seconds.
 - `finish_browser_sign_in` without a begun sign-in of the same webview fails with `unknown` and
   `serverCode: "not_started"`.
-- A request to the loopback listener with a wrong or missing `state` is ignored. After 32 of them
-  the sign-in ends with `security` and `serverCode: "invalid_callback"`.
+- A callback to the loopback listener with a wrong or missing `state` is ignored. After 32 of
+  them (or 1024 connections of any kind) the sign-in ends with `security` and
+  `serverCode: "invalid_callback"`. Requests elsewhere than the callback path do not count. Another
+  program, or a web page that finds the port, can abort a sign-in this way but cannot take it over
+  (`docs/security.md`): **offer "try again" for this error**; its message says so.
 - The exchange of the code at the server is given 60 seconds (`network` after that). It cannot be
   cancelled; when the window is gone its answer is dropped.
 
@@ -173,7 +179,7 @@ Every failure is a `PasskeyError` with one of the nine codes of the other client
 | Cancelled in the app, window closed | `cancelled` | |
 | The browser could not be opened | `unknown` | `open_failed` |
 | Another sign-in is waiting | `unknown` | `busy` |
-| Too many requests that failed their check | `security` | `invalid_callback` |
+| Too many requests that failed their check (start again) | `security` | `invalid_callback` |
 | Invalid configuration (lenient registration) | `unknown` | `invalid_configuration` |
 | The server answered with a redirect, or not in time | `network` | |
 | The server refused | `server` | the server's code, with `status` |

@@ -202,7 +202,7 @@ fn the_number_of_ignored_requests_is_bounded() {
         let host = format!("127.0.0.1:{port}");
         let mut answers: Vec<String> = (0..MAX_IGNORED_REQUESTS)
             .map(|n| {
-                // Wrong states and requests that are not the callback count alike.
+                // Half of them are not on the callback: those do not even count.
                 if n % 2 == 0 {
                     get(
                         port,
@@ -597,4 +597,121 @@ fn a_grant_wipes_its_secrets() {
     grant.wipe();
     assert_eq!(grant.code, "");
     assert_eq!(grant.code_verifier, "");
+}
+
+#[test]
+fn requests_that_are_not_on_the_callback_do_not_count_against_the_handoff() {
+    let handoff = start(Duration::from_secs(20));
+    let (result, answers) = run(handoff, |port, state| {
+        let host = format!("127.0.0.1:{port}");
+        // Three times the bound of other requests: another path, another method, another host,
+        // and connections that close without a word.
+        let mut answers = Vec::new();
+        for n in 0..3 * MAX_IGNORED_REQUESTS {
+            match n % 4 {
+                0 => answers.push(get(port, "/favicon.ico", &host)),
+                1 => answers.push(get(
+                    port,
+                    &format!("/callback?code={CODE}&state={state}"),
+                    "evil.example",
+                )),
+                2 => {
+                    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("c");
+                    write!(stream, "POST /callback HTTP/1.1\r\nHost: {host}\r\n\r\n").expect("w");
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer).expect("read");
+                    answers.push(answer);
+                }
+                _ => drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect")),
+            }
+        }
+        assert!(answers.iter().all(|a| a.starts_with("HTTP/1.1 404")));
+        // The bound of wrong states is still whole.
+        for n in 0..MAX_IGNORED_REQUESTS {
+            let answer = get(port, &format!("/callback?state=wrong-{n}"), &host);
+            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        }
+        vec![get(
+            port,
+            &format!("/callback?code={CODE}&state={state}"),
+            &host,
+        )]
+    });
+    assert_eq!(result.expect("grant").code, CODE);
+    assert!(answers[0].starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn a_connection_that_stays_silent_does_not_delay_the_real_callback() {
+    let handoff = start(Duration::from_secs(20));
+    let (result, _) = run(handoff, |port, state| {
+        // Open and silent, for the whole test; one of them with half a request.
+        let silent = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let mut half = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        half.write_all(b"GET /callback?state=").expect("write");
+        thread::sleep(Duration::from_millis(200)); // both are being read now
+        let started = Instant::now();
+        let answer = get(
+            port,
+            &format!("/callback?code={CODE}&state={state}"),
+            &format!("127.0.0.1:{port}"),
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(700),
+            "the callback took {:?}",
+            started.elapsed()
+        );
+        drop((silent, half));
+        vec![answer]
+    });
+    assert_eq!(result.expect("grant").code, CODE);
+}
+
+#[test]
+fn only_a_few_connections_are_read_at_a_time_and_their_number_is_bounded() {
+    // More silent connections than are read at once: the extra ones are closed unread, and the
+    // callback is served as soon as the silent ones have had their time.
+    let handoff = start(Duration::from_secs(20));
+    let (result, _) = run(handoff, |port, state| {
+        let silent: Vec<TcpStream> = (0..MAX_OPEN_CONNECTIONS)
+            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect"))
+            .collect();
+        thread::sleep(Duration::from_millis(300));
+        let mut extra = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        extra
+            .set_read_timeout(Some(Duration::from_millis(1000)))
+            .expect("timeout");
+        let started = Instant::now();
+        let mut byte = [0u8; 1];
+        let closed = matches!(extra.read(&mut byte), Ok(0))
+            || extra
+                .read(&mut byte)
+                .is_err_and(|e| e.kind() == ErrorKind::ConnectionReset);
+        assert!(closed, "the extra connection is closed without an answer");
+        assert!(started.elapsed() < Duration::from_millis(600));
+        thread::sleep(HEAD_TIMEOUT);
+        drop(silent);
+        vec![get(
+            port,
+            &format!("/callback?code={CODE}&state={state}"),
+            &format!("127.0.0.1:{port}"),
+        )]
+    });
+    assert_eq!(result.expect("grant").code, CODE);
+
+    // In all: one connection more than the bound ends the handoff.
+    let handoff = start(Duration::from_secs(60));
+    let (result, _) = run(handoff, |port, _| {
+        let host = format!("127.0.0.1:{port}");
+        for n in 0..MAX_CONNECTIONS {
+            let answer = get(port, "/x", &host);
+            assert!(
+                answer.starts_with("HTTP/1.1 404"),
+                "request {n}: {answer:?}"
+            );
+        }
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+        Vec::new()
+    });
+    assert_eq!(result, Err(HandoffError::InvalidCallback));
 }

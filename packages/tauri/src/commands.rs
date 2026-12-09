@@ -106,9 +106,14 @@ pub(crate) async fn finish_browser_sign_in<R: Runtime>(
         .to_value()
 }
 
+/// Only the sign-in this webview started: a page cannot end the sign-in of another window, nor
+/// one that the application started from Rust. The Rust API cancels whatever is waiting.
 #[command]
-pub(crate) async fn cancel_browser_sign_in<R: Runtime>(app: AppHandle<R>) -> bool {
-    app.passkey().cancel_browser_sign_in()
+pub(crate) async fn cancel_browser_sign_in<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+) -> bool {
+    app.passkey().cancel_browser_sign_in_of(&owner(&webview))
 }
 
 #[command]

@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Jw1980\Passkey\Base64Url;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
+use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\RelyingParty;
 use Jw1980\Passkey\Tests\Support\Fixture;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
@@ -52,6 +53,31 @@ final class PasskeyServerTest extends TestCase
         self::assertSame([['type' => 'public-key', 'alg' => -7], ['type' => 'public-key', 'alg' => -257]], $options['pubKeyCredParams']);
         self::assertSame(32, strlen((string) Base64Url::decode($options['challenge'])));
         self::assertSame([], $options['excludeCredentials']);
+    }
+
+    /**
+     * Finishing a registration takes the account from the caller a second time. Only its ID may
+     * count there: Firebase mode passes the uid in the place of the two names.
+     */
+    public function test_what_is_stored_for_a_passkey_does_not_depend_on_the_names_given_at_the_finish(): void
+    {
+        $device = new SoftPasskey;
+        $ceremony = $this->server->beginRegistration(new PasskeyUser('user-1', 'begin-name', 'Begin Display'));
+        $stored = $this->server->finishRegistration(
+            $ceremony->id,
+            $device->register($ceremony->publicKey, Fixture::ORIGIN),
+            new PasskeyUser('user-1', 'FINISH-NAME-MARKER', 'FINISH-DISPLAY-MARKER'),
+        );
+
+        self::assertSame('Passkey', $stored->name, 'without a name from the caller the passkey gets the fixed text');
+        $rows = $this->fixture->pdo->query('SELECT * FROM passkeys')->fetchAll(\PDO::FETCH_ASSOC);
+        self::assertCount(1, $rows);
+        self::assertSame('user-1', $rows[0]['user_id']);
+        $everything = json_encode([$rows, $stored->toSummary(), get_object_vars($stored)], JSON_INVALID_UTF8_SUBSTITUTE);
+        self::assertIsString($everything);
+        foreach (['FINISH-NAME-MARKER', 'FINISH-DISPLAY-MARKER', 'begin-name', 'Begin Display'] as $text) {
+            self::assertStringNotContainsString($text, $everything);
+        }
     }
 
     public function test_a_server_with_registration_switched_off_refuses_to_begin_and_to_finish(): void

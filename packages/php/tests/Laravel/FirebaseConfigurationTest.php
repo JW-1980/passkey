@@ -26,10 +26,10 @@ final class FirebaseConfigurationTest extends TestCase
         'test_blank_origins_count_as_none' => 'withBlankOrigins',
         'test_a_hub_for_an_android_app_alone_needs_no_web_origin' => 'withOnlyAnAndroidApp',
         'test_the_rule_also_holds_when_the_application_routes_the_hub_itself' => 'withoutRoutes',
-        'test_only_true_enables_the_handoff' => 'handoffSetToText',
+        'test_a_text_that_means_false_keeps_the_handoff_off' => 'handoffSetToText',
         'test_registration_switched_off_refuses_with_the_documented_code' => 'registrationOff',
         'test_the_account_name_settings_reach_the_hub' => 'nameFromRequestWithoutEmail',
-        'test_a_mistyped_email_switch_excludes_the_email_address' => 'emailSwitchMistyped',
+        'test_the_email_switch_given_as_text_excludes_the_email_address' => 'emailSwitchAsText',
         'test_the_resolver_of_the_application_names_the_passkey' => 'withAResolver',
         'test_a_resolver_of_the_wrong_kind_is_a_configuration_error' => 'withAWrongResolver',
         'test_a_configuration_without_the_new_keys_behaves_as_before' => 'publishedBeforeTheseKeys',
@@ -177,10 +177,10 @@ final class FirebaseConfigurationTest extends TestCase
 
     private function handoffSetToText($app): void
     {
-        $app['config']->set('passkey.handoff.enabled', 'yes');
+        $app['config']->set('passkey.handoff.enabled', 'off');
     }
 
-    public function test_only_true_enables_the_handoff(): void
+    public function test_a_text_that_means_false_keeps_the_handoff_off(): void
     {
         $this->postJson('/passkey/handoff/exchange', ['code' => 'x', 'code_verifier' => 'y'])->assertNotFound();
     }
@@ -225,12 +225,12 @@ final class FirebaseConfigurationTest extends TestCase
             ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
     }
 
-    private function emailSwitchMistyped($app): void
+    private function emailSwitchAsText($app): void
     {
         $app['config']->set('passkey.firebase.account_name', ['email' => 'no']);
     }
 
-    public function test_a_mistyped_email_switch_excludes_the_email_address(): void
+    public function test_the_email_switch_given_as_text_excludes_the_email_address(): void
     {
         $this->postJson('/passkey/register/options', [], $this->bearer())
             ->assertStatus(422)->assertExactJson(['error' => ['code' => 'account_name_required', 'message' => 'A name for the passkey is required.']]);

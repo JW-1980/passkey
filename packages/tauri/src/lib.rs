@@ -40,7 +40,8 @@
 //! - The address the system browser opens is configuration. No command accepts an address.
 //! - Headers from the webview are checked and go to the configured base URL only.
 //! - At most one browser sign-in waits at a time. One that a webview started ends when its window
-//!   is destroyed or the webview loads a new page.
+//!   is destroyed or the webview loads a new page, and only that webview can finish or cancel it
+//!   through the commands (the Rust API can cancel any).
 //! - A configuration that cannot work stops the application at start-up, not at the first
 //!   sign-in. An application that must start regardless registers the plugin with
 //!   [`Builder::build_lenient`]: every call then answers a configuration error.
@@ -466,11 +467,21 @@ impl<R: Runtime> Passkey<R> {
         self.core()?.finish_browser_sign_in_secret().await
     }
 
-    /// Ends a waiting browser sign-in (it fails with `cancelled`). Returns whether one was waiting.
+    /// Ends a waiting browser sign-in (it fails with `cancelled`), whoever started it. Returns
+    /// whether one was waiting. The webview command of the same name is narrower: it ends only a
+    /// sign-in that the calling webview started.
     pub fn cancel_browser_sign_in(&self) -> bool {
         self.core
             .as_ref()
             .is_ok_and(|core| core.cancel_browser_sign_in())
+    }
+
+    /// Ends the waiting browser sign-in if exactly this webview started it. This is what the
+    /// webview command `cancel_browser_sign_in` does.
+    pub(crate) fn cancel_browser_sign_in_of(&self, owner: &Owner) -> bool {
+        self.core
+            .as_ref()
+            .is_ok_and(|core| core.cancel_browser_sign_in_of(|of| of == owner))
     }
 
     /// Ends the waiting browser sign-in that a webview of the window `label` started. The plugin

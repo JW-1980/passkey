@@ -157,6 +157,30 @@ final class AuthHubTest extends TestCase
         self::assertTrue(Jwt::verifyRs256($token['input'], $token['signature'], FirebaseKeys::pair('service-account')['public']));
     }
 
+    /** The hub finishes a registration with the uid in the place of the account's names. */
+    public function test_the_stored_passkey_holds_the_uid_only_as_its_owner(): void
+    {
+        $device = new SoftPasskey;
+        $token = $this->idToken();
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        $registered = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => $device->register($options['publicKey'], Fixture::ORIGIN),
+        ], $token);
+        self::assertSame(201, $registered->status, $registered->body);
+        self::assertSame('Passkey', self::json($registered)['passkey']['name'], 'the fixed text for a passkey without a name');
+
+        $rows = $this->fixture->pdo->query('SELECT * FROM passkeys')->fetchAll(\PDO::FETCH_ASSOC);
+        self::assertCount(1, $rows);
+        self::assertSame('firebase-uid-1', $rows[0]['user_id']);
+        self::assertSame('Passkey', $rows[0]['name']);
+        unset($rows[0]['user_id']);
+        $rest = json_encode($rows, JSON_INVALID_UTF8_SUBSTITUTE);
+        self::assertIsString($rest);
+        self::assertStringNotContainsString('firebase-uid-1', $rest, 'no other column holds the uid');
+        self::assertStringNotContainsString('firebase-uid-1', $registered->body);
+    }
+
     public function test_the_passkey_prompt_shows_the_email_and_never_the_uid(): void
     {
         $options = self::json($this->call('POST', '/passkey/register/options', [], $this->idToken()));

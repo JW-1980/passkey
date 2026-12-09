@@ -96,9 +96,20 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   hub's classes itself with `passkey.routes.enabled` off. Session mode keeps the `APP_URL` default.
 - **The desktop handoff is off unless enabled.** `passkey.handoff.enabled` (`PASSKEY_HANDOFF=true`)
   counts in this mode too; without it `handoff/authorize` and `handoff/exchange` answer `404`.
-  No `completer` is needed: the answer is a Firebase custom token. *Before this setting counted, a
-  hub always served both routes; a hub that uses the handoff must now enable it.* A hub built on
+  No `completer` is needed: the answer is a Firebase custom token. A hub built on
   `AuthHub` without Laravel passes `handoff: false` to its constructor to get the same.
+
+  > **Upgrade note (breaking).** Up to `v0.1.2` a Firebase hub always served `handoff/authorize`
+  > and `handoff/exchange`. Now the default is off (`PASSKEY_HANDOFF` unset means `false`): after
+  > upgrading, both routes answer `404` and every desktop sign-in through the hub fails until the
+  > deployment sets **`PASSKEY_HANDOFF=true`** (or `passkey.handoff.enabled => true`). Session
+  > mode is unchanged: it always needed the setting.
+- **Switches take true or false.** `PASSKEY_REGISTRATION`, `PASSKEY_HANDOFF`, `PASSKEY_FIREBASE`,
+  `PASSKEY_FIREBASE_NAME_EMAIL` and `PASSKEY_FIREBASE_NAME_FROM_REQUEST` accept `true`, `false`,
+  `1`, `0`, `on`, `off`, `yes`, `no` (any letter case; an empty value is `false`). Any other value
+  stops the application at start-up with an error that names the configuration key. *Before,
+  `PASSKEY_REGISTRATION=1` switched registration off and `PASSKEY_HANDOFF=off` switched the
+  handoff on.*
 - **What the passkey prompt shows** (`passkey.firebase.account_name`). The authenticator stores a
   name with every passkey and shows it in its picker. By default that is the e-mail address of the
   ID token (else its name, else the uid), as before. The application can supply it instead:
