@@ -95,7 +95,9 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     }
 
     /// Sets the provider of extra headers (see [`HeaderProvider`]). They go with every request
-    /// except the handoff exchange, which is anonymous by contract.
+    /// except the handoff exchange, which is anonymous by contract. `Accept` and `Content-Type`
+    /// are the client's own and are not replaced; a name or value that is not valid HTTP fails
+    /// the call with [`ErrorCode::Unknown`] before anything is sent.
     pub fn with_headers(mut self, headers: HeaderProvider) -> Self {
         self.headers = Some(headers);
         self
@@ -132,7 +134,10 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     /// First half of [`register`](Self::register), for callers that drive the authenticator
     /// themselves.
     pub async fn begin_registration(&self) -> Result<Ceremony, PasskeyError> {
-        ceremony(self.call(Method::Post, "/register/options", None, true).await?)
+        ceremony(
+            self.call(Method::Post, "/register/options", None, true)
+                .await?,
+        )
     }
 
     /// Second half of [`register`](Self::register): `credential` is the `RegistrationResponseJSON`.
@@ -155,7 +160,10 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
 
     /// First half of [`sign_in`](Self::sign_in).
     pub async fn begin_sign_in(&self) -> Result<Ceremony, PasskeyError> {
-        ceremony(self.call(Method::Post, "/login/options", None, true).await?)
+        ceremony(
+            self.call(Method::Post, "/login/options", None, true)
+                .await?,
+        )
     }
 
     /// Second half of [`sign_in`](Self::sign_in): `credential` is the `AuthenticationResponseJSON`.
@@ -211,8 +219,12 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
     /// Browser page of the desktop handoff: asks the server for a single-use code for the
     /// signed-in account and returns the loopback URL to send the browser to. An answer that does
     /// not point at `http://127.0.0.1:<the requested port>/` is refused.
-    pub async fn authorize_handoff(&self, request: &HandoffRequest) -> Result<String, PasskeyError> {
-        let body = json!({ "challenge": request.challenge, "port": request.port, "state": request.state });
+    pub async fn authorize_handoff(
+        &self,
+        request: &HandoffRequest,
+    ) -> Result<String, PasskeyError> {
+        let body =
+            json!({ "challenge": request.challenge, "port": request.port, "state": request.state });
         let answer = self
             .call(Method::Post, "/handoff/authorize", Some(body), true)
             .await?;
@@ -265,7 +277,22 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         }
         if with_headers {
             if let Some(provider) = &self.headers {
-                headers.extend(provider());
+                for (name, value) in provider() {
+                    if !valid_header(&name, &value) {
+                        // Neither the name nor the value is repeated: the value can be a token.
+                        return Err(PasskeyError::new(
+                            ErrorCode::Unknown,
+                            "An extra request header is not a valid HTTP header.",
+                        ));
+                    }
+                    // The contract's own two headers are not the application's to change.
+                    if name.eq_ignore_ascii_case("accept")
+                        || name.eq_ignore_ascii_case("content-type")
+                    {
+                        continue;
+                    }
+                    headers.push((name, value));
+                }
             }
         }
         let request = Request {
@@ -280,11 +307,10 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
         })?;
 
         let ok = (200..300).contains(&response.status);
-        let payload: Option<Value> = if response.body.trim().is_empty() {
-            None
-        } else {
-            serde_json::from_str(&response.body).ok()
-        };
+        if ok && response.status == 204 {
+            return Ok(Value::Null);
+        }
+        let payload: Option<Value> = serde_json::from_str(&response.body).ok();
         if !ok {
             let error = payload.as_ref().and_then(|value| value.get("error"));
             let text = |field: &str| {
@@ -299,14 +325,35 @@ impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
                 text("message"),
             ));
         }
-        match payload {
-            Some(value) => Ok(value),
-            None if response.status == 204 || response.body.trim().is_empty() => Ok(Value::Null),
-            None => Err(PasskeyError::invalid_response(
-                "The server did not answer with JSON.",
-            )),
-        }
+        payload
+            .ok_or_else(|| PasskeyError::invalid_response("The server did not answer with JSON."))
     }
+}
+
+/// A header name is an HTTP token; a value holds no control character (so no line break).
+fn valid_header(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+        && !value.chars().any(|c| c.is_control() && c != '\t')
 }
 
 fn ceremony(answer: Value) -> Result<Ceremony, PasskeyError> {

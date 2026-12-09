@@ -35,6 +35,25 @@ if ($method === 'GET' && $path === '/app.js') {
     return;
 }
 
+// Static files of the WASM example (examples/wasm): its page script and the generated module.
+// Build them first with examples/wasm/build.sh; until then these answer 404.
+if ($method === 'GET' && preg_match('#^/wasm/(app\.js|pkg/[a-z_]+\.(?:js|wasm))$#', $path, $match) === 1) {
+    $file = __DIR__.'/../../wasm/'.($match[1] === 'app.js' ? 'www/app.js' : $match[1]);
+    if (! is_file($file)) {
+        http_response_code(404);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo 'Not built. Run examples/wasm/build.sh.';
+
+        return;
+    }
+    header('Content-Type: '.(str_ends_with($file, '.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8'));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: no-store');
+    readfile($file);
+
+    return;
+}
+
 // --- Setup -------------------------------------------------------------------------------------
 
 $origin = getenv('PASSKEY_EXAMPLE_ORIGIN') ?: 'http://localhost:8080';
@@ -139,6 +158,44 @@ try {
                 <button id="deny" type="button">Deny</button>
               </section>
               <script type="module" src="/app.js"></script>
+            </body>
+            </html>
+            HTML;
+
+        return;
+    }
+
+    // The same application with its passkey client written in Rust and compiled to WebAssembly
+    // (examples/wasm). WebAssembly needs 'wasm-unsafe-eval' in the content security policy.
+    if ($method === 'GET' && $path === '/wasm') {
+        header('Content-Type: text/html; charset=utf-8');
+        header("Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'");
+        $csrf = htmlspecialchars($_SESSION['csrf'], ENT_QUOTES);
+        echo <<<HTML
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+              <meta name="csrf-token" content="{$csrf}">
+              <title>Passkey example (Rust, WebAssembly)</title>
+              <style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}button{margin:.25rem .25rem .25rem 0;padding:.5rem .9rem}</style>
+            </head>
+            <body>
+              <h1>Passkey example (Rust, WebAssembly)</h1>
+              <p>Passkeys supported by this browser: <strong id="support">…</strong></p>
+              <p id="status" role="status" aria-live="polite"></p>
+              <section id="guest" hidden>
+                <button id="sign-in" type="button">Sign in with a passkey</button>
+                <form id="demo"><label>Name <input id="demo-name" required maxlength="50" autocomplete="username"></label>
+                <button>Create demo account</button></form>
+              </section>
+              <section id="member" hidden>
+                <p>Signed in as <strong id="who"></strong></p>
+                <button id="add" type="button">Add a passkey</button>
+                <button id="sign-out" type="button">Sign out</button>
+                <ul id="list"></ul>
+              </section>
+              <script type="module" src="/wasm/app.js"></script>
             </body>
             </html>
             HTML;

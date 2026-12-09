@@ -167,13 +167,18 @@ impl WebAuthenticator {
         }
         let response = get(&credential, "response").ok_or_else(unreadable)?;
         let mut out = Map::new();
-        out.insert("clientDataJSON".into(), bytes_field(&response, "clientDataJSON")?);
+        out.insert(
+            "clientDataJSON".into(),
+            bytes_field(&response, "clientDataJSON")?,
+        );
         out.insert(
             "authenticatorData".into(),
             bytes_field(&response, "authenticatorData")?,
         );
         out.insert("signature".into(), bytes_field(&response, "signature")?);
-        if let Some(handle) = get(&response, "userHandle").filter(|v| !v.is_null() && !v.is_undefined()) {
+        if let Some(handle) =
+            get(&response, "userHandle").filter(|v| !v.is_null() && !v.is_undefined())
+        {
             out.insert("userHandle".into(), Value::String(encode(&handle)?));
         }
         credential_json(&credential, out)
@@ -200,20 +205,24 @@ impl Authenticator for WebAuthenticator {
         }
         let response = get(&credential, "response").ok_or_else(unreadable)?;
         let mut out = Map::new();
-        out.insert("clientDataJSON".into(), bytes_field(&response, "clientDataJSON")?);
+        out.insert(
+            "clientDataJSON".into(),
+            bytes_field(&response, "clientDataJSON")?,
+        );
         out.insert(
             "attestationObject".into(),
             bytes_field(&response, "attestationObject")?,
         );
         // Level 3 fields; older browsers lack the methods, and the server does not need them.
-        if let Some(data) = call0(&response, "getAuthenticatorData") {
-            out.insert("authenticatorData".into(), Value::String(encode(&data)?));
+        if let Some(data) = call0(&response, "getAuthenticatorData").and_then(|v| encode(&v).ok()) {
+            out.insert("authenticatorData".into(), Value::String(data));
         }
-        if let Some(algorithm) = call0(&response, "getPublicKeyAlgorithm").and_then(|v| v.as_f64()) {
+        if let Some(algorithm) = call0(&response, "getPublicKeyAlgorithm").and_then(|v| v.as_f64())
+        {
             out.insert("publicKeyAlgorithm".into(), Value::from(algorithm as i64));
         }
-        if let Some(key) = call0(&response, "getPublicKey").filter(|v| !v.is_null() && !v.is_undefined()) {
-            out.insert("publicKey".into(), Value::String(encode(&key)?));
+        if let Some(key) = call0(&response, "getPublicKey").and_then(|v| encode(&v).ok()) {
+            out.insert("publicKey".into(), Value::String(key));
         }
         let transports: Vec<Value> = call0(&response, "getTransports")
             .and_then(|list| list.dyn_into::<Array>().ok())
@@ -343,14 +352,21 @@ fn to_js_options(
             .ok_or_else(bad)?;
         for (index, entry) in entries.iter().enumerate() {
             let id = entry.get("id").and_then(Value::as_str).ok_or_else(bad)?;
-            set(&js_list.get(index as u32), "id", &decode(id).ok_or_else(bad)?);
+            set(
+                &js_list.get(index as u32),
+                "id",
+                &decode(id).ok_or_else(bad)?,
+            );
         }
     }
     Ok(object)
 }
 
 /// The common part of both response forms.
-fn credential_json(credential: &JsValue, response: Map<String, Value>) -> Result<Value, PasskeyError> {
+fn credential_json(
+    credential: &JsValue,
+    response: Map<String, Value>,
+) -> Result<Value, PasskeyError> {
     let id = get(credential, "id")
         .and_then(|v| v.as_string())
         .ok_or_else(unreadable)?;
@@ -360,7 +376,8 @@ fn credential_json(credential: &JsValue, response: Map<String, Value>) -> Result
     out.insert("rawId".into(), raw_id);
     out.insert("type".into(), Value::String("public-key".into()));
     out.insert("response".into(), Value::Object(response));
-    if let Some(attachment) = get(credential, "authenticatorAttachment").and_then(|v| v.as_string()) {
+    if let Some(attachment) = get(credential, "authenticatorAttachment").and_then(|v| v.as_string())
+    {
         out.insert("authenticatorAttachment".into(), Value::String(attachment));
     }
     // Extension results are plain data for the extensions this library asks for (none); binary

@@ -107,7 +107,11 @@ impl PasskeyError {
         self
     }
 
-    pub(crate) fn server(status: u16, server_code: Option<String>, message: Option<String>) -> Self {
+    pub(crate) fn server(
+        status: u16,
+        server_code: Option<String>,
+        message: Option<String>,
+    ) -> Self {
         Self {
             code: ErrorCode::Server,
             message: message

@@ -46,7 +46,11 @@ impl fmt::Debug for Request {
             .field("url", &self.url)
             .field(
                 "headers",
-                &self.headers.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>(),
             )
             .field("body", &self.body.as_ref().map(|_| "<redacted>"))
             .finish()

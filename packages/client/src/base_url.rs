@@ -7,7 +7,8 @@ pub struct BaseUrl(String);
 impl BaseUrl {
     /// Accepts `https://host[:port][/path]`, and `http://` only on a loopback host (`localhost`,
     /// `127.0.0.1`, `[::1]`). With `allow_relative` also an absolute path such as `/passkey`
-    /// (a browser resolves it against the page). No query, no fragment, no user info.
+    /// (a browser resolves it against the page). No query, no fragment, no user info, no
+    /// backslash; the scheme is lower case; a port is a number up to 65535.
     pub fn parse(text: &str, allow_relative: bool) -> Result<Self, ConfigError> {
         let trimmed = text.trim_end_matches('/');
         if text.is_empty()
@@ -43,7 +44,8 @@ impl BaseUrl {
         }
         let host = host_of(authority)
             .ok_or_else(|| ConfigError("the base URL has a malformed host or port".into()))?;
-        let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+        let loopback =
+            host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]");
         match scheme {
             "https" => Ok(Self(trimmed.to_owned())),
             "http" if loopback => Ok(Self(trimmed.to_owned())),
@@ -64,28 +66,47 @@ impl BaseUrl {
     }
 }
 
-/// The host of `host[:port]`, where the host may be a bracketed IPv6 address.
+/// The host of `host[:port]`, where the host may be a bracketed IPv6 address. `None` when the
+/// host holds anything but name characters, or the port is not a number up to 65535.
 fn host_of(authority: &str) -> Option<&str> {
     let (host, port) = if authority.starts_with('[') {
         let end = authority.find(']')?;
         let (host, rest) = authority.split_at(end + 1);
-        (host, rest.strip_prefix(':'))
+        match rest.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if rest.is_empty() => (host, None),
+            None => return None,
+        }
     } else {
         match authority.split_once(':') {
             Some((host, port)) => (host, Some(port)),
             None => (authority, None),
         }
     };
-    if host.is_empty() {
-        return None;
-    }
-    match port {
-        None if authority.len() == host.len() => Some(host),
-        Some(port) if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) => {
-            Some(host)
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(address) => {
+            address.contains(':')
+                && address
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
         }
-        _ => None,
-    }
+        None => {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        }
+    };
+    let port_ok = match port {
+        None => true,
+        Some(port) => {
+            !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        }
+    };
+    (host_ok && port_ok).then_some(host)
 }
 
 /// Percent-encodes one path segment (everything but RFC 3986's unreserved characters).

@@ -57,6 +57,22 @@ if command -v cargo >/dev/null; then
     run "rust firebase: lints" packages/firebase cargo clippy --all-features --all-targets -- -D warnings
     run "rust firebase: tests" packages/firebase cargo test --all-features
     run "rust firebase: example" packages/firebase cargo build --features desktop --example desktop_sign_in
+    run "rust client: format" packages/client cargo fmt --check
+    run "rust client: lints" packages/client cargo clippy --all-targets --features reqwest -- -D warnings
+    run "rust client: tests" packages/client cargo test --features reqwest
+    if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+        run "rust client: lints (wasm)" packages/client cargo clippy --target wasm32-unknown-unknown --features web -- -D warnings
+        run "wasm example: format" examples/wasm cargo fmt --check
+        run "wasm example: lints" examples/wasm cargo clippy --target wasm32-unknown-unknown -- -D warnings
+        # build.sh itself refuses a wasm-bindgen command of another version than Cargo.lock's crate.
+        if command -v wasm-bindgen >/dev/null; then
+            run "wasm example: build" examples/wasm ./build.sh
+        else
+            skip "wasm example: build" "wasm-bindgen is not installed (examples/wasm/build.sh prints the command)"
+        fi
+    else
+        skip "rust client: wasm" "run 'rustup target add wasm32-unknown-unknown'"
+    fi
 else
     skip "rust" "cargo is not installed"
 fi
@@ -74,6 +90,12 @@ if [[ -f examples/plain-php/public/app.js && -x packages/php/vendor/bin/phpunit 
     run "end to end" . node --test e2e/passkey.e2e.mjs
 else
     skip "end to end" "needs the example bundle, the PHP dependencies and Playwright"
+fi
+if [[ -f examples/wasm/pkg/passkey_wasm_example_bg.wasm && -f packages/php/vendor/autoload.php ]] \
+    && node -e "require('playwright')" 2>/dev/null; then
+    run "end to end: wasm" . node --test e2e/wasm.e2e.mjs
+else
+    skip "end to end: wasm" "needs the built module (examples/wasm/build.sh), the PHP dependencies and Playwright"
 fi
 # The Firebase tests (PHP EmulatorTest, Rust tests/emulator.rs, e2e/firebase.e2e.mjs) run against
 # the Firebase Auth emulator when FIREBASE_AUTH_EMULATOR_HOST is set; without it they skip.
