@@ -68,6 +68,16 @@ final class PasskeyServer
      * @param  AlgorithmPolicy|null  $algorithms  The accepted signature algorithms, most preferred first
      *                                            (null: ES256, RS256). A passkey whose algorithm is not
      *                                            on the list can neither register nor sign in.
+     * @param  bool  $registrationEnabled  False refuses every new registration with
+     *                                     `registration_disabled`; signing in with and managing
+     *                                     the passkeys that exist is not affected.
+     * @param  AuthenticatorNames|null  $authenticators  Names an authenticator by its AAGUID, for a
+     *                                                   passkey registered without a name (L20).
+     *
+     * The handle of a passkey is the HMAC of the account and its purpose (L19), so passkeys of
+     * different purposes are told apart by it. A change of the secret therefore makes passkeys
+     * registered before it count as another purpose: they still sign in (each stores its handle),
+     * but they no longer exclude, and are no longer listed under, the passkeys registered after it.
      */
     public function __construct(
         private readonly RelyingParty $relyingParty,
@@ -78,6 +88,8 @@ final class PasskeyServer
         private readonly int $maxPasskeysPerUser = 10,
         ?ClockInterface $clock = null,
         ?AlgorithmPolicy $algorithms = null,
+        private readonly bool $registrationEnabled = true,
+        private readonly ?AuthenticatorNames $authenticators = null,
     ) {
         if (strlen($userHandleSecret) < 32) {
             throw new InvalidArgumentException('The user handle secret must be at least 32 bytes.');
@@ -100,9 +112,36 @@ final class PasskeyServer
      * 10 November 2026) that iOS Safari returns a handle of arbitrary bytes altered, after which a
      * sign-in no longer matches; an ASCII handle survives that.
      */
-    public function userHandle(string $userId): string
+    public function userHandle(string $userId, ?string $purpose = null): string
     {
-        return hash_hmac('sha256', "passkey-user-handle\0".$userId, $this->userHandleSecret);
+        if ($purpose === null) {
+            return hash_hmac('sha256', "passkey-user-handle\0".$userId, $this->userHandleSecret);
+        }
+
+        // A purpose is part of the input, under a prefix the default handle cannot have, so two
+        // purposes (and the default) never give the same `user.id` for one account (L19).
+        return hash_hmac('sha256', "passkey-user-handle-purpose\0".self::purpose($purpose)."\0".$userId, $this->userHandleSecret);
+    }
+
+    /**
+     * The purpose of a passkey (L19): what the application uses it for, such as `hub` or `app-lock`.
+     * An authenticator keeps one passkey per relying party and `user.id`; a purpose gives each use
+     * its own `user.id`, so that registering one does not replace another.
+     *
+     * @throws PasskeyException `invalid_request`
+     */
+    private static function purpose(string $purpose): string
+    {
+        if (preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $purpose) !== 1) {
+            throw PasskeyException::invalidRequest('A purpose is 1 to 32 characters: lower-case letters, digits, - and _, starting with a letter.');
+        }
+
+        return $purpose;
+    }
+
+    public function registrationEnabled(): bool
+    {
+        return $this->registrationEnabled;
     }
 
     /**
@@ -111,16 +150,21 @@ final class PasskeyServer
      * @param  array<string, scalar>  $context  Kept with the ceremony and handed to the `$authorize`
      *                                          check of {@see finishRegistration()}, for example which
      *                                          proof the caller demands. Never sent to the client.
+     * @param  string|null  $purpose  What the passkey is for (L19): each purpose gets its own `user.id`.
      */
-    public function beginRegistration(PasskeyUser $user, array $context = []): Ceremony
+    public function beginRegistration(PasskeyUser $user, array $context = [], ?string $purpose = null): Ceremony
     {
-        $existing = $this->credentials->forUser($user->id);
-        if (count($existing) >= $this->maxPasskeysPerUser) {
+        $this->requireRegistration();
+        $all = $this->credentials->forUser($user->id);
+        if (count($all) >= $this->maxPasskeysPerUser) {
             throw PasskeyException::tooManyPasskeys($this->maxPasskeysPerUser);
         }
         $challenge = random_bytes(32);
-        // An account keeps the handle of its first passkey, so the authenticator sees one account.
-        $handle = $existing === [] ? $this->userHandle($user->id) : $existing[0]->userHandle;
+        // The handle is the HMAC of the account (and the purpose, L19). Only the passkeys with that
+        // handle exclude a new one: a passkey of another purpose is another account to the
+        // authenticator, which would otherwise refuse the registration.
+        $handle = $this->userHandle($user->id, $purpose);
+        $existing = self::ofHandle($all, $handle);
 
         $id = $this->remember([
             'purpose' => 'register',
@@ -164,7 +208,9 @@ final class PasskeyServer
      */
     public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?Closure $authorize = null, ?Closure $beforeStore = null): StoredPasskey
     {
-        $name = self::cleanName($name ?? 'Passkey');
+        // Checked before the ceremony is read: a registration started before the switch does not finish.
+        $this->requireRegistration();
+        $name = $name === null ? null : self::cleanName($name);
         $state = $this->recall($ceremonyId, 'register');
         if (! hash_equals((string) ($state['userId'] ?? ''), $user->id)) {
             throw PasskeyException::ceremonyExpired();
@@ -210,6 +256,8 @@ final class PasskeyServer
         if ($this->credentials->countForUser($user->id) >= $this->maxPasskeysPerUser) {
             throw PasskeyException::tooManyPasskeys($this->maxPasskeysPerUser);
         }
+        $aaguid = $record->aaguid->toRfc4122();
+        $name ??= $this->defaultName($aaguid);
         $passkey = new StoredPasskey(
             credentialId: $record->publicKeyCredentialId,
             userId: $user->id,
@@ -217,7 +265,7 @@ final class PasskeyServer
             publicKey: $record->credentialPublicKey,
             counter: $record->counter,
             transports: self::transports($record->transports),
-            aaguid: $record->aaguid->toRfc4122(),
+            aaguid: $aaguid,
             backupEligible: $record->backupEligible === true,
             backedUp: $record->backupStatus === true,
             attestationType: $record->attestationType,
@@ -234,14 +282,25 @@ final class PasskeyServer
         return $passkey;
     }
 
+    private function requireRegistration(): void
+    {
+        if (! $this->registrationEnabled) {
+            throw PasskeyException::registrationDisabled();
+        }
+    }
+
     /**
      * Starts a sign-in. Without an account every discoverable passkey of this relying party may
      * answer. With an account (re-confirming someone who is already signed in) only that account's
-     * passkeys are accepted.
+     * passkeys are accepted, and with a purpose as well (L19) only that account's passkeys of it.
      */
-    public function beginAuthentication(?string $userId = null): Ceremony
+    public function beginAuthentication(?string $userId = null, ?string $purposeOfPasskey = null): Ceremony
     {
-        return $this->beginAssertion('login', $userId);
+        if ($purposeOfPasskey !== null && $userId === null) {
+            throw PasskeyException::invalidRequest('A purpose needs an account.');
+        }
+
+        return $this->beginAssertion('login', $userId, $purposeOfPasskey);
     }
 
     /**
@@ -251,7 +310,7 @@ final class PasskeyServer
      */
     public function beginConfirmation(string $userId): Ceremony
     {
-        return $this->beginAssertion('confirm', $userId);
+        return $this->beginAssertion('confirm', $userId, null);
     }
 
     /**
@@ -264,10 +323,15 @@ final class PasskeyServer
         return $this->finishAssertion('confirm', $ceremonyId, $credential, $userId);
     }
 
-    private function beginAssertion(string $purpose, ?string $userId): Ceremony
+    private function beginAssertion(string $purpose, ?string $userId, ?string $purposeOfPasskey): Ceremony
     {
         $challenge = random_bytes(32);
         $allowed = $userId === null ? [] : $this->credentials->forUser($userId);
+        $handle = null;
+        if ($userId !== null && $purposeOfPasskey !== null) {
+            $handle = $this->userHandle($userId, $purposeOfPasskey);
+            $allowed = self::ofHandle($allowed, $handle);
+        }
         if ($userId !== null && $allowed === []) {
             throw PasskeyException::invalidPasskey();
         }
@@ -275,6 +339,7 @@ final class PasskeyServer
             'purpose' => $purpose,
             'challenge' => Base64Url::encode($challenge),
             'userId' => $userId,
+            'userHandle' => $handle === null ? null : Base64Url::encode($handle),
         ]);
 
         return new Ceremony($id, [
@@ -317,6 +382,10 @@ final class PasskeyServer
             if ($stored === null || ($expectedUser !== null && ! hash_equals($stored->userId, $expectedUser))) {
                 throw new InvalidArgumentException('Unknown passkey.');
             }
+            $expectedHandle = isset($state['userHandle']) && is_string($state['userHandle']) ? self::bytes($state['userHandle']) : null;
+            if ($expectedHandle !== null && ! hash_equals($expectedHandle, $stored->userHandle)) {
+                throw new InvalidArgumentException('A passkey of another purpose.');
+            }
             $options = PublicKeyCredentialRequestOptions::create(
                 self::bytes($state['challenge'] ?? null),
                 $this->relyingParty->id,
@@ -354,17 +423,42 @@ final class PasskeyServer
     }
 
     /**
+     * The passkeys of one purpose (L19); without a purpose, every passkey of the account.
+     *
+     * @return list<StoredPasskey>
+     */
+    public function passkeysForPurpose(string $userId, ?string $purpose): array
+    {
+        $all = $this->credentials->forUser($userId);
+
+        return $purpose === null ? $all : self::ofHandle($all, $this->userHandle($userId, $purpose));
+    }
+
+    /**
+     * @param  list<StoredPasskey>  $passkeys
+     * @return list<StoredPasskey>
+     */
+    private static function ofHandle(array $passkeys, string $handle): array
+    {
+        return array_values(array_filter($passkeys, static fn (StoredPasskey $p): bool => hash_equals($handle, $p->userHandle)));
+    }
+
+    /**
      * What a signed-in client needs for WebAuthn's Signal API: the relying-party ID, the account's
      * user handle (base64url, as the authenticator stores it) and the IDs of every passkey the server
      * still accepts for the account. Passing it to `signalAllAcceptedCredentials` lets the passkey
      * provider hide passkeys deleted here. Only for the account itself, never for a guest.
      *
+     * The user handle is the one of `$purpose` (L19; null: the default handle). The list always holds
+     * every passkey of the account, of every purpose: a provider only compares it with the passkeys
+     * it keeps under that handle, so a longer list can never hide a passkey the server accepts.
+     *
      * @return array{rpId: string, userId: string, allAcceptedCredentialIds: list<string>}
      */
-    public function signals(string $userId): array
+    public function signals(string $userId, ?string $purpose = null): array
     {
         $passkeys = $this->credentials->forUser($userId);
-        $handle = $passkeys === [] ? $this->userHandle($userId) : $passkeys[0]->userHandle;
+        $handle = $this->userHandle($userId, $purpose);
 
         return [
             'rpId' => $this->relyingParty->id,
@@ -393,6 +487,25 @@ final class PasskeyServer
         if ($credentialId === null || ! $this->credentials->delete($userId, $credentialId)) {
             throw PasskeyException::notFound();
         }
+    }
+
+    /**
+     * The name of a passkey registered without one (L20): the provider the authenticator's AAGUID
+     * stands for, when the application's {@see AuthenticatorNames} knows it, else "Passkey" and the
+     * date (UTC). A name from the resolver goes through the same cleaning as one from the user.
+     */
+    private function defaultName(string $aaguid): string
+    {
+        $provider = $this->authenticators?->nameFor($aaguid);
+        if ($provider !== null) {
+            try {
+                return self::cleanName($provider);
+            } catch (PasskeyException) {
+                // An unusable name from the resolver: the date name below is still correct.
+            }
+        }
+
+        return 'Passkey '.$this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d');
     }
 
     private static function cleanName(string $name): string

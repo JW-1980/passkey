@@ -12,6 +12,8 @@ use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\StoredPasskey;
+use Psr\Clock\ClockInterface;
+use Symfony\Component\Clock\NativeClock;
 use Throwable;
 
 /**
@@ -42,6 +44,10 @@ use Throwable;
  */
 final class FirebasePasskeys
 {
+    private readonly AccountNames $names;
+
+    private readonly ClockInterface $clock;
+
     public function __construct(
         private readonly PasskeyServer $passkeys,
         private readonly HandoffServer $handoff,
@@ -51,7 +57,11 @@ final class FirebasePasskeys
         private readonly int $recentSignInSeconds = 600,
         private readonly ?PasskeyNotifier $notifier = null,
         private readonly bool $checkUserOnSignIn = true,
+        ?AccountNames $names = null,
+        ?ClockInterface $clock = null,
     ) {
+        $this->clock = $clock ?? new NativeClock;
+        $this->names = $names ?? new AccountNames;
         if ($recentSignInSeconds < 60 || $recentSignInSeconds > 3600) {
             throw new InvalidArgumentException('The recent sign-in window must be 60 to 3600 seconds.');
         }
@@ -77,24 +87,31 @@ final class FirebasePasskeys
     /**
      * Starts adding a passkey. The answer's `proof` says what {@see finishRegistration()} needs:
      * `{method: "passkey", ceremony, publicKey}` (sign this confirmation with an existing passkey of
-     * the account) or `{method: "reauthentication"}` (sign in to Firebase again, then send that ID
-     * token).
+     * the account, of any purpose) or `{method: "reauthentication"}` (sign in to Firebase again, then
+     * send that ID token).
+     *
+     * @param  string|null  $name  The account name the client asks for in the passkey prompt
+     *                             (`user.name`); see {@see AccountNames} for when it is taken.
+     * @param  string|null  $displayName  Likewise `user.displayName`.
+     * @param  string|null  $purpose  What the passkey is for (L19): each purpose gets its own `user.id`.
      */
-    public function beginRegistration(FirebaseIdentity $identity): Ceremony
+    public function beginRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null, ?string $purpose = null): Ceremony
     {
+        $this->requireRegistration();
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
+        $user = $this->names->user($identity, $name, $displayName);
         if ($this->passkeys->passkeys($identity->uid) !== []) {
             $confirmation = $this->passkeys->beginConfirmation($identity->uid);
-            $ceremony = $this->passkeys->beginRegistration(self::user($identity), [
+            $ceremony = $this->passkeys->beginRegistration($user, [
                 'proof' => 'passkey',
                 'confirmation' => hash('sha256', $confirmation->id),
-            ]);
+            ], $purpose);
 
             return $ceremony->withProof(['method' => 'passkey', 'ceremony' => $confirmation->id, 'publicKey' => $confirmation->publicKey]);
         }
 
-        return $this->passkeys->beginRegistration(self::user($identity), ['proof' => 'reauthentication'])
+        return $this->passkeys->beginRegistration($user, ['proof' => 'reauthentication'], $purpose)
             ->withProof(['method' => 'reauthentication']);
     }
 
@@ -112,6 +129,7 @@ final class FirebasePasskeys
      */
     public function finishRegistration(FirebaseIdentity $identity, string $ceremonyId, array $credential, ?string $name = null, array $proof = []): StoredPasskey
     {
+        $this->requireRegistration();
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
         $proven = '';
@@ -130,7 +148,8 @@ final class FirebasePasskeys
                 throw FirebaseException::unavailable('notification', $failure);
             }
         };
-        $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, self::user($identity), $name, $authorize, $beforeStore);
+        // The prompt's texts were fixed when the ceremony began; here only the uid counts.
+        $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name, $authorize, $beforeStore);
         // Two parallel finishes of one session without a second factor could both have passed the
         // check; only the first passkey of such a session stays.
         if (! $identity->isMultiFactor()) {
@@ -199,9 +218,16 @@ final class FirebasePasskeys
         return $count;
     }
 
-    public function beginSignIn(): Ceremony
+    /**
+     * Starts a sign-in. Without an identity every discoverable passkey of the relying party may
+     * answer. With one (re-confirmation of a signed-in member, L18) `allowCredentials` lists that
+     * member's passkeys, never empty, and an assertion of another member's passkey is refused.
+     *
+     * @param  string|null  $purpose  Limits the passkeys to those of one purpose (L19).
+     */
+    public function beginSignIn(?FirebaseIdentity $identity = null, ?string $purpose = null): Ceremony
     {
-        return $this->passkeys->beginAuthentication();
+        return $this->passkeys->beginAuthentication($identity?->uid, $purpose);
     }
 
     /**
@@ -226,23 +252,51 @@ final class FirebasePasskeys
             }
         }
 
-        return $this->grant($result->userId, ['login_method' => 'passkey', 'login_mfa' => true]);
+        // The moment of the assertion travels in the token, so that recency checks use it and not
+        // the (later) moment the app exchanges its custom token (L24).
+        return $this->grant($result->userId, [
+            'login_method' => 'passkey',
+            'login_mfa' => true,
+            'login_auth_time' => $this->clock->now()->getTimestamp(),
+        ]);
     }
 
     /**
      * Input for WebAuthn's Signal API for a Firebase user (see {@see PasskeyServer::signals()}).
      *
+     * @param  string|null  $purpose  The purpose whose user handle is signalled (L19).
      * @return array{rpId: string, userId: string, allAcceptedCredentialIds: list<string>}
      */
-    public function signals(string $uid): array
+    public function signals(string $uid, ?string $purpose = null): array
     {
-        return $this->passkeys->signals($uid);
+        return $this->passkeys->signals($uid, $purpose);
+    }
+
+    /**
+     * What the passkey list hands the client for the Signal API: {@see signals()} and, when the
+     * server itself decides the prompt's texts ({@see AccountNames::forSignal()}), the account's
+     * current `name` and `displayName` for `signalCurrentUserDetails`. Without them the client only
+     * signals the accepted passkeys, so it never overwrites a name the client chose itself or
+     * reveals an e-mail address the deployment keeps out of the prompt.
+     *
+     * @return array{rpId: string, userId: string, allAcceptedCredentialIds: list<string>, name?: string, displayName?: string}
+     */
+    public function accountSignal(FirebaseIdentity $identity, ?string $purpose = null): array
+    {
+        $signal = $this->passkeys->signals($identity->uid, $purpose);
+        $user = $this->names->forSignal($identity);
+        if ($user !== null) {
+            $signal['name'] = $user->name;
+            $signal['displayName'] = $user->displayName;
+        }
+
+        return $signal;
     }
 
     /** @return list<StoredPasskey> */
-    public function passkeys(FirebaseIdentity $identity): array
+    public function passkeys(FirebaseIdentity $identity, ?string $purpose = null): array
     {
-        return $this->passkeys->passkeys($identity->uid);
+        return $this->passkeys->passkeysForPurpose($identity->uid, $purpose);
     }
 
     public function rename(FirebaseIdentity $identity, string $id, string $name): StoredPasskey
@@ -356,10 +410,11 @@ final class FirebasePasskeys
         }
     }
 
-    private static function user(FirebaseIdentity $identity): PasskeyUser
+    /** Before the recency check, so that nobody is asked to sign in again for something that is off. */
+    private function requireRegistration(): void
     {
-        $label = $identity->label();
-
-        return new PasskeyUser($identity->uid, $label, $identity->name ?? $label);
+        if (! $this->passkeys->registrationEnabled()) {
+            throw PasskeyException::registrationDisabled();
+        }
     }
 }

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "passkey-example",
+  "version": "0.1.0",
+  "identifier": "com.jw1980.passkey.example",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [{ "title": "Passkey example", "width": 480, "height": 360 }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'"
+    }
+  },
+  "plugins": {
+    "passkey": {
+      "baseUrl": "http://localhost:8765/passkey",
+      "handoffPage": "http://localhost:8765/desktop-sign-in"
+    }
+  }
+}

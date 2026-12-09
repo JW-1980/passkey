@@ -16,10 +16,13 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Jw1980\Passkey\AlgorithmPolicy;
+use Jw1980\Passkey\AuthenticatorNames;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
+use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
+use Jw1980\Passkey\Firebase\ApiKeyUserCheck;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FileKeyCache;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -28,6 +31,7 @@ use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ProjectId;
+use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\Firebase\ServiceAccount;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\Laravel\Contracts\CompletesHandoff;
@@ -52,17 +56,34 @@ final class PasskeyServiceProvider extends ServiceProvider
         $this->app->singleton(RelyingParty::class, static function (Application $app): RelyingParty {
             $config = (array) self::config($app)->get('passkey.relying_party');
             $url = (string) self::config($app)->get('app.url');
-            $origins = array_values((array) ($config['origins'] ?? []));
-            if ($origins === []) {
-                $origins = [$url];
+            $firebase = self::config($app)->get('passkey.firebase.enabled') === true;
+            $origins = [];
+            foreach ((array) ($config['origins'] ?? []) as $origin) {
+                if (is_string($origin) && trim($origin) !== '') {
+                    $origins[] = $origin;
+                }
             }
+            $hasOrigins = $origins !== [];
             foreach ((array) self::config($app)->get('passkey.android.fingerprints') as $fingerprint) {
                 $origins[] = WellKnown::androidOrigin((string) $fingerprint);
             }
             $id = $config['id'] ?? null;
+            $hasId = is_string($id) && trim($id) !== '';
+            if ($firebase) {
+                // The hub is the relying party of other sites and apps. Deriving who it is from
+                // APP_URL would silently bind every passkey to whatever that happens to hold.
+                if (! $hasId) {
+                    throw FirebaseException::configuration('Firebase mode needs PASSKEY_RP_ID (passkey.relying_party.id); the host of APP_URL is not used.');
+                }
+                if ($origins === []) {
+                    throw FirebaseException::configuration('Firebase mode needs PASSKEY_ORIGINS (passkey.relying_party.origins) or an Android app; APP_URL is not used.');
+                }
+            } elseif (! $hasOrigins) {
+                array_unshift($origins, $url);
+            }
 
             return new RelyingParty(
-                is_string($id) && $id !== '' ? $id : strtolower((string) parse_url($url, PHP_URL_HOST)),
+                $hasId ? trim((string) $id) : strtolower((string) parse_url($url, PHP_URL_HOST)),
                 (string) ($config['name'] ?? self::config($app)->get('app.name')),
                 $origins,
                 array_values(array_map('strval', (array) ($config['related_origins'] ?? []))),
@@ -84,6 +105,8 @@ final class PasskeyServiceProvider extends ServiceProvider
             (int) self::config($app)->get('passkey.ceremony_ttl'),
             (int) self::config($app)->get('passkey.max_passkeys'),
             algorithms: self::algorithms($app),
+            registrationEnabled: self::config($app)->get('passkey.registration.enabled') === true,
+            authenticators: self::authenticatorNames($app),
         ));
 
         $this->app->singleton(HandoffServer::class, static fn (Application $app): HandoffServer => new HandoffServer(
@@ -106,10 +129,57 @@ final class PasskeyServiceProvider extends ServiceProvider
         });
     }
 
+    /**
+     * The switches of the configuration, with their defaults. Each must hold a boolean, or a text
+     * that means one (see {@see switchValue}); {@see boot} replaces the text by the boolean.
+     */
+    private const SWITCHES = [
+        'passkey.registration.enabled' => true,
+        'passkey.handoff.enabled' => false,
+        'passkey.firebase.enabled' => false,
+        'passkey.firebase.account_name.email' => true,
+        'passkey.firebase.account_name.from_request' => false,
+    ];
+
+    /**
+     * The boolean a switch holds. `null` (a configuration published before the key existed) is
+     * the default; a boolean is itself; an integer or a text is read as PHP's boolean filter
+     * reads it (`1`, `true`, `on`, `yes` and `0`, `false`, `off`, `no`, in any letter case; an
+     * empty text is false). Anything else is a configuration error: a switch that guards
+     * registration or the handoff is not guessed from a typing error.
+     *
+     * @throws LogicException
+     */
+    public static function switchValue(mixed $value, bool $default, string $key): bool
+    {
+        if ($value === null) {
+            return $default;
+        }
+        if (is_bool($value)) {
+            return $value;
+        }
+        $read = is_int($value) || is_string($value)
+            ? filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE)
+            : null;
+        if ($read === null) {
+            throw new LogicException("The configuration value {$key} must be true or false (also accepted: 1, 0, on, off, yes, no).");
+        }
+
+        return $read;
+    }
+
     public function boot(): void
     {
+        // First of all: everything below, and every route, reads the switches as booleans.
+        $config = self::config($this->app);
+        foreach (self::SWITCHES as $key => $default) {
+            $config->set($key, self::switchValue($config->get($key), $default, $key));
+        }
+
         $this->publishes([__DIR__.'/../../config/passkey.php' => $this->app->configPath('passkey.php')], 'passkey-config');
         $this->publishesMigrations([__DIR__.'/../../database/migrations' => $this->app->databasePath('migrations')], 'passkey-migrations');
+        // The drop-in browser script as a static file, for applications that serve assets from a CDN.
+        $this->publishes([__DIR__.'/../../resources/dist/passkey.js' => $this->app->publicPath('vendor/passkey/passkey.js')], 'passkey-assets');
         if (config('passkey.load_migrations') !== false) {
             $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
         }
@@ -195,7 +265,13 @@ final class PasskeyServiceProvider extends ServiceProvider
         $this->app->singleton(VerifyFirebaseToken::class, static function (Application $app): VerifyFirebaseToken {
             $hasAdmin = self::config($app)->get('passkey.firebase.credentials') || self::config($app)->get('passkey.firebase.emulator_host');
 
-            return new VerifyFirebaseToken($app->make(IdTokenVerifier::class), $hasAdmin ? $app->make(AdminClient::class) : null);
+            $key = self::config($app)->get('passkey.firebase.web_api_key');
+
+            return new VerifyFirebaseToken(
+                $app->make(IdTokenVerifier::class),
+                $hasAdmin ? $app->make(AdminClient::class) : null,
+                ! $hasAdmin && is_string($key) && $key !== '' ? new ApiKeyUserCheck($key) : null,
+            );
         });
 
         $this->app->singleton(FirebasePasskeys::class, static fn (Application $app): FirebasePasskeys => new FirebasePasskeys(
@@ -209,7 +285,27 @@ final class PasskeyServiceProvider extends ServiceProvider
             // Without a notifier registration refuses (NIST SP 800-63B-4).
             self::notifier($app),
             self::config($app)->get('passkey.firebase.check_user_exists') === true,
+            $app->make(AccountNames::class),
         ));
+
+        $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
+            $config = (array) self::config($app)->get('passkey.firebase.account_name');
+            $resolver = $config['resolver'] ?? null;
+            $default = $config['default'] ?? null;
+            if ($resolver !== null && (! is_string($resolver) || ! is_subclass_of($resolver, ResolvesAccountName::class))) {
+                throw FirebaseException::configuration('passkey.firebase.account_name.resolver must be a class implementing ResolvesAccountName.');
+            }
+            try {
+                return new AccountNames(
+                    ($config['email'] ?? null) === true,
+                    ($config['from_request'] ?? false) === true,
+                    $resolver === null ? null : $app->make($resolver),
+                    is_string($default) && $default !== '' ? $default : null,
+                );
+            } catch (InvalidArgumentException $invalid) {
+                throw FirebaseException::configuration('passkey.firebase.account_name.default: '.$invalid->getMessage(), $invalid);
+            }
+        });
 
         $this->app->singleton(AuthHub::class, static fn (Application $app): AuthHub => new AuthHub(
             $app->make(FirebasePasskeys::class),
@@ -274,6 +370,19 @@ final class PasskeyServiceProvider extends ServiceProvider
         return $prefix.self::config($app)->get("passkey.tables.{$which}");
     }
 
+    private static function authenticatorNames(Application $app): ?AuthenticatorNames
+    {
+        $class = self::config($app)->get('passkey.authenticator_names');
+        if ($class === null || $class === '') {
+            return null;
+        }
+        if (! is_string($class) || ! is_subclass_of($class, AuthenticatorNames::class)) {
+            throw new LogicException('passkey.authenticator_names must be a class implementing '.AuthenticatorNames::class.'.');
+        }
+
+        return $app->make($class);
+    }
+
     /**
      * `passkey.algorithms` as a policy. Numeric strings (from PASSKEY_ALGORITHMS) become integers;
      * anything else is a configuration error, as is an identifier this runtime cannot verify.
@@ -303,6 +412,11 @@ final class PasskeyServiceProvider extends ServiceProvider
         $secret = self::config($app)->get('passkey.user_handle_secret');
         if (is_string($secret) && $secret !== '') {
             return $secret;
+        }
+        if (self::config($app)->get('passkey.firebase.enabled') === true && ! $app->environment('local', 'testing')) {
+            // The handle is the `user.id` every authenticator keeps; tying it to APP_KEY would make it
+            // change with a key rotation of the application (L25). No silent fallback in production.
+            throw FirebaseException::configuration('Set PASSKEY_USER_HANDLE_SECRET (at least 32 bytes): the Firebase hub does not fall back on APP_KEY outside a local or testing environment.');
         }
         $key = (string) self::config($app)->get('app.key');
         if ($key === '') {

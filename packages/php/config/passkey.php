@@ -36,6 +36,22 @@ return [
     'max_passkeys' => 10,
 
     /*
+    | Whether new passkeys may be registered. With false, `register/options` and `register/verify`
+    | refuse with the error code `registration_disabled` (HTTP 403), in session mode and in Firebase
+    | mode; signing in with, renaming and removing the passkeys that exist keeps working. For
+    | deployments that must not let a session add a passkey until a stronger proof exists.
+    |
+    | This and the other switches of this file (`handoff.enabled`, `firebase.enabled`,
+    | `firebase.account_name.email`, `firebase.account_name.from_request`) take true or false, or
+    | from the environment one of true, false, 1, 0, on, off, yes, no (any letter case). Any other
+    | value stops the application at start-up with a configuration error, instead of being read
+    | as on or off by guess.
+    */
+    'registration' => [
+        'enabled' => env('PASSKEY_REGISTRATION', true),
+    ],
+
+    /*
     | Accepted passkey signature algorithms as COSE identifiers, most preferred first (an
     | authenticator takes the first one it supports). Default ES256 (-7) and RS256 (-257); ES384 (-35)
     | can be added. Recommended in production: -49 (only where verifiable), -35, -7, -257. EdDSA (-8)
@@ -70,10 +86,23 @@ return [
         'middleware' => ['web'],
         /* Added for registering and managing passkeys and for approving a handoff. */
         'auth_middleware' => ['auth'],
+        /*
+        | Serve the drop-in browser script (window.Passkey) at {prefix}/client.js, without session,
+        | sign-in or rate limit. Set to false when the application bundles the JavaScript package
+        | itself, or publishes the script (`vendor:publish --tag=passkey-assets`) and serves that copy.
+        */
+        'client_script' => true,
     ],
 
     /* Requests per minute per address on every passkey route. */
     'rate_limit' => 30,
+
+    /*
+    | A class implementing Jw1980\Passkey\AuthenticatorNames: names a passkey that was registered
+    | without a name after its authenticator's AAGUID. Without it such a passkey is called
+    | "Passkey" and the date.
+    */
+    'authenticator_names' => null,
 
     /* Turns the signed-in account into what the passkey prompt shows. */
     'user_resolver' => DefaultUserResolver::class,
@@ -91,6 +120,12 @@ return [
     'android' => [
         'package' => env('PASSKEY_ANDROID_PACKAGE'),
         'fingerprints' => $list(env('PASSKEY_ANDROID_FINGERPRINTS')),
+        /*
+        | The Digital Asset Links relations of assetlinks.json. Passkeys need only
+        | delegate_permission/common.get_login_creds; add delegate_permission/common.handle_all_urls
+        | only when the same app also claims web links of this host.
+        */
+        'relations' => $list(env('PASSKEY_ANDROID_RELATIONS', 'delegate_permission/common.get_login_creds')),
     ],
 
     /* Native iOS apps as <Team ID>.<bundle id> (comma separated). Serves the association file. */
@@ -101,9 +136,11 @@ return [
     /*
     | Desktop sign-in through the system browser. Needs a `completer` (a class implementing
     | Jw1980\Passkey\Laravel\Contracts\CompletesHandoff) that issues the desktop app's session.
+    | In Firebase mode no completer is needed (the answer is a Firebase custom token), but `enabled`
+    | counts there too: with false, `handoff/authorize` and `handoff/exchange` answer 404.
     */
     'handoff' => [
-        'enabled' => false,
+        'enabled' => env('PASSKEY_HANDOFF', false),
         'completer' => null,
         'callback_path' => '/callback',
         'code_ttl' => 60,
@@ -119,12 +156,22 @@ return [
     | `credentials` is the path of the service account JSON (outside the web root). With
     | `emulator_host` (host:port of the Firebase Auth emulator) and a "demo-" project, no credentials
     | are needed and unsigned emulator tokens are accepted; that combination cannot reach production.
+    |
+    | Firebase mode does not derive the relying party from APP_URL: `relying_party.id`
+    | (PASSKEY_RP_ID) and `relying_party.origins` (PASSKEY_ORIGINS, or an Android app) must be set,
+    | otherwise every hub route answers the error code `configuration` (HTTP 500).
     */
     'firebase' => [
-        'enabled' => (bool) env('PASSKEY_FIREBASE', false),
+        'enabled' => env('PASSKEY_FIREBASE', false),
         'project_id' => env('FIREBASE_PROJECT_ID'),
         'credentials' => env('FIREBASE_CREDENTIALS'),
         'emulator_host' => env('FIREBASE_AUTH_EMULATOR_HOST'),
+        /*
+        | The project's Web API key (Firebase console, project settings). Without a service account
+        | it lets the middleware `firebase:active` ask Firebase whether the token's user is still
+        | active (accounts:lookup). Not a secret, but restrict it to the Identity Toolkit API.
+        */
+        'web_api_key' => env('FIREBASE_WEB_API_KEY'),
         'recent_sign_in' => 600,
         'custom_token_ttl' => 300,
         /* Web origins whose pages may call the hub (CORS, without cookies). */
@@ -140,6 +187,21 @@ return [
         | must be in a directory only this application can write: the file is a trust anchor.
         */
         'key_cache' => env('FIREBASE_KEY_CACHE'),
+        /*
+        | What the passkey prompt shows for the account (`user.name`, `user.displayName`); the
+        | authenticator stores it with the passkey. Sources in order: the name the client sends
+        | with `register/options` (`from_request`), the `resolver` (a class implementing
+        | Jw1980\Passkey\Firebase\ResolvesAccountName), then the ID token: its e-mail address,
+        | else its name, else the uid. With `email` false the e-mail address is never used and no
+        | name may hold an `@`: the token's name, else `default` (a fixed text), else the
+        | registration is refused with `account_name_required`. Names are at most 64 characters.
+        */
+        'account_name' => [
+            'email' => env('PASSKEY_FIREBASE_NAME_EMAIL', true),
+            'from_request' => env('PASSKEY_FIREBASE_NAME_FROM_REQUEST', false),
+            'resolver' => null,
+            'default' => env('PASSKEY_FIREBASE_NAME_DEFAULT'),
+        ],
         /*
         | Told about every added, removed and revoked passkey (Jw1980\Passkey\Contracts\PasskeyNotifier);
         | a PasskeyNotifier bound in the container wins over this class. The default dispatches

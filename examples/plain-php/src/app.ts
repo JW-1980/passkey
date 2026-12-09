@@ -1,6 +1,6 @@
 import { createPasskeyClient, isPasskeyError } from '../../../packages/js/src/index.js';
 import { browserAuthenticator } from '../../../packages/js/src/browser.js';
-import { handoffDeniedUrl, readHandoffRequest } from '../../../packages/js/src/handoff.js';
+import { handoffConfirmationCode, handoffDeniedUrl, readHandoffRequest } from '../../../packages/js/src/handoff.js';
 
 const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
 const headers = (): Record<string, string> => ({ 'X-CSRF-Token': csrf });
@@ -51,6 +51,9 @@ async function render(): Promise<void> {
   }
   $('who').textContent = account.name;
   $('handoff-who').textContent = account.name;
+  if (handoff !== null) {
+    $('handoff-code').textContent = await handoffConfirmationCode(handoff.state);
+  }
 
   const list = $('list');
   list.replaceChildren();

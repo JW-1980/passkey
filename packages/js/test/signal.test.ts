@@ -224,3 +224,44 @@ describe('browser signal helpers', () => {
     await expect(signalCurrentUserDetails({ rpId: 'a', userId: 'u', name: 'n', displayName: 'd' })).resolves.toBe(false);
   });
 });
+
+describe('Signal API and proof together with the integration kit (PR #2 on top of PR #3)', () => {
+  it('a re-confirmation reports an unknown credential, keeps the credential ID and signals after success', async () => {
+    const refused = fakeFetch([
+      json({ ceremony: 'c', publicKey: REQUEST }),
+      json({ error: { code: 'invalid_passkey', message: 'This passkey is not valid.', unknownCredential: true } }, 401),
+    ]);
+    const authenticator = recording();
+    const error = await createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch: refused.fetch })
+      .reconfirm({ purpose: 'hub' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect((error as PasskeyError).unknownCredential).toBe(true);
+    expect((error as PasskeyError).credentialId).toBe(ASSERTION.id);
+    expect(authenticator.log.at(-1)).toEqual(['unknown', { rpId: 'app.example', credentialId: ASSERTION.id }]);
+    expect(refused.calls[0]?.body).toEqual({ purpose: 'hub' });
+
+    const accepted = fakeFetch([json({ ceremony: 'c', publicKey: REQUEST }), json({ ok: true, signal: SIGNAL })]);
+    const second = recording();
+    await createPasskeyClient({ baseUrl: '/passkey', authenticator: second, fetch: accepted.fetch }).reconfirm();
+    expect(second.log.at(-1)).toEqual(['accepted', SIGNAL]);
+  });
+
+  it('a register with a purpose and an account name still gathers the proof before creating', async () => {
+    const { fetch, calls } = fakeFetch([
+      json({ ceremony: 'reg', publicKey: CREATION, proof: { method: 'passkey', ceremony: 'conf', publicKey: REQUEST } }),
+      json({ passkey: SUMMARY }, 201),
+    ]);
+    const authenticator = recording();
+    await createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch }).register({ name: 'Laptop', purpose: 'hub', user: { name: 'Ann' } });
+    expect(calls[0]?.body).toEqual({ purpose: 'hub', user: { name: 'Ann' } });
+    expect(authenticator.log.map((entry) => entry[0])).toEqual(['get', 'create']);
+    expect(calls[1]?.body).toEqual({ ceremony: 'reg', credential: ATTESTATION, name: 'Laptop', proof: { ceremony: 'conf', credential: ASSERTION } });
+  });
+
+  it('second_factor_required reaches the caller unchanged', async () => {
+    const { fetch } = fakeFetch([json({ error: { code: 'second_factor_required', message: 'Please sign in with your second factor first.' } }, 403)]);
+    const error = await createPasskeyClient({ baseUrl: '/passkey', authenticator: recording(), fetch }).register().catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'server', status: 403, serverCode: 'second_factor_required' });
+  });
+});

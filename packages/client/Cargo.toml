@@ -1,0 +1,38 @@
+[package]
+name = "passkey-client"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Passkey client for Rust: the HTTP contract of the jw-1980/passkey server with a pluggable transport and authenticator. Native (reqwest) and WebAssembly (browser)."
+license = "LicenseRef-Proprietary"
+publish = false
+
+[features]
+default = []
+# HTTP transport for native programs (rustls).
+reqwest = ["dep:reqwest"]
+# Browser authenticator and fetch transport. Only has effect on wasm32-unknown-unknown.
+web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+# `HandoffRequest::confirmation_code` for a handoff page written in Rust (SHA-256).
+handoff-code = ["dep:sha2"]
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", optional = true }
+zeroize = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
+
+[package.metadata.docs.rs]
+all-features = true

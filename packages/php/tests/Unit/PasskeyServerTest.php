@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Jw1980\Passkey\Base64Url;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
+use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\RelyingParty;
 use Jw1980\Passkey\Tests\Support\Fixture;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
@@ -52,6 +53,55 @@ final class PasskeyServerTest extends TestCase
         self::assertSame([['type' => 'public-key', 'alg' => -7], ['type' => 'public-key', 'alg' => -257]], $options['pubKeyCredParams']);
         self::assertSame(32, strlen((string) Base64Url::decode($options['challenge'])));
         self::assertSame([], $options['excludeCredentials']);
+    }
+
+    /**
+     * Finishing a registration takes the account from the caller a second time. Only its ID may
+     * count there: Firebase mode passes the uid in the place of the two names.
+     */
+    public function test_what_is_stored_for_a_passkey_does_not_depend_on_the_names_given_at_the_finish(): void
+    {
+        $device = new SoftPasskey;
+        $ceremony = $this->server->beginRegistration(new PasskeyUser('user-1', 'begin-name', 'Begin Display'));
+        $stored = $this->server->finishRegistration(
+            $ceremony->id,
+            $device->register($ceremony->publicKey, Fixture::ORIGIN),
+            new PasskeyUser('user-1', 'FINISH-NAME-MARKER', 'FINISH-DISPLAY-MARKER'),
+        );
+
+        self::assertMatchesRegularExpression('/^Passkey \d{4}-\d{2}-\d{2}$/', $stored->name, 'without a name from the caller the passkey is called Passkey and the date (L20)');
+        $rows = $this->fixture->pdo->query('SELECT * FROM passkeys')->fetchAll(\PDO::FETCH_ASSOC);
+        self::assertCount(1, $rows);
+        self::assertSame('user-1', $rows[0]['user_id']);
+        $everything = json_encode([$rows, $stored->toSummary(), get_object_vars($stored)], JSON_INVALID_UTF8_SUBSTITUTE);
+        self::assertIsString($everything);
+        foreach (['FINISH-NAME-MARKER', 'FINISH-DISPLAY-MARKER', 'begin-name', 'Begin Display'] as $text) {
+            self::assertStringNotContainsString($text, $everything);
+        }
+    }
+
+    public function test_a_server_with_registration_switched_off_refuses_to_begin_and_to_finish(): void
+    {
+        $pending = $this->server->beginRegistration(Fixture::user());
+        $device = $this->fixture->enroll('user-2');
+        $closed = new PasskeyServer(
+            new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]),
+            $this->fixture->credentials, $this->fixture->challenges, Fixture::SECRET,
+            clock: $this->fixture->clock, registrationEnabled: false,
+        );
+        self::assertTrue($this->server->registrationEnabled());
+        self::assertFalse($closed->registrationEnabled());
+
+        $refusal = $this->refused(PasskeyException::REGISTRATION_DISABLED, fn () => $closed->beginRegistration(Fixture::user()));
+        self::assertSame(403, $refusal->httpStatus);
+        $response = (new SoftPasskey)->register($pending->publicKey, Fixture::ORIGIN);
+        $this->refused(PasskeyException::REGISTRATION_DISABLED, fn () => $closed->finishRegistration($pending->id, $response, Fixture::user()));
+        self::assertSame([], $this->fixture->credentials->forUser('user-1'));
+
+        // The refused attempt did not use the ceremony up, and sign-in is not affected.
+        $login = $closed->beginAuthentication();
+        self::assertSame('user-2', $closed->finishAuthentication($login->id, $device->assert($login->publicKey, Fixture::ORIGIN))->userId);
+        self::assertCount(1, [$this->server->finishRegistration($pending->id, $response, Fixture::user())]);
     }
 
     public function test_the_user_handle_is_opaque_stable_and_per_account(): void

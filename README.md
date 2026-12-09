@@ -96,6 +96,21 @@ The service provider is discovered automatically. It registers the routes under 
 middleware, session guard) and uses `APP_URL` and `APP_NAME` for the relying party. Publish the
 config with `php artisan vendor:publish --tag=passkey-config`.
 
+A Blade page needs no JavaScript build: the package serves a prebuilt script that defines
+`window.Passkey`, already pointed at the routes and the Laravel CSRF token.
+
+```blade
+<script src="{{ route('passkey.client') }}" defer></script>
+```
+
+```js
+await Passkey.signIn();                        // guest → signed in on the session guard
+await Passkey.register({ name: 'Laptop' });    // signed-in account adds a passkey
+```
+
+It works under `script-src 'self'`; see [`docs/integration.md`](docs/integration.md), *Laravel: the
+drop-in script*, for the whole API, the published copy and the example application.
+
 ### PHP without a framework
 
 ```php
@@ -191,9 +206,12 @@ runs every check that the machine has the tools for and says which ones it skipp
 | PHP static analysis, level 8 | `vendor/bin/phpstan analyse` |
 | PHP style | `vendor/bin/pint --test` |
 | JS types and tests | `cd packages/js && npm run typecheck && npm test` |
+| Committed JS build is current | `cd packages/js && npm run check:dist` (the committed `packages/js/dist` must equal a fresh build, the package must have no install-time script, and git must not ignore `dist`; rebuild with `npm run build`) |
+| Drop-in script is current | `cd packages/js && npm run check:dropin` (the committed `packages/php/resources/dist/passkey.js` must equal a fresh build; rebuild with `npm run build:dropin`) |
 | Rust | `cd packages/desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` |
 | Android | `cd packages/android && gradle testDebugUnitTest assembleRelease` (needs an Android SDK) |
 | End to end | `node --test e2e/passkey.e2e.mjs` (PHP, Chromium via Playwright, the Rust example) |
+| End to end, Laravel drop-in | `node --test e2e/dropin.e2e.mjs` (a Laravel application through Testbench, Chromium via Playwright) |
 
 The PHP tests use in-memory SQLite by default. To run them on MySQL or MariaDB, set
 `PASSKEY_TEST_DSN`, `PASSKEY_TEST_USER`, `PASSKEY_TEST_PASSWORD` (core) and `PASSKEY_TEST_DB_DRIVER`,

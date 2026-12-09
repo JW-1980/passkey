@@ -22,8 +22,24 @@ checkout use `{ "type": "path", "url": "../passkey" }`. Then `composer require j
 (the first stable tag is **`v0.1.0`** on `main`; Composer reads the tag through the `vcs` repository).
 To follow unreleased work, require `dev-main` instead of a version.
 
-**JavaScript** — `npm install ../passkey/packages/js` (run `npm run build` there first), or add it
-as a workspace package.
+**JavaScript** — the built package (`packages/js/dist`) is committed and the package has no
+`prepare`, `install` or `postinstall` script, so it installs straight from git with dependency
+build scripts switched off. The manifest sits in a subdirectory, which pnpm can address:
+
+```sh
+pnpm add "git+https://github.com/JW-1980/passkey.git#path:/packages/js"
+```
+
+(The `#path:` form was run against a local git repository, with `--ignore-scripts`; pinning a
+commit or tag next to the path follows pnpm's documentation and was not run here.)
+
+npm has no form for a subdirectory of a git repository: install from a checkout
+(`npm install ../passkey/packages/js`) or from the tarball of `npm pack` there, or add it as a
+workspace package. No build step is needed in either case. Its only runtime dependency is
+`@simplewebauthn/browser`, which has no install script either. `npm run check:dist` (part of
+`tools/verify.sh`) fails when the committed `dist` is not a fresh build of `src`, when the
+manifest gains an install-time script, or when git would ignore `dist`; after a change in `src`
+run `npm run build` and commit `dist` with it.
 
 **Rust** — `passkey-desktop = { git = "https://github.com/JW-1980/passkey" }` or a `path` dependency.
 
@@ -65,12 +81,84 @@ final class ContinueWithSecondFactor implements \Jw1980\Passkey\Laravel\Contract
 Listen to `PasskeyRegistered`, `PasskeyAuthenticated`, `PasskeyDeleted` and `PasskeyRejected` for
 the audit log.
 
-Registering a passkey needs a notifier (`Jw1980\Passkey\Contracts\PasskeyNotifier`): one bound in
-the container, otherwise the class in `passkey.firebase.notifier` (default `EventNotifier`, which
-dispatches `PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`; listen to them to send the
-e-mail to the account holder). With `passkey.firebase.notifier` set to null and nothing bound the
-hub refuses registration (SR-15). Call `FirebasePasskeys::revokeAfterRecovery($uid)` from the
-password-reset or support-recovery flow (SR-16).
+**Switching registration off.** `passkey.registration.enabled` (`PASSKEY_REGISTRATION=false`)
+makes `register/options` and `register/verify` answer `403` with the code `registration_disabled`,
+in session mode and in Firebase mode, for deployments that must not let a session add a passkey
+until a stronger proof exists. A registration that had begun does not finish. Signing in with,
+listing, renaming and removing existing passkeys keeps working. Only `true` (or a configuration
+file without the key) allows registration; any other value switches it off.
+
+### Laravel as the Firebase hub
+
+`PASSKEY_FIREBASE=true` with `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS` turns the routes into
+the auth hub of [`functional-design.md`](functional-design.md). What differs from session mode:
+
+- **The relying party is stated, never derived.** Set `PASSKEY_RP_ID` and `PASSKEY_ORIGINS` (or
+  configure an Android app, whose origin then is the only one). In this mode the library does not
+  fall back to the host of `APP_URL` or to `APP_URL` as the only origin: with either one empty,
+  every hub route (and `/.well-known/webauthn`) answers `500` with the code `configuration`, and
+  the server log names the missing setting. The rule also holds when the application resolves the
+  hub's classes itself with `passkey.routes.enabled` off. Session mode keeps the `APP_URL` default.
+- **The desktop handoff is off unless enabled.** `passkey.handoff.enabled` (`PASSKEY_HANDOFF=true`)
+  counts in this mode too; without it `handoff/authorize` and `handoff/exchange` answer `404`.
+  No `completer` is needed: the answer is a Firebase custom token. A hub built on
+  `AuthHub` without Laravel passes `handoff: false` to its constructor to get the same.
+
+  > **Upgrade note (breaking).** Up to `v0.1.2` a Firebase hub always served `handoff/authorize`
+  > and `handoff/exchange`. Now the default is off (`PASSKEY_HANDOFF` unset means `false`): after
+  > upgrading, both routes answer `404` and every desktop sign-in through the hub fails until the
+  > deployment sets **`PASSKEY_HANDOFF=true`** (or `passkey.handoff.enabled => true`). Session
+  > mode is unchanged: it always needed the setting.
+- **A user-handle secret is required.** Outside the `local` and `testing` environments Firebase
+  mode refuses to start without `PASSKEY_USER_HANDLE_SECRET` (L25).
+- **Disabled accounts (L23).** Set `FIREBASE_WEB_API_KEY` (`passkey.firebase.web_api_key`) and the
+  hub checks every bearer token with `accounts:lookup`, without a service account. A disabled,
+  deleted or revoked user answers `401`; an unreachable or failing Firebase answers `503`
+  `unavailable`; it never lets a token through when it cannot tell. With a service account
+  the Admin client does the check.
+- **Authenticator names (L20).** `passkey.authenticator_names` takes a class implementing
+  `Jw1980\Passkey\AuthenticatorNames` (`nameFor(aaguid): ?string`). The library bundles no AAGUID
+  table; the application supplies its own data.
+- **Android relations (L26).** `passkey.android.relations` (default: `get_login_creds` only).
+- **Purposes and re-confirmation (L18, L19)** are described in [`protocol.md`](protocol.md). Clients:
+  JS `Passkey.reconfirm({ purpose?, headers })`, `Passkey.signInWithAutofill()` (L17, conditional
+  mediation with an `AbortSignal`; not in the drop-in script), `register({ purpose })`,
+  `list({ purpose })`; Rust `reconfirm`, `register_for`, `list_for`; Tauri command `reconfirm`.
+- **Tauri permissions (L22).** `passkey:default` no longer allows the raw `create` and `get`
+  commands. Grant `passkey:raw-authenticator` where a webview drives the authenticator itself.
+- **Switches take true or false.** `PASSKEY_REGISTRATION`, `PASSKEY_HANDOFF`, `PASSKEY_FIREBASE`,
+  `PASSKEY_FIREBASE_NAME_EMAIL` and `PASSKEY_FIREBASE_NAME_FROM_REQUEST` accept `true`, `false`,
+  `1`, `0`, `on`, `off`, `yes`, `no` (any letter case; an empty value is `false`). Any other value
+  stops the application at start-up with an error that names the configuration key. *Before,
+  `PASSKEY_REGISTRATION=1` switched registration off and `PASSKEY_HANDOFF=off` switched the
+  handoff on.*
+- **What the passkey prompt shows** (`passkey.firebase.account_name`). The authenticator stores a
+  name with every passkey and shows it in its picker. By default that is the e-mail address of the
+  ID token (else its name, else the uid), as before. The application can supply it instead:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `from_request` (`PASSKEY_FIREBASE_NAME_FROM_REQUEST`) | `false` | Take `user.name` / `user.displayName` from the body of `register/options` (`Passkey.register({ user: { name, displayName } })`). Bounded by the server: 1–64 letters, digits, spaces and `.,'_()&+@-`; otherwise `invalid_request` |
+  | `resolver` | `null` | A class implementing `Jw1980\Passkey\Firebase\ResolvesAccountName`: the name from the application's own data. Its text is cleaned to the same alphabet and length |
+  | `email` (`PASSKEY_FIREBASE_NAME_EMAIL`) | `true` | With `false` the e-mail address is never used and no source may supply a name with an `@`: after the request and the resolver come the token's `name` claim and `default`, and then the registration is refused with `account_name_required`. Any value other than `true` excludes the address |
+  | `default` (`PASSKEY_FIREBASE_NAME_DEFAULT`) | `null` | A fixed text for accounts without a name when `email` is `false`, for example the product name |
+
+  The name only matters at registration; it is not stored at the hub beyond the pending ceremony.
+  Passkeys registered earlier keep the name their authenticator stored.
+
+- **Binding a passkey (SR-15, SR-16, FIREBASE-17).** Registering a passkey needs a notifier
+  (`Jw1980\Passkey\Contracts\PasskeyNotifier`): one bound in the container, otherwise the class in
+  `passkey.firebase.notifier` (default `EventNotifier`, which dispatches `PasskeyRegistered`,
+  `PasskeyDeleted` and `PasskeysRevoked`; listen to them to send the e-mail to the account holder),
+  and the Admin client (the service account, which the hub needs for custom tokens anyway). With
+  `passkey.firebase.notifier` set to null and nothing bound the hub refuses registration with
+  `500 configuration`. Adding a passkey also needs proof inside the request (`proof` of
+  `register/options`, [`protocol.md`](protocol.md)): an account with a passkey (of any purpose)
+  confirms with one of them, an account without one sends the ID token of a fresh Firebase sign-in.
+  An account that already has a passkey or Firebase MFA adds a passkey only from a multi-factor
+  session (`403 second_factor_required`); both rules hold together. Call
+  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
+  `check_user_exists` now governs only the lookup at sign-in.
 
 ### PHP without a framework
 
@@ -92,6 +180,135 @@ if (await passkeys.isSupported()) { showPasskeyButton(); }
 For passkeys in the username field's autofill, give the input `autocomplete="username webauthn"`
 and call `passkeys.signIn({ autofill: true })` when the page loads (check `supportsAutofill()`).
 
+### Laravel: the drop-in script
+
+For a Blade or Livewire application without a JavaScript build. The Laravel bridge serves one
+prebuilt script (built from `packages/js`, committed as `packages/php/resources/dist/passkey.js`)
+at `GET {prefix}/client.js`, route name `passkey.client`:
+
+```blade
+<script src="{{ route('passkey.client') }}" defer></script>
+<script src="{{ asset('js/account.js') }}" defer></script>
+```
+
+```js
+// js/account.js: the page's own script
+document.getElementById('sign-in').addEventListener('click', async () => {
+  try {
+    await Passkey.signIn();
+    location.reload();
+  } catch (error) {
+    if (error.code !== 'cancelled') show(textFor(error.code));   // your own text per code
+  }
+});
+document.getElementById('add').addEventListener('click', () => Passkey.register({ name: 'Laptop' }));
+```
+
+**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`,
+`register({ name?, user?, purpose?, reauthenticate? })` (`reauthenticate` as in the Firebase-hub
+section below), `signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(id)`,
+`signalAccount()` (WebAuthn Signal API, see below), for the desktop handoff page
+`handoffRequest()` (the request in the page address, or `null`), `authorizeHandoff(request?)` and
+`denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given;
+`callbackPath` defaults to `/callback` and must equal the server's `passkey.handoff.callback_path`
+and the path the desktop app listens on: letters, digits, `/`, `_` and `-` only),
+`handoffConfirmationCode(request?)` (the code to show next to the approve button; the desktop app
+shows the same one, `docs/protocol.md`, *Confirmation code*),
+`isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials? })`, the read-only `baseUrl` and
+the `PasskeyError` class. Everything that can fail rejects with a `PasskeyError` with one of the nine
+codes; the script shows no text and touches no element of the page.
+
+**How it is configured.** Without any setting:
+
+- the base URL is the directory the script came from (`https://app.example/passkey/client.js` →
+  `https://app.example/passkey`), so a changed `passkey.routes.prefix` needs nothing in the page;
+- every request carries the `X-XSRF-TOKEN` header from Laravel's `XSRF-TOKEN` cookie (only to the
+  page's own origin) and cookies with `same-origin`.
+
+The script only derives the base URL from its own address when it is named `client.js` **and** was
+loaded from the page's own origin. In every other case it does not guess; the page says where the
+routes are, on the tag or in code, and until then every server call rejects with code `unknown`
+and a message that names the fix. On the tag, only for routes on the page's own origin:
+
+```blade
+<script src="{{ asset('vendor/passkey/passkey.js') }}" data-base-url="{{ url('passkey') }}" defer></script>
+```
+
+A `data-base-url` on another origin is refused. Routes on another origin (a central hub) are named
+in the page's own script, because a tag is markup and markup can be injected:
+
+```js
+Passkey.configure({ baseUrl: 'https://login.example/passkey', credentials: 'omit',
+                    headers: async () => ({ Authorization: `Bearer ${await idToken()}` }) });
+```
+
+A base URL is `https`, or `http` on a loopback host or on the page's own origin (development).
+
+`window.Passkey` is installed once and cannot be reassigned or redefined. Loading the script a
+second time, from whatever tag, changes nothing: the first copy that ran stays, with its base URL.
+
+`headers` (an object, or a function called per request) replaces the CSRF header; `null` brings it
+back. Use `configure` for a token API and for Firebase-hub mode (`PASSKEY_FIREBASE=true`: the hub
+takes the Firebase ID token as bearer and answers `signIn()` with `{ firebase: { customToken } }`;
+the script route is served in that mode too).
+
+**Load it as a classic script** (`defer` and `async` are fine), not with `type="module"` and not
+through a bundler: it finds its own tag through `document.currentScript`. Applications with a
+bundler import `@jw-1980/passkey` instead.
+
+**Content-Security-Policy (required).** A page that loads the script must send a
+`Content-Security-Policy` with `connect-src` limited to `'self'` (plus the origin of the base URL
+when the routes live elsewhere) and `script-src` without `'unsafe-inline'`. This is a requirement
+of the integration, not advice: the script takes nothing from injected markup (a second tag, a
+foreign `data-base-url`, a `<base href>`, elements named `currentScript` or `cookie`), but
+`Passkey.configure` is open to any script that runs in the page, and only the policy keeps an
+injected script from running and a passkey answer from leaving for another site. The script has no
+inline handlers and uses no `eval`; it works under `script-src 'self'`. Set `base-uri 'none'` or
+`'self'` as well: the script refuses to follow a `<base href>` that points its address to another
+site, but the rest of the page has no such protection.
+
+**A refused sign-in names the passkey.** When `signIn()` fails at the server after the person chose
+a passkey, the `PasskeyError` has `credentialId` (the passkey's ID, as in `list()`), next to
+`serverCode: 'invalid_passkey'`. The server's answer is unchanged; the ID comes from the
+authenticator. Use it to say which passkey was refused. When the server answers that it does not
+hold that passkey at all, the error also has `unknownCredential: true`, and the script has already
+told the passkey provider (`PublicKeyCredential.signalUnknownCredential`, where supported).
+
+**Redirects are not followed.** Every request is sent with `redirect: 'error'`; a server or proxy
+that redirects a passkey route makes the call fail with the code `network`.
+
+**Caching.** The route answers `Cache-Control: public, max-age=3600` with a strong `ETag` (the
+SHA-256 of the file) and `304` for a matching `If-None-Match`, so a new package version reaches
+browsers within the hour. The route has no middleware: no session, no cookie, no sign-in, and it
+does not count against `passkey.rate_limit`. Add your own with a route of your own if you need it,
+and switch the package's off.
+
+**A static copy.** `php artisan vendor:publish --tag=passkey-assets` copies the script to
+`public/vendor/passkey/passkey.js` for applications that serve assets from a CDN or forbid scripts
+from dynamic routes. That copy does not know where the routes are: give the tag `data-base-url`
+(above). Publish again with `--force` after every update of the package (for example in
+`post-update-cmd`), and set `passkey.routes.client_script` to `false` to remove the route. An
+application whose published `config/passkey.php` predates this key keeps the route.
+
+**Passkeys in autofill.** Give the username field `autocomplete="username webauthn"` and call
+`Passkey.signIn({ autofill: true })` when the page loads, after `await Passkey.supportsAutofill()`.
+
+**The example application** is `packages/php/workbench` (routes, one Blade view, one page script),
+served by Orchestra Testbench, a development dependency of this repository:
+
+```bash
+cd packages/php
+vendor/bin/testbench workbench:create-sqlite-db && vendor/bin/testbench migrate
+vendor/bin/testbench serve          # then open http://localhost:8000 (not 127.0.0.1: the passkeys belong to "localhost")
+```
+
+`e2e/dropin.e2e.mjs` runs the same application in Chromium with a virtual authenticator.
+
+**Rebuilding the script** (maintainers): `npm ci && npm run build:dropin` in `packages/js`, and
+commit `packages/php/resources/dist/passkey.js`. `npm run check:dropin` (part of `tools/verify.sh`)
+fails when the committed file differs from a fresh build. The build has no timestamps and requires
+the `esbuild` and `@simplewebauthn/browser` versions of `package-lock.json`.
+
 **Signal API.** `browserAuthenticator()` sends WebAuthn signals where the browser supports them:
 after a sign-in and after `remove()` the passkey provider learns which passkeys still exist, and a
 sign-in with a deleted passkey tells the provider to hide it. Call `passkeys.signalAccount()` after
@@ -99,7 +316,9 @@ the account's name or e-mail address changed. Nothing is needed otherwise; unsup
 are skipped silently. The helpers `signalUnknownCredential`, `signalAllAcceptedCredentials` and
 `signalCurrentUserDetails` are exported from `@jw-1980/passkey/browser` for other flows.
 
-**Adding a passkey with the Firebase hub.** Pass `reauthenticate` to `register()`: it is called when
+**Adding a passkey with the Firebase hub.** Pass `reauthenticate` to `register()` (also in the
+drop-in script and in `createFirebasePasskeys`; the Tauri plugin's own `register` cannot, see its
+section): it is called when
 the user has no passkey yet and must sign in to Firebase again, and resolves with the new ID token
 (`reauthenticateWithPopup(user, provider)` or `reauthenticateWithCredential(…)`, then
 `user.getIdToken(true)`). A user who has a passkey confirms with it; the client asks for that prompt
@@ -153,10 +372,18 @@ server needs no extra origin. There is no Swift helper in this repository.
    `CompletesHandoff`. `approve()` runs when the browser asks for a code (refuse there when the
    browser session is too weak); `complete()` issues the desktop session at the exchange.
 2. Web: a page (for example `/desktop-sign-in`) that requires sign-in, shows who is signing in to
-   the desktop app, and calls `authorizeHandoff(readHandoffRequest(location.href))` on approval.
-3. Desktop: `passkey_desktop::Handoff` as in the README; open the URL with the shell's opener and
-   post the grant with the app's own HTTP client. Keep the resulting session in memory or in the
-   operating system's credential store.
+   the desktop app and the confirmation code (`handoffConfirmationCode(request.state)`), and calls
+   `authorizeHandoff(readHandoffRequest(location.href))` on approval.
+3. Desktop: `passkey_desktop::Handoff` as in the README; show `handoff.confirmation_code()`, open
+   the URL with the shell's opener and post the grant with the app's own HTTP client. Keep the
+   resulting session in memory or in the operating system's credential store.
+   The page the browser shows after the redirect is plain text in your language: set the texts
+   (`success_text`, `failure_text`, `denied_text`, `invalid_text`, `success_note`), the title
+   (`page_title`) and the language (`page_lang`, a BCP 47 tag such as `nl`; default `en`) of
+   `HandoffConfig` together. `Handoff::start` refuses a `page_lang` that is not a language tag.
+
+A Tauri application uses `tauri-plugin-passkey` instead, which does all of step 3 (and native
+passkeys on Android): `packages/tauri/README.md`.
 
 ---
 
@@ -201,7 +428,8 @@ These notes describe what adopting the library means in each repository as it st
 
 ### welzolekker
 
-- Laravel 13 with Blade: the Laravel bridge fits; load the browser client from the Vite bundle.
+- Laravel 13 with Blade: the Laravel bridge fits; load the browser client from the Vite bundle, or
+  without a build through the drop-in script (§3, *Laravel: the drop-in script*).
 - Require the stable tag: `jw-1980/passkey:^0.1` (tag `v0.1.0` on `main`), with the `vcs` repository
   from §1. Do not require the old branch `dev-ccr-bec2376c-lyaxky`.
 - The React Native app (Expo 58): add `react-native-passkey` (it needs a development build, not

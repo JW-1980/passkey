@@ -5,6 +5,8 @@
 //!
 //! - [`FirebaseClient`]: sign in with a custom token, email and password, or an identity
 //!   provider's credential; refresh; look up and delete the signed-in user; password reset mail.
+//! - [`IdTokenSession`]: a sign-in without a refresh token, for an app that must not hold a
+//!   long-lived secret ([`Session::into_id_token_only`]).
 //! - [`SessionManager`]: keeps a [`Session`] and refreshes its ID token before it expires; a
 //!   revoked, disabled or deleted user becomes signed out.
 //! - [`HubClient`]: the auth hub's routes that apps call themselves (passkey sign-in with a native
@@ -40,7 +42,7 @@ pub use client::{FirebaseClient, IdpCredential, UserInfo};
 pub use config::FirebaseConfig;
 pub use error::Error;
 pub use hub::{CustomToken, HubClient};
-pub use session::{MemoryTokenStore, Session, SessionManager, TokenStore};
+pub use session::{IdTokenSession, MemoryTokenStore, Session, SessionManager, TokenStore};
 
 /// Firebase reserves the prefix `demo-` for projects that exist only in the emulator suite.
 pub fn is_demo_project(project_id: &str) -> bool {

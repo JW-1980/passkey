@@ -1,0 +1,27 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Allows the high-level passkey commands: asking what works on this device, signing in,
+re-confirming and registering with the platform's passkeys, managing the account's passkeys, and
+signing in through the system browser.
+
+The raw `create` and `get` commands, which hand any options a page supplies to the platform's
+passkey API, are not part of it: allow them with `passkey:raw-authenticator` where a page needs
+them (a webview that drives the authenticator itself through `bridgeAuthenticator`).
+
+The address the system browser opens is the plugin's configuration; no command accepts one.
+"""
+permissions = [
+    "allow-support",
+    "allow-sign-in",
+    "allow-register",
+    "allow-list",
+    "allow-reconfirm",
+    "allow-rename",
+    "allow-remove",
+    "allow-browser-sign-in",
+    "allow-begin-browser-sign-in",
+    "allow-finish-browser-sign-in",
+    "allow-cancel-browser-sign-in",
+]

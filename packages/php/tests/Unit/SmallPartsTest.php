@@ -41,9 +41,26 @@ final class SmallPartsTest extends TestCase
         $links = WellKnown::assetLinks('nl.example.app', [strtolower(str_replace(':', '', self::FINGERPRINT))]);
 
         self::assertSame([[
-            'relation' => ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.get_login_creds'],
+            'relation' => ['delegate_permission/common.get_login_creds'],
             'target' => ['namespace' => 'android_app', 'package_name' => 'nl.example.app', 'sha256_cert_fingerprints' => [self::FINGERPRINT]],
         ]], $links);
+    }
+
+    /** L26 */
+    public function test_asset_links_relations_are_configurable_and_checked(): void
+    {
+        $fingerprint = [strtolower(str_replace(':', '', self::FINGERPRINT))];
+        $both = ['delegate_permission/common.get_login_creds', 'delegate_permission/common.handle_all_urls'];
+        self::assertSame($both, WellKnown::assetLinks('nl.example.app', $fingerprint, $both)[0]['relation']);
+        self::assertSame($both, WellKnown::assetLinks('nl.example.app', $fingerprint, [...$both, $both[0]])[0]['relation'], 'duplicates once');
+        foreach ([[], ['handle_all_urls'], ['delegate_permission/common.Handle'], ['other/common.get_login_creds']] as $bad) {
+            try {
+                WellKnown::assetLinks('nl.example.app', $fingerprint, $bad);
+                self::fail('Accepted '.json_encode($bad));
+            } catch (InvalidArgumentException) {
+                self::assertTrue(true);
+            }
+        }
     }
 
     public function test_apple_association_lists_the_apps(): void

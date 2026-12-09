@@ -67,6 +67,10 @@ final class AuthHub
             return null;
         }
         $route = substr($request->path, strlen($prefix));
+        if (! $this->handoff && str_starts_with($route, 'handoff/')) {
+            // Before CORS, the rate limit and the token: a route that is off answers like no route.
+            return self::unknownRoute();
+        }
 
         $origin = $request->header('origin');
         $cors = [];
@@ -112,7 +116,16 @@ final class AuthHub
         if ($method === 'POST') {
             switch ($route) {
                 case 'login/options':
-                    return HubResponse::json($this->passkeys->beginSignIn()->toArray());
+                    // A bearer token means re-confirmation of that member (L18): the header is checked,
+                    // and a wrong one is refused instead of falling back to a discoverable sign-in.
+                    $body = self::body($request);
+                    $identity = $request->header('authorization') === null ? null : $this->identity($request);
+                    $purpose = self::purpose($body);
+                    if ($purpose !== null && $identity === null) {
+                        throw PasskeyException::invalidRequest('A purpose needs a signed-in account.');
+                    }
+
+                    return HubResponse::json($this->passkeys->beginSignIn($identity, $purpose)->toArray());
                 case 'login/verify':
                     $body = self::body($request);
 
@@ -121,7 +134,10 @@ final class AuthHub
                     // `signal` is additive: input for the browser's signalAllAcceptedCredentials.
                     return HubResponse::json($grant->toArray() + ['signal' => $this->passkeys->signals($grant->uid)]);
                 case 'register/options':
-                    return HubResponse::json($this->passkeys->beginRegistration($this->identity($request))->toArray());
+                    $identity = $this->identity($request);
+                    [$accountName, $displayName] = self::accountName(self::body($request));
+
+                    return HubResponse::json($this->passkeys->beginRegistration($identity, $accountName, $displayName, self::purpose(self::body($request)))->toArray());
                 case 'register/verify':
                     $identity = $this->identity($request);
                     $body = self::body($request);
@@ -161,11 +177,14 @@ final class AuthHub
         if ($route === 'passkeys' && $method === 'GET') {
             $identity = $this->identity($request);
 
-            $label = $identity->label();
+            $purpose = $request->query['purpose'] ?? null;
+            if ($purpose !== null && preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $purpose) !== 1) {
+                throw PasskeyException::invalidRequest('A purpose is 1 to 32 characters: lower-case letters, digits, - and _, starting with a letter.');
+            }
 
             return HubResponse::json([
-                'passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity)),
-                'signal' => $this->passkeys->signals($identity->uid) + ['name' => $label, 'displayName' => $identity->name ?? $label],
+                'passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity, $purpose)),
+                'signal' => $this->passkeys->accountSignal($identity, $purpose),
             ]);
         }
         if (preg_match('#^passkeys/([A-Za-z0-9_-]{1,1400})$#', $route, $match) === 1) {
@@ -182,7 +201,48 @@ final class AuthHub
             }
         }
 
+        return self::unknownRoute();
+    }
+
+    private static function unknownRoute(): HubResponse
+    {
         return HubResponse::json(['error' => ['code' => 'not_found', 'message' => 'Unknown sign-in route.']], 404);
+    }
+
+    /**
+     * The optional `user` object of `register/options`: `{ "name": "…", "displayName": "…" }`.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array{?string, ?string}
+     */
+    private static function accountName(array $body): array
+    {
+        $user = $body['user'] ?? null;
+        if ($user === null) {
+            return [null, null];
+        }
+        $name = is_array($user) ? ($user['name'] ?? null) : null;
+        $displayName = is_array($user) ? ($user['displayName'] ?? null) : null;
+        if (! is_string($name) || ($displayName !== null && ! is_string($displayName))) {
+            throw PasskeyException::invalidRequest("The field 'user' must be an object with a name.");
+        }
+
+        return [$name, $displayName];
+    }
+
+    /**
+     * The optional `purpose` of a request (L19): text, checked by the server.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private static function purpose(array $body): ?string
+    {
+        $purpose = $body['purpose'] ?? null;
+        if ($purpose !== null && ! is_string($purpose)) {
+            throw PasskeyException::invalidRequest('The purpose must be text.');
+        }
+
+        return $purpose;
     }
 
     private function identity(HubRequest $request): FirebaseIdentity

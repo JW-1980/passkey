@@ -13,7 +13,8 @@ final class PasskeyUser
      * @param  string  $id  The application's own stable account identifier. Never sent to the
      *                      authenticator: it gets an opaque handle derived from it.
      * @param  string  $name  What tells accounts apart in the passkey picker (an e-mail address).
-     * @param  string  $displayName  The person's name.
+     * @param  string  $displayName  The person's name; may be empty (WebAuthn allows it, and the Firebase
+     *                               hub leaves it empty so that no personal data is stored twice).
      */
     public function __construct(
         public readonly string $id,
@@ -23,8 +24,8 @@ final class PasskeyUser
         if ($id === '' || strlen($id) > 191) {
             throw new InvalidArgumentException('The account identifier must be 1 to 191 bytes.');
         }
-        if (trim($name) === '' || trim($displayName) === '') {
-            throw new InvalidArgumentException('The account needs a name and a display name.');
+        if (trim($name) === '') {
+            throw new InvalidArgumentException('The account needs a name.');
         }
     }
 }

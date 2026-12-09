@@ -28,10 +28,20 @@ final class WellKnown
      * Content of `/.well-known/assetlinks.json` (Digital Asset Links) for Android's Credential Manager.
      *
      * @param  list<string>  $fingerprints  SHA-256 certificate fingerprints (`AB:CD:…`).
+     * @param  list<string>  $relations  Digital Asset Links relations. Passkeys need only
+     *                                   `get_login_creds` (L26), which is the default.
      * @return list<array{relation: list<string>, target: array{namespace: string, package_name: string, sha256_cert_fingerprints: list<string>}}>
      */
-    public static function assetLinks(string $packageName, array $fingerprints): array
+    public static function assetLinks(string $packageName, array $fingerprints, array $relations = ['delegate_permission/common.get_login_creds']): array
     {
+        if ($relations === []) {
+            throw new InvalidArgumentException('At least one relation is needed.');
+        }
+        foreach ($relations as $relation) {
+            if (preg_match('#^delegate_permission/common\.[a-z_]{1,64}$#D', $relation) !== 1) {
+                throw new InvalidArgumentException("'{$relation}' is not a delegate_permission/common.* relation.");
+            }
+        }
         if (preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/', $packageName) !== 1) {
             throw new InvalidArgumentException('Not an Android package name.');
         }
@@ -40,7 +50,7 @@ final class WellKnown
         }
 
         return [[
-            'relation' => ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.get_login_creds'],
+            'relation' => array_values(array_unique($relations)),
             'target' => [
                 'namespace' => 'android_app',
                 'package_name' => $packageName,

@@ -1,8 +1,14 @@
 node_modules/
 vendor/
 dist/
+# The drop-in browser script is a committed build artefact: the Composer package works without Node.
+!packages/php/resources/dist/
+# The built JavaScript package is committed too: it is installed straight from git, by package
+# managers that do not run a dependency's build script (npm run check:dist keeps it current).
+!packages/js/dist/
 target/
 composer.lock
 .phpunit.cache/
 .phpunit.result.cache
 *.log
+examples/wasm/pkg/

@@ -2,7 +2,7 @@
 
 Changes per version. What was executed, and where, is in [`docs/status.md`](docs/status.md).
 
-## Unreleased (intended as 0.2.0)
+## 0.2.1
 
 ### Added
 

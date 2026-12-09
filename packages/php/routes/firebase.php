@@ -19,4 +19,5 @@ Route::prefix((string) config('passkey.routes.prefix'))
             ->name('passkey.firebase');
     });
 
+require __DIR__.'/client.php';
 require __DIR__.'/well-known.php';

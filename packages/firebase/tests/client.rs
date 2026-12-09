@@ -47,6 +47,27 @@ async fn custom_token_sign_in_gives_a_session_for_the_uid_in_the_token() {
 }
 
 #[tokio::test]
+async fn an_id_token_only_sign_in_hands_out_no_refresh_token() {
+    let server = FakeServer::start(|request| {
+        assert!(request.path.contains("signInWithCustomToken"));
+        Answer::json(
+            200,
+            json!({ "idToken": emulator_id_token(PROJECT, "uid-8"), "refreshToken": "REFRESH-SECRET", "expiresIn": "3600" }),
+        )
+    });
+    let session = client(&server)
+        .sign_in_with_custom_token_id_only("a.b.c")
+        .await
+        .expect("session");
+    assert_eq!(session.uid(), "uid-8");
+    assert_eq!(session.id_token(), emulator_id_token(PROJECT, "uid-8"));
+    assert!(!session.expires_within(Duration::from_secs(3000)));
+    let printed = format!("{session:?}");
+    assert!(!printed.contains("REFRESH-SECRET"), "{printed}");
+    assert!(!printed.contains(session.id_token()), "{printed}");
+}
+
+#[tokio::test]
 async fn firebase_refusals_keep_only_the_code_and_tell_session_ends_apart() {
     let server = FakeServer::start(|request| {
         let message = if request.path.contains("signInWithCustomToken") {

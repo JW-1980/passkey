@@ -21,6 +21,9 @@ Every refusal has an HTTP status and this body:
 | `too_many_passkeys` | 409 | The account has the maximum number of passkeys |
 | `not_found` | 404 | The account has no such passkey |
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
+| `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
+| `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
+| `second_factor_required` | 403 | Firebase mode: the account already has a passkey or Firebase MFA, and this sign-in did not use a second factor (SR-15; `register/options` and `register/verify`) |
 
 `message` is English and written for people, but applications with another interface language
 should show their own text per `code`.
@@ -32,6 +35,28 @@ should show their own text per `code`.
 ```json
 { "ceremony": "<id>", "publicKey": { "rp": {}, "user": {}, "challenge": "…", "…": "…" } }
 ```
+
+The request has no body, with one exception. In Firebase mode a deployment can let the application
+name the account in the passkey prompt (`publicKey.user.name` and `.displayName`, which the
+authenticator stores with the passkey and shows in its picker):
+
+```json
+{ "user": { "name": "ann-42", "displayName": "Ann de Vries" } }
+```
+
+`displayName` is optional (default: the name). Each is 1 to 64 characters out of letters, digits,
+spaces and `.,'_()&+@-`, without a space at either end; with the e-mail address excluded by the
+deployment also without `@`. Anything else, and a `user` sent to a server that does not take the
+name from the request (the default, and every session-mode server), answers `invalid_request`. The
+name is fixed for the ceremony when it begins; `register/verify` does not take one.
+
+Where the name comes from when the request has none is the server's setting: by default the e-mail
+address of the Firebase ID token (else its name, else the uid). A deployment that excludes the
+e-mail address uses the application's resolver, the token's name or a fixed text, and answers
+`account_name_required` when none of them has a name; it never falls back to the address.
+
+A deployment can switch registration off; both registration routes then answer
+`registration_disabled` (403) to a signed-in caller, and everything else keeps working.
 
 `publicKey.pubKeyCredParams` lists the server's accepted signature algorithms in order of
 preference (default ES256 `-7`, then RS256 `-257`; configurable on the server, see
@@ -77,9 +102,26 @@ fields they do not know.
 
 ## Sign-in
 
-`POST login/options` (no body) → `200` `{ "ceremony": "<id>", "publicKey": { … } }`.
+`POST login/options` (body optional) → `200` `{ "ceremony": "<id>", "publicKey": { … } }`.
 For a guest, `allowCredentials` is empty (any discoverable passkey of the site may answer). For
 someone already signed in, it lists that account's passkeys and only those are accepted.
+
+Firebase mode additions (L18, L19):
+
+- **Re-confirmation.** With an `Authorization: Bearer <Firebase ID token>` the options list only
+  that member's own passkeys, and only those are accepted. A bad token answers `401`
+  `unauthenticated`. Without the header the request is a plain sign-in; the JS and Rust clients
+  strip `Authorization` from plain sign-ins so a stale token never turns one into the other.
+  The custom token that answers a successful `login/verify` carries `login_method: "passkey"`,
+  `login_mfa: true` and `login_auth_time` (seconds, server clock).
+- **Purpose.** `{ "purpose": "<p>" }` (1 to 32 of `a-z`, `0-9`, `-`, `_`, starting with a letter)
+  restricts the options to the passkeys registered for that purpose and requires a bearer token.
+  `register/options` takes the same field; the passkey then has its own `user.id` at the
+  authenticator (an HMAC of the secret, the purpose and the uid), so purposes never replace each
+  other. `GET passkeys?purpose=<p>` lists only those. A malformed purpose answers `invalid_request`.
+- **Names.** `user.displayName` is empty unless the client or the resolver gives one. A passkey
+  without a name is called `Passkey YYYY-MM-DD` (UTC), or the model's name when an
+  `AuthenticatorNames` implementation knows the AAGUID.
 
 `POST login/verify` with `{ "ceremony": "<id>", "credential": <AuthenticationResponseJSON> }` →
 `200` with the application's own answer. The Laravel default signs the session in and answers
@@ -131,10 +173,78 @@ not Firefox on 9 December 2026); a missing or refused signal never fails the cer
 The server builds the loopback address itself; a client cannot supply a redirect address. The code
 is single-use (also after a failed exchange) and lives 60 seconds by default.
 
+### Confirmation code
+
+A short code that the desktop app and the approval page show at the same time, so the person can
+see that the page in the browser belongs to the sign-in their own app started (and not to a link
+someone sent them). Both sides derive it from `state`; nothing is added to the routes.
+
+- Input: the bytes of `passkey-handoff-code-v1:` followed by the bytes of `state` (UTF-8).
+- SHA-256 of that; the first 40 bits, most significant bit first, in eight groups of 5 bits.
+- Each group is one character of `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no `0`, `1`, `I`, `O`).
+- Written as `XXXX-XXXX`.
+
+| `state` | Code |
+|---|---|
+| `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk` | `6W58-LQ43` |
+| `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` (43 × `A`) | `ZMHL-BWNW` |
+| `E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM` | `QA48-VEKV` |
+| (empty) | `P7M6-R6DG` |
+| `état` | `MX4L-V8ZA` |
+
+Implementations: `passkey_desktop::confirmation_code` and `Handoff::confirmation_code` (Rust),
+`passkey_client::handoff::HandoffRequest::confirmation_code` (Rust, feature `handoff-code`, also
+for WebAssembly),
+`handoffConfirmationCode` (JavaScript; `Passkey.handoffConfirmationCode()` in the drop-in script).
+The same vectors are in the tests of each. The app must have the code on screen **before** it
+starts waiting for the browser; the page shows it next to the approve button. The code is a
+comparison aid of 40 bits, not a secret and not a proof: the protection of the code exchange is
+PKCE.
+
+### What the app's listener accepts
+
+- Only `GET <callback path>` with the exact `state` ends the wait (as a grant, or as `denied`).
+- A request on the callback path with a wrong or missing `state` is answered (`400`) and ignored:
+  the wait goes on. After 32 of them (`MAX_IGNORED_REQUESTS`) the app gives up with
+  `invalid_callback`; the person starts the sign-in again.
+- Any other request (another path, another method, another `Host`, a connection that sends
+  nothing) is answered with `404` and does not count against the handoff.
+- Each connection is read on its own, at most 8 at a time (`MAX_OPEN_CONNECTIONS`; one more is
+  closed unread) and for at most 2 seconds, so a silent connection does not delay the browser's
+  answer. After 1024 connections in all (`MAX_CONNECTIONS`) the app gives up with
+  `invalid_callback`, so its work stays bounded.
+
+Both routes exist only when the deployment has the handoff enabled (`passkey.handoff.enabled` in
+Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
+
+## Clients
+
+- **No redirects.** A client never follows a redirect of these routes: the JavaScript client sends
+  every request with `redirect: "error"` and reports a redirect as `network`, as the Rust client does.
+- **Base URL.** `https`, or `http` on a loopback host (`localhost`, `127.0.0.1`, `[::1]`); in a
+  browser also a path on the page's own origin.
+- **Which passkey was refused.** `invalid_passkey` says nothing about the passkey, on purpose. The
+  client knows which one the person chose, because the authenticator's answer holds its credential
+  ID; the JavaScript client puts it on the error (`PasskeyError.credentialId`) for every failure of
+  `login/verify`. The server's answer is the same as before. The Rust client does the same
+  (`PasskeyError::credential_id`, serialized as `credentialId`), with the same rule: only a
+  base64url value of 1 to 1400 characters is kept.
+- **Header values.** The Rust client refuses a header value with anything but visible ASCII,
+  space and tab, before any request (`unknown`).
+- **Host.** The Rust client accepts only an ASCII host in the base URL (an internationalized name
+  is written in its `xn--` form).
+- **Answer size.** The Rust transports read at most 1 MiB of an answer, natively and in the
+  browser (`fetch`); more is a transport error (`network`).
+- **Handoff page in Rust.** `passkey_client::handoff::HandoffRequest::from_query` reads
+  `challenge`, `port` and `state` with the rules of this document, and `denied_url` builds the
+  refusal address on `127.0.0.1`; a page written in Rust (WebAssembly) needs no JavaScript for it.
+
 ## Association files
 
-- `GET /.well-known/assetlinks.json` — Android (Digital Asset Links), relations
-  `delegate_permission/common.handle_all_urls` and `delegate_permission/common.get_login_creds`
+- `GET /.well-known/assetlinks.json` — Android (Digital Asset Links). Default relation:
+  `delegate_permission/common.get_login_creds` only (L26); add others with
+  `passkey.android.relations` (`PASSKEY_ANDROID_RELATIONS`), for example
+  `delegate_permission/common.handle_all_urls`
 - `GET /.well-known/apple-app-site-association` — iOS, `{ "webcredentials": { "apps": [ … ] } }`
 
 Both must be served over HTTPS from the relying-party domain, as JSON, without a redirect.

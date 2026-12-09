@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Firebase;
 
+use Jw1980\Passkey\AuthenticatorNames;
 use Jw1980\Passkey\Base64Url;
+use Jw1980\Passkey\Firebase\AccountName;
+use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
+use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
 use Jw1980\Passkey\Firebase\Http\HubRequest;
@@ -14,7 +18,11 @@ use Jw1980\Passkey\Firebase\Http\HubResponse;
 use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
+use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\Handoff\HandoffServer;
+use Jw1980\Passkey\PasskeyServer;
+use Jw1980\Passkey\PasskeyUser;
+use Jw1980\Passkey\RelyingParty;
 use Jw1980\Passkey\Storage\PdoRateLimiter;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
@@ -43,9 +51,9 @@ final class AuthHubTest extends TestCase
     private array $toolkit = [];
 
     /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
-    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true): AuthHub
+    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null): AuthHub
     {
-        $this->passkeys = $this->makePasskeys($withNotifier);
+        $this->passkeys = $this->makePasskeys($withNotifier, $names);
         foreach (PdoRateLimiter::statements('sqlite') as $statement) {
             $this->fixture->pdo->exec($statement);
         }
@@ -57,7 +65,7 @@ final class AuthHubTest extends TestCase
 
     private FirebasePasskeys $passkeys;
 
-    private function makePasskeys(bool $withNotifier): FirebasePasskeys
+    private function makePasskeys(bool $withNotifier, ?AccountNames $names = null): FirebasePasskeys
     {
         // Without queued answers the fake Identity Toolkit knows an active user without MFA.
         $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(function (string $method, string $url) {
@@ -77,6 +85,8 @@ final class AuthHubTest extends TestCase
             $admin,
             600,
             $withNotifier ? $this->notifier : null,
+            names: $names,
+            clock: $this->fixture->clock,
         );
     }
 
@@ -96,6 +106,12 @@ final class AuthHubTest extends TestCase
     private function idToken(array $overrides = []): string
     {
         return FirebaseKeys::idToken($this->now(), $overrides);
+    }
+
+    /** A session that signed in with a passkey: a second factor, so it may add more passkeys (SR-15). */
+    private function multiFactorToken(): string
+    {
+        return $this->idToken(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
     }
 
     /**
@@ -125,23 +141,35 @@ final class AuthHubTest extends TestCase
     /**
      * Adds a passkey with the proof the hub asks for: the ID token of a Firebase sign-in at the
      * moment of the ceremony, or a confirmation by `$confirmWith`.
+     *
+     * @param  array<string, mixed>  $claims  for the bearer token (when none is given) and the proof
      */
-    /** @param array<string, mixed> $claims for the bearer token (when none is given) and the proof */
     private function register(SoftPasskey $device, ?string $token = null, ?SoftPasskey $confirmWith = null, array $claims = []): HubResponse
     {
         $token ??= $this->idToken($claims);
         $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
-        $proof = match ($options['proof']['method'] ?? null) {
-            'passkey' => ['ceremony' => $options['proof']['ceremony'], 'credential' => $confirmWith?->assert($options['proof']['publicKey'], Fixture::ORIGIN)],
-            default => ['idToken' => $this->idToken(['auth_time' => $this->now()] + $claims)],
-        };
 
         return $this->call('POST', '/passkey/register/verify', [
             'ceremony' => $options['ceremony'],
             'credential' => $device->register($options['publicKey'], Fixture::ORIGIN),
             'name' => 'Laptop',
-            'proof' => $proof,
+            'proof' => $this->proof($options, $confirmWith, $claims),
         ], $token);
+    }
+
+    /**
+     * The proof that `$options` (an answer of `register/options`) asks for.
+     *
+     * @param  array<string, mixed>  $options
+     * @param  array<string, mixed>  $claims  for the fresh ID token
+     * @return array<string, mixed>
+     */
+    private function proof(array $options, ?SoftPasskey $confirmWith = null, array $claims = []): array
+    {
+        return match ($options['proof']['method'] ?? null) {
+            'passkey' => ['ceremony' => $options['proof']['ceremony'], 'credential' => $confirmWith?->assert($options['proof']['publicKey'], Fixture::ORIGIN)],
+            default => ['idToken' => $this->idToken(['auth_time' => $this->now()] + $claims)],
+        };
     }
 
     private function signIn(SoftPasskey $device): HubResponse
@@ -177,8 +205,202 @@ final class AuthHubTest extends TestCase
 
         $token = Jwt::decode($answer['firebase']['customToken']);
         self::assertSame('firebase-uid-1', $token['payload']['uid']);
-        self::assertSame(['login_method' => 'passkey', 'login_mfa' => true], $token['payload']['claims']);
+        self::assertSame(['login_method' => 'passkey', 'login_mfa' => true, 'login_auth_time' => $this->now()], $token['payload']['claims'], 'the assertion time travels in the token (L24)');
         self::assertTrue(Jwt::verifyRs256($token['input'], $token['signature'], FirebaseKeys::pair('service-account')['public']));
+    }
+
+    /** L7 (X1, Q14): the prompt shows the e-mail address, an empty display name and a handle without personal data. */
+    public function test_the_prompt_holds_the_email_an_empty_display_name_and_a_pseudonymous_user_id(): void
+    {
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $this->idToken()));
+        $user = $options['publicKey']['user'];
+        self::assertSame('ann@example.com', $user['name']);
+        self::assertSame('', $user['displayName'], 'no fallback on the e-mail address or the uid');
+        $handle = (string) Base64Url::decode($user['id']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $handle);
+        self::assertStringNotContainsString('firebase-uid-1', $handle.$user['id']);
+        self::assertStringNotContainsString('ann@example.com', $handle.$user['id']);
+        self::assertSame($this->fixture->server->userHandle('firebase-uid-1'), $handle, 'the HMAC of the handle secret and the uid');
+        self::assertNotSame($this->fixture->server->userHandle('firebase-uid-2'), $handle);
+    }
+
+    /** L19: a purpose gives its own user.id, its own exclusion list and its own list of passkeys. */
+    public function test_a_purpose_gives_its_own_user_id_and_keeps_the_passkeys_of_other_purposes_apart(): void
+    {
+        // A multi-factor session: more than one passkey is registered below (SR-15).
+        $token = $this->multiFactorToken();
+        $default = self::json($this->call('POST', '/passkey/register/options', [], $token))['publicKey']['user']['id'];
+        $hubOptions = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'hub'], $token));
+        $lockOptions = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'app-lock'], $token));
+        $ids = [$default, $hubOptions['publicKey']['user']['id'], $lockOptions['publicKey']['user']['id']];
+        self::assertCount(3, array_unique($ids), 'default, hub and app-lock never share a user.id');
+        self::assertSame($this->fixture->server->userHandle('firebase-uid-1', 'hub'), Base64Url::decode($ids[1]));
+
+        $hub = new SoftPasskey;
+        // Adding a first passkey needs the proof of a fresh Firebase sign-in, whatever its purpose.
+        $registered = $this->call('POST', '/passkey/register/verify', ['ceremony' => $hubOptions['ceremony'], 'credential' => $hub->register($hubOptions['publicKey'], Fixture::ORIGIN), 'proof' => $this->proof($hubOptions)], $token);
+        self::assertSame(201, $registered->status, $registered->body);
+
+        // Another purpose is not excluded by the hub passkey (the authenticator would refuse otherwise).
+        $againOptions = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'app-lock'], $token));
+        $again = $againOptions['publicKey'];
+        self::assertSame([], $again['excludeCredentials']);
+        // A passkey of any purpose is the account's existing factor: it confirms the next one.
+        self::assertSame('passkey', $againOptions['proof']['method']);
+        self::assertSame([Base64Url::encode($hub->credentialId)], array_column($againOptions['proof']['publicKey']['allowCredentials'], 'id'));
+        $sameAgain = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'hub'], $token))['publicKey'];
+        self::assertCount(1, $sameAgain['excludeCredentials'], 'the same purpose excludes its own passkey');
+
+        $listed = static fn (HubResponse $r): int => count(self::json($r)['passkeys']);
+        self::assertSame(1, $listed($this->call('GET', '/passkey/passkeys?purpose=hub', null, $token)));
+        self::assertSame(0, $listed($this->call('GET', '/passkey/passkeys?purpose=app-lock', null, $token)));
+        self::assertSame(1, $listed($this->call('GET', '/passkey/passkeys', null, $token)), 'without a purpose every passkey of the account');
+    }
+
+    /** Signal API input of the passkey list, with the purposes of L19 and the account names of L7. */
+    public function test_the_passkey_list_signals_the_handle_of_the_purpose_and_only_names_the_server_decides(): void
+    {
+        $token = $this->multiFactorToken();
+        $hubOptions = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'hub'], $token));
+        $hub = new SoftPasskey;
+        self::assertSame(201, $this->call('POST', '/passkey/register/verify', ['ceremony' => $hubOptions['ceremony'], 'credential' => $hub->register($hubOptions['publicKey'], Fixture::ORIGIN), 'proof' => $this->proof($hubOptions)], $token)->status);
+        $plain = new SoftPasskey;
+        self::assertSame(201, $this->register($plain, $token, $hub)->status);
+        $all = [Base64Url::encode($hub->credentialId), Base64Url::encode($plain->credentialId)];
+
+        $signal = self::json($this->call('GET', '/passkey/passkeys', null, $token))['signal'];
+        self::assertSame(Base64Url::encode($this->fixture->server->userHandle('firebase-uid-1')), $signal['userId']);
+        self::assertEqualsCanonicalizing($all, $signal['allAcceptedCredentialIds'], 'every passkey of the account, so none is ever hidden');
+        self::assertSame(['ann@example.com', ''], [$signal['name'], $signal['displayName']], 'the prompt texts: the e-mail address and an empty display name (L7)');
+
+        $hubSignal = self::json($this->call('GET', '/passkey/passkeys?purpose=hub', null, $token))['signal'];
+        self::assertSame(Base64Url::encode($this->fixture->server->userHandle('firebase-uid-1', 'hub')), $hubSignal['userId']);
+        self::assertSame(Base64Url::encode($hub->userHandle ?? ''), $hubSignal['userId'], 'the handle the authenticator keeps for that purpose');
+        self::assertEqualsCanonicalizing($all, $hubSignal['allAcceptedCredentialIds']);
+
+        // The client chose the name: the server does not know it, so it signals no details.
+        $this->hub = $this->makeHub(names: new AccountNames(fromRequest: true));
+        self::assertArrayNotHasKey('name', self::json($this->call('GET', '/passkey/passkeys', null, $token))['signal']);
+        // The e-mail address is excluded and nothing else is known: no details either.
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false));
+        self::assertArrayNotHasKey('name', self::json($this->call('GET', '/passkey/passkeys', null, $token))['signal']);
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false, default: 'Example account'));
+        self::assertSame('Example account', self::json($this->call('GET', '/passkey/passkeys', null, $token))['signal']['name']);
+    }
+
+    public function test_a_purpose_is_checked(): void
+    {
+        $token = $this->idToken();
+        foreach (['Hub', 'a b', '1hub', str_repeat('a', 33), ''] as $bad) {
+            $response = $this->call('POST', '/passkey/register/options', ['purpose' => $bad], $token);
+            self::assertSame(422, $response->status, "purpose '{$bad}'");
+        }
+        self::assertSame(422, $this->call('POST', '/passkey/register/options', ['purpose' => ['hub']], $token)->status);
+        self::assertSame(422, $this->call('GET', '/passkey/passkeys?purpose=Hub', null, $token)->status);
+        self::assertSame(422, $this->call('POST', '/passkey/login/options', ['purpose' => 'hub'])->status, 'a purpose needs a signed-in account');
+    }
+
+    /** L18: re-confirmation with a bearer token lists the member's own passkeys and refuses another member's. */
+    public function test_a_bearer_token_makes_the_sign_in_a_reconfirmation_of_that_member(): void
+    {
+        $ann = new SoftPasskey;
+        $bob = new SoftPasskey;
+        self::assertSame(201, $this->register($ann)->status);
+        self::assertSame(201, $this->register($bob, claims: ['user_id' => 'firebase-uid-2', 'sub' => 'firebase-uid-2', 'email' => 'bob@example.com'])->status);
+
+        $options = self::json($this->call('POST', '/passkey/login/options', [], $this->idToken()));
+        self::assertCount(1, $options['publicKey']['allowCredentials'], 'never empty: the member\'s own passkey');
+        self::assertSame(Base64Url::encode($ann->credentialId), $options['publicKey']['allowCredentials'][0]['id']);
+
+        // Bob's passkey on Ann's ceremony: refused.
+        $refused = $this->call('POST', '/passkey/login/verify', ['ceremony' => $options['ceremony'], 'credential' => $bob->assert($options['publicKey'], Fixture::ORIGIN)]);
+        self::assertSame(401, $refused->status, $refused->body);
+        self::assertSame('invalid_passkey', self::json($refused)['error']['code']);
+
+        $again = self::json($this->call('POST', '/passkey/login/options', [], $this->idToken()));
+        $ok = $this->call('POST', '/passkey/login/verify', ['ceremony' => $again['ceremony'], 'credential' => $ann->assert($again['publicKey'], Fixture::ORIGIN)]);
+        self::assertSame(200, $ok->status, $ok->body);
+        self::assertSame('firebase-uid-1', Jwt::decode(self::json($ok)['firebase']['customToken'])['payload']['uid']);
+    }
+
+    public function test_a_reconfirmation_with_a_bad_token_or_without_passkeys_is_refused_and_never_falls_back(): void
+    {
+        $bad = $this->call('POST', '/passkey/login/options', [], 'not-a-token');
+        self::assertSame(401, $bad->status, 'a wrong bearer token is not ignored');
+        $none = $this->call('POST', '/passkey/login/options', [], $this->idToken());
+        self::assertSame(401, $none->status, 'a member without a passkey gets no empty allowCredentials');
+        self::assertSame('invalid_passkey', self::json($none)['error']['code']);
+        // Without a header it is still the discoverable sign-in.
+        self::assertSame([], self::json($this->call('POST', '/passkey/login/options'))['publicKey']['allowCredentials']);
+    }
+
+    public function test_a_reconfirmation_with_a_purpose_lists_only_the_passkeys_of_that_purpose(): void
+    {
+        $token = $this->multiFactorToken();
+        $hub = new SoftPasskey;
+        $options = self::json($this->call('POST', '/passkey/register/options', ['purpose' => 'hub'], $token));
+        self::assertSame(201, $this->call('POST', '/passkey/register/verify', ['ceremony' => $options['ceremony'], 'credential' => $hub->register($options['publicKey'], Fixture::ORIGIN), 'proof' => $this->proof($options)], $token)->status);
+        $other = new SoftPasskey;
+        // The hub passkey confirms the passkey of the other purpose.
+        self::assertSame(201, $this->register($other, $token, $hub)->status);
+
+        $hubOnly = self::json($this->call('POST', '/passkey/login/options', ['purpose' => 'hub'], $token));
+        self::assertCount(1, $hubOnly['publicKey']['allowCredentials']);
+        $refused = $this->call('POST', '/passkey/login/verify', ['ceremony' => $hubOnly['ceremony'], 'credential' => $other->assert($hubOnly['publicKey'], Fixture::ORIGIN)]);
+        self::assertSame(401, $refused->status, 'a passkey of another purpose does not answer');
+        self::assertSame(401, $this->call('POST', '/passkey/login/options', ['purpose' => 'app-lock'], $token)->status, 'no passkey of that purpose');
+    }
+
+    /** L20: a passkey registered without a name. */
+    public function test_a_passkey_without_a_name_is_named_after_its_provider_or_the_date(): void
+    {
+        $names = new class implements AuthenticatorNames
+        {
+            public ?string $answer = null;
+
+            public function nameFor(string $aaguid): ?string
+            {
+                return $this->answer;
+            }
+        };
+        $fixture = new Fixture;
+        $server = new PasskeyServer(
+            new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]),
+            $fixture->credentials, $fixture->challenges, Fixture::SECRET, clock: $fixture->clock, authenticators: $names,
+        );
+        $cases = [[null, 'Passkey 2026-11-20'], ['Example Keychain', 'Example Keychain'], ["Bad\x00 Name ".str_repeat('x', 200), 'Passkey 2026-11-20']];
+        foreach ($cases as $i => [$answer, $expected]) {
+            $user = new PasskeyUser("u-{$i}", 'ann@example.com', '');
+            $names->answer = $answer;
+            $ceremony = $server->beginRegistration($user);
+            $stored = $server->finishRegistration($ceremony->id, (new SoftPasskey)->register($ceremony->publicKey, Fixture::ORIGIN), $user);
+            self::assertSame($expected, $stored->name);
+        }
+    }
+
+    /** The hub finishes a registration with the uid in the place of the account's names. */
+    public function test_the_stored_passkey_holds_the_uid_only_as_its_owner(): void
+    {
+        $device = new SoftPasskey;
+        $token = $this->idToken();
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        $registered = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => $device->register($options['publicKey'], Fixture::ORIGIN),
+            'proof' => $this->proof($options),
+        ], $token);
+        self::assertSame(201, $registered->status, $registered->body);
+        self::assertMatchesRegularExpression('/^Passkey \d{4}-\d{2}-\d{2}$/', self::json($registered)['passkey']['name'], 'a passkey without a name is called Passkey and the date (L20)');
+
+        $rows = $this->fixture->pdo->query('SELECT * FROM passkeys')->fetchAll(\PDO::FETCH_ASSOC);
+        self::assertCount(1, $rows);
+        self::assertSame('firebase-uid-1', $rows[0]['user_id']);
+        self::assertSame('Passkey 2026-11-20', $rows[0]['name']);
+        unset($rows[0]['user_id']);
+        $rest = json_encode($rows, JSON_INVALID_UTF8_SUBSTITUTE);
+        self::assertIsString($rest);
+        self::assertStringNotContainsString('firebase-uid-1', $rest, 'no other column holds the uid');
+        self::assertStringNotContainsString('firebase-uid-1', $registered->body);
     }
 
     public function test_a_first_passkey_needs_a_firebase_sign_in_made_after_the_registration_started(): void
@@ -326,6 +548,204 @@ final class AuthHubTest extends TestCase
         $options = self::json($this->call('POST', '/passkey/register/options', [], $this->idToken()));
         self::assertSame('ann@example.com', $options['publicKey']['user']['name']);
         self::assertStringNotContainsString('firebase-uid-1', (string) json_encode($options));
+    }
+
+    /** @return array{name: string, displayName: string} */
+    private function promptUser(?array $body, array $tokenClaims = []): array
+    {
+        $response = $this->call('POST', '/passkey/register/options', $body, $this->idToken($tokenClaims));
+        self::assertSame(200, $response->status, $response->body);
+        $user = self::json($response)['publicKey']['user'];
+
+        return ['name' => $user['name'], 'displayName' => $user['displayName']];
+    }
+
+    private function refusal(?array $body, array $tokenClaims = []): string
+    {
+        $response = $this->call('POST', '/passkey/register/options', $body, $this->idToken($tokenClaims));
+        self::assertContains($response->status, [403, 422], $response->body);
+
+        return $response->status.' '.self::json($response)['error']['code'];
+    }
+
+    public function test_by_default_a_name_in_the_request_is_refused_and_the_prompt_keeps_the_email(): void
+    {
+        self::assertSame('422 invalid_request', $this->refusal(['user' => ['name' => 'Ann']]));
+        self::assertSame(['name' => 'ann@example.com', 'displayName' => ''], $this->promptUser([], ['name' => 'Ann Example']));
+        self::assertSame(['name' => 'ann@example.com', 'displayName' => ''], $this->promptUser(null));
+    }
+
+    public function test_the_application_names_the_passkey_in_the_request_within_bounds(): void
+    {
+        $this->hub = $this->makeHub(names: new AccountNames(fromRequest: true));
+        self::assertSame(['name' => 'Ann de Vries', 'displayName' => ''], $this->promptUser(['user' => ['name' => 'Ann de Vries']]));
+        self::assertSame(['name' => 'klant-1042', 'displayName' => "Zoë O'Brien (werk)"], $this->promptUser(['user' => ['name' => 'klant-1042', 'displayName' => "Zoë O'Brien (werk)"]]));
+        self::assertSame(['name' => str_repeat('é', 64), 'displayName' => ''], $this->promptUser(['user' => ['name' => str_repeat('é', 64)]]));
+        // Without a name in the request the other sources apply.
+        self::assertSame('ann@example.com', $this->promptUser([])['name']);
+
+        foreach ([
+            'too long' => ['name' => str_repeat('a', 65)],
+            'empty' => ['name' => ''],
+            'only spaces' => ['name' => '   '],
+            'leading space' => ['name' => ' Ann'],
+            'markup' => ['name' => '<b>Ann</b>'],
+            'control character' => ['name' => "Ann\u{0007}"],
+            'line break' => ['name' => "Ann\n"],
+            'direction override' => ['name' => "Ann\u{202E}nnA"],
+            'emoji' => ['name' => 'Ann 🔑'],
+            'not text' => ['name' => 12],
+            'display name not text' => ['name' => 'Ann', 'displayName' => ['x']],
+            'display name too long' => ['name' => 'Ann', 'displayName' => str_repeat('b', 65)],
+            'display name without name' => ['displayName' => 'Ann'],
+        ] as $case => $user) {
+            self::assertSame('422 invalid_request', $this->refusal(['user' => $user]), $case);
+        }
+        self::assertSame('422 invalid_request', $this->refusal(['user' => 'Ann']), 'user must be an object');
+    }
+
+    public function test_the_stored_ceremony_keeps_the_requested_name_until_verification(): void
+    {
+        $this->hub = $this->makeHub(names: new AccountNames(fromRequest: true));
+        $device = new SoftPasskey;
+        $token = $this->idToken();
+        $options = self::json($this->call('POST', '/passkey/register/options', ['user' => ['name' => 'Ann']], $token));
+        $done = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'], 'credential' => $device->register($options['publicKey'], Fixture::ORIGIN),
+            'proof' => $this->proof($options),
+        ], $token);
+        self::assertSame(201, $done->status, $done->body);
+        self::assertSame(200, $this->signIn($device)->status);
+    }
+
+    public function test_with_the_email_excluded_no_source_puts_an_email_address_in_the_prompt(): void
+    {
+        // Nothing else known: refused, never the e-mail address and never the uid.
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false));
+        self::assertSame('422 account_name_required', $this->refusal([]));
+        // The token's name, unless it is an address itself.
+        self::assertSame(['name' => 'Ann Example', 'displayName' => ''], $this->promptUser([], ['name' => 'Ann Example']));
+        self::assertSame('422 account_name_required', $this->refusal([], ['name' => 'ann@example.com']));
+
+        // A fixed text as the last source.
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false, default: 'Example account'));
+        self::assertSame(['name' => 'Example account', 'displayName' => ''], $this->promptUser([]));
+        self::assertSame('Example account', $this->promptUser([], ['name' => 'ann@example.com'])['name']);
+
+        // A client may not bring the address back in.
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false, fromRequest: true));
+        self::assertSame('422 invalid_request', $this->refusal(['user' => ['name' => 'ann@example.com']]));
+        self::assertSame('422 invalid_request', $this->refusal(['user' => ['name' => 'Ann', 'displayName' => 'ann@example.com']]));
+        self::assertSame('Ann', $this->promptUser(['user' => ['name' => 'Ann']])['name']);
+
+        // Nor may the application's own resolver.
+        $resolver = new class implements ResolvesAccountName
+        {
+            public ?AccountName $answer = null;
+
+            public function resolve(FirebaseIdentity $identity): ?AccountName
+            {
+                return $this->answer;
+            }
+        };
+        $this->hub = $this->makeHub(names: new AccountNames(useEmail: false, resolver: $resolver, default: 'Example account'));
+        $resolver->answer = new AccountName('ann@example.com', 'Ann');
+        self::assertSame('Example account', $this->promptUser([])['name']);
+        $resolver->answer = new AccountName('ann-42', 'ann@example.com');
+        self::assertSame(['name' => 'ann-42', 'displayName' => ''], $this->promptUser([]));
+    }
+
+    public function test_a_default_name_that_breaks_the_rules_is_a_construction_error(): void
+    {
+        new AccountNames(default: 'info@example.com');
+        $this->expectException(\InvalidArgumentException::class);
+        new AccountNames(useEmail: false, default: 'info@example.com');
+    }
+
+    public function test_the_resolver_names_the_passkey_and_its_text_is_bounded(): void
+    {
+        $resolver = new class implements ResolvesAccountName
+        {
+            public ?AccountName $answer = null;
+
+            /** @var list<string> */
+            public array $asked = [];
+
+            public function resolve(FirebaseIdentity $identity): ?AccountName
+            {
+                $this->asked[] = $identity->uid;
+
+                return $this->answer;
+            }
+        };
+        $this->hub = $this->makeHub(names: new AccountNames(resolver: $resolver));
+
+        self::assertSame('ann@example.com', $this->promptUser([])['name'], 'no answer: the next source');
+        $resolver->answer = new AccountName('klant 1042', 'Ann de Vries');
+        self::assertSame(['name' => 'klant 1042', 'displayName' => 'Ann de Vries'], $this->promptUser([]));
+        $resolver->answer = new AccountName("  <b>Ann</b>\u{202E}\n de   Vries ".str_repeat('x', 80));
+        $user = $this->promptUser([]);
+        self::assertSame(64, mb_strlen($user['name']));
+        self::assertStringStartsWith('b Ann b de Vries xxx', $user['name']);
+        $resolver->answer = new AccountName("\u{0007}\n");
+        self::assertSame('ann@example.com', $this->promptUser([])['name'], 'nothing left: the next source');
+        self::assertSame(['firebase-uid-1', 'firebase-uid-1', 'firebase-uid-1', 'firebase-uid-1'], $resolver->asked);
+    }
+
+    public function test_registration_can_be_switched_off_while_existing_passkeys_keep_working(): void
+    {
+        $device = new SoftPasskey;
+        self::assertSame(201, $this->register($device)->status);
+        // Multi-factor: the account already has a passkey, so a password session could not add one anyway (SR-15).
+        $token = $this->multiFactorToken();
+        $pending = self::json($this->call('POST', '/passkey/register/options', [], $token));
+
+        // The same database and clock, with the switch off.
+        $open = $this->fixture;
+        $closed = new PasskeyServer(
+            new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]),
+            $open->credentials, $open->challenges, Fixture::SECRET, clock: $open->clock, registrationEnabled: false,
+        );
+        $this->hub = new AuthHub(new FirebasePasskeys(
+            $closed, new HandoffServer($open->challenges),
+            new CustomTokenIssuer(FirebaseKeys::serviceAccount(), 300, $open->clock),
+            IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys, $open->clock),
+        ), '/passkey', [Fixture::ORIGIN]);
+
+        $options = $this->call('POST', '/passkey/register/options', [], $token);
+        self::assertSame(403, $options->status);
+        self::assertSame(['error' => ['code' => 'registration_disabled', 'message' => 'Adding a passkey is not available.']], self::json($options));
+        // A registration that began before the switch does not finish either.
+        $verify = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $pending['ceremony'], 'credential' => (new SoftPasskey)->register($pending['publicKey'], Fixture::ORIGIN),
+        ], $token);
+        self::assertSame('registration_disabled', self::json($verify)['error']['code']);
+        self::assertCount(1, $open->credentials->forUser('firebase-uid-1'));
+        // The switch is reported before the recency check and never without a token.
+        $stale = $this->call('POST', '/passkey/register/options', [], $this->idToken(['auth_time' => $this->now() - 7200]));
+        self::assertSame('registration_disabled', self::json($stale)['error']['code']);
+        self::assertSame(401, $this->call('POST', '/passkey/register/options', [])->status);
+
+        self::assertSame(200, $this->signIn($device)->status);
+        self::assertCount(1, self::json($this->call('GET', '/passkey/passkeys', null, $token))['passkeys']);
+    }
+
+    public function test_the_handoff_routes_do_not_exist_when_the_hub_has_it_switched_off(): void
+    {
+        $this->hub = $this->makeHub(handoff: false);
+        $body = ['challenge' => self::CHALLENGE, 'port' => 51234, 'state' => self::STATE];
+        foreach ([
+            $this->call('POST', '/passkey/handoff/authorize', $body, $this->idToken()),
+            $this->call('POST', '/passkey/handoff/authorize', $body),
+            $this->call('POST', '/passkey/handoff/exchange', ['code' => 'x', 'code_verifier' => self::VERIFIER]),
+            $this->call('OPTIONS', '/passkey/handoff/exchange', null, null, ['Origin' => self::WEB]),
+        ] as $response) {
+            self::assertSame(404, $response->status, $response->body);
+            self::assertSame('not_found', self::json($response)['error']['code']);
+        }
+        self::assertSame(0, (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_challenges')->fetchColumn(), 'no code was stored');
+        // The rest of the hub is untouched.
+        self::assertSame(200, $this->call('POST', '/passkey/login/options')->status);
     }
 
     public function test_signed_in_routes_need_a_valid_bearer_token(): void

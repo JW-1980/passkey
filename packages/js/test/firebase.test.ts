@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PasskeyError } from '../src/index.js';
-import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isReauthenticationRequired } from '../src/firebase.js';
+import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isReauthenticationRequired, isSecondFactorRequired } from '../src/firebase.js';
 import type { Authenticator } from '../src/index.js';
 
 interface Call {
@@ -78,6 +78,55 @@ describe('createFirebasePasskeys', () => {
     expect(calls[0]?.headers.Authorization).toBeUndefined();
   });
 
+  it('re-confirms with the ID token as bearer, the purpose, and exchanges the new custom token (L18)', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN, expiresIn: 300 } })]);
+    const exchanged: string[] = [];
+    const passkeys = createFirebasePasskeys({
+      auth: auth(true),
+      signInWithCustomToken: async (_a, token) => {
+        exchanged.push(token);
+        return { user: { uid: 'uid-1' } };
+      },
+      hubUrl: '/p',
+      authenticator,
+      fetch,
+    });
+    await expect(passkeys.reconfirm({ purpose: 'hub' })).resolves.toEqual({ user: { uid: 'uid-1' } });
+    expect(calls[0]?.headers.Authorization).toBe('Bearer id.token.value');
+    expect(calls[0]?.body).toEqual({ purpose: 'hub' });
+    expect(calls[1]?.headers.Authorization).toBeUndefined();
+    expect(exchanged).toEqual([TOKEN]);
+  });
+
+  it('refuses to re-confirm without a signed-in user and keeps a plain passkey sign-in free of the bearer token', async () => {
+    const none = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch: fakeFetch([]).fetch });
+    await expect(none.reconfirm()).rejects.toMatchObject({ code: 'server', serverCode: 'unauthenticated' });
+
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN } })]);
+    const signedIn = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    await signedIn.signIn();
+    expect(calls[0]?.headers.Authorization).toBeUndefined();
+  });
+
+  it('lists by purpose and registers with a purpose', async () => {
+    const { fetch, calls } = fakeFetch([json({ passkeys: [SUMMARY] }), json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ passkey: SUMMARY }, 201)]);
+    const passkeys = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    await passkeys.list({ purpose: 'hub' });
+    await passkeys.register({ purpose: 'hub' });
+    expect(calls[0]?.url).toBe('/p/passkeys?purpose=hub');
+    expect(calls[1]?.body).toEqual({ purpose: 'hub' });
+  });
+
+  it('exchanges the custom token of a conditional (autofill) sign-in, and passes quiet outcomes through (L17)', async () => {
+    const autofill: Authenticator = { ...authenticator, supportsAutofill: async () => true };
+    const { fetch } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN } })]);
+    const passkeys = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({ user: 'u' }), hubUrl: '/p', authenticator: autofill, fetch });
+    await expect(passkeys.signInWithAutofill()).resolves.toEqual({ status: 'signed_in', result: { user: 'u' } });
+
+    const plain = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch: fakeFetch([]).fetch });
+    await expect(plain.signInWithAutofill()).resolves.toEqual({ status: 'unsupported' });
+  });
+
   it('refuses an answer without a usable custom token', async () => {
     const { fetch } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ ok: true })]);
     const passkeys = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
@@ -130,6 +179,15 @@ describe('createFirebasePasskeys', () => {
     const error = await passkeys.register().catch((e: unknown) => e);
     expect(isReauthenticationRequired(error)).toBe(true);
     expect(isReauthenticationRequired(new PasskeyError('server', 'x', { serverCode: 'unauthenticated' }))).toBe(false);
+  });
+
+  it('recognises the refusal of a session without a second factor (NIST SP 800-63B-4)', async () => {
+    const { fetch } = fakeFetch([json({ error: { code: 'second_factor_required', message: 'second factor' } }, 403)]);
+    const passkeys = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    const error = await passkeys.register().catch((e: unknown) => e);
+    expect(isSecondFactorRequired(error)).toBe(true);
+    expect(isReauthenticationRequired(error)).toBe(false);
+    expect(isSecondFactorRequired(new PasskeyError('server', 'x', { serverCode: 'reauthentication_required' }))).toBe(false);
   });
 
   it('authorizes a handoff only to the loopback address', async () => {

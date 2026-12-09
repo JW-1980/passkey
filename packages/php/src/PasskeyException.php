@@ -30,6 +30,12 @@ final class PasskeyException extends RuntimeException
 
     public const INVALID_HANDOFF = 'invalid_handoff';
 
+    /** The deployment has switched registering new passkeys off. */
+    public const REGISTRATION_DISABLED = 'registration_disabled';
+
+    /** No name for the passkey prompt is available and the e-mail address may not be used. */
+    public const ACCOUNT_NAME_REQUIRED = 'account_name_required';
+
     private function __construct(
         public readonly string $errorCode,
         public readonly int $httpStatus,
@@ -86,6 +92,17 @@ final class PasskeyException extends RuntimeException
     public static function invalidHandoff(): self
     {
         return new self(self::INVALID_HANDOFF, 400, 'This sign-in handoff is not valid or has expired.');
+    }
+
+    /** Registering new passkeys is switched off for this deployment; existing passkeys keep working. */
+    public static function registrationDisabled(): self
+    {
+        return new self(self::REGISTRATION_DISABLED, 403, 'Adding a passkey is not available.');
+    }
+
+    public static function accountNameRequired(): self
+    {
+        return new self(self::ACCOUNT_NAME_REQUIRED, 422, 'A name for the passkey is required.');
     }
 
     /** @return array{error: array{code: string, message: string, unknownCredential?: true}} */

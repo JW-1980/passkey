@@ -13,9 +13,12 @@ final class HubRequest
     /** The path without the query string. */
     public readonly string $path;
 
+    /** @var array<string, string> The query string's fields that are plain text (the hub reads only `purpose`). */
+    public readonly array $query;
+
     /**
-     * @param  string  $path  A path, with or without a query string (the query is dropped: the hub
-     *                        reads nothing from it).
+     * @param  string  $path  A path, with or without a query string (the hub reads only `purpose`
+     *                        from the query).
      * @param  array<string, string>  $headers  Any case; stored lowercase.
      */
     public function __construct(
@@ -26,6 +29,15 @@ final class HubRequest
         public readonly string $clientIp,
     ) {
         $this->path = (string) parse_url($path, PHP_URL_PATH);
+        $fields = [];
+        parse_str((string) parse_url($path, PHP_URL_QUERY), $fields);
+        $query = [];
+        foreach ($fields as $key => $value) {
+            if (is_string($value)) {
+                $query[(string) $key] = $value;
+            }
+        }
+        $this->query = $query;
         $lower = [];
         foreach ($headers as $name => $value) {
             $lower[strtolower($name)] = $value;

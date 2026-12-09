@@ -13,6 +13,7 @@ use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
+use Jw1980\Passkey\Laravel\Http\ClientScriptController;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
@@ -29,6 +30,9 @@ class FirebaseModeTest extends TestCase
         $this->credentials = (string) tempnam(sys_get_temp_dir(), 'sa');
         file_put_contents($this->credentials, FirebaseKeys::serviceAccountJson());
         $app['config']->set('passkey.firebase.enabled', true);
+        // Firebase mode takes nothing from APP_URL (FirebaseConfigurationTest).
+        $app['config']->set('passkey.relying_party.id', 'app.example');
+        $app['config']->set('passkey.relying_party.origins', [self::ORIGIN]);
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
@@ -150,6 +154,22 @@ class FirebaseModeTest extends TestCase
         $this->getJson('/.well-known/webauthn')->assertOk()->assertExactJson(['origins' => [self::ORIGIN, 'https://shop.example']]);
     }
 
+    public function test_the_drop_in_script_is_served_next_to_the_hub_without_a_token(): void
+    {
+        $script = file_get_contents(ClientScriptController::PATH);
+
+        $response = $this->get('/passkey/client.js')->assertOk()
+            ->assertHeader('X-Content-Type-Options', 'nosniff')
+            ->assertHeader('ETag', '"'.hash('sha256', (string) $script).'"');
+        self::assertSame($script, $response->getContent());
+        self::assertSame('/passkey/client.js', route('passkey.client', [], false));
+        // The hub's own route is not what answered, and still refuses what it does not know.
+        $response->assertHeaderMissing('Access-Control-Allow-Origin');
+        $this->get('/passkey/client.js', ['If-None-Match' => (string) $response->headers->get('ETag')])->assertStatus(304);
+        $this->get('/passkey/other.js')->assertNotFound();
+        $this->postJson('/passkey/register/options')->assertUnauthorized();
+    }
+
     public function test_middleware_requires_a_multi_factor_sign_in(): void
     {
         $this->postJson('/session')->assertUnauthorized();
@@ -158,7 +178,7 @@ class FirebaseModeTest extends TestCase
             ->assertOk()->assertExactJson(['uid' => 'firebase-uid-1', 'method' => 'passkey']);
     }
 
-    public function test_handoff_is_available_in_firebase_mode(): void
+    public function test_handoff_is_available_in_firebase_mode_when_it_is_enabled(): void
     {
         $redirect = $this->postJson('/passkey/handoff/authorize', [
             'challenge' => 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', 'port' => 50000, 'state' => str_repeat('s', 43),
