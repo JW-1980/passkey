@@ -10,7 +10,8 @@ What the library guarantees, what it leaves to the application, and why.
 | User verification required | The options ask for it and the server refuses a response without the UV flag, at registration and at sign-in |
 | Phishing resistance | Only exact, listed origins are accepted. Subdomains of a listed origin are **not** accepted unless listed |
 | No account enumeration at sign-in | Sign-in is discoverable-only: no username goes to the server, and every failure answers `invalid_passkey` with the same text |
-| Replay | A ceremony is deleted when it is read; a response for another challenge fails verification |
+| Replay | A ceremony is deleted when it is read; a response for another challenge fails verification. A ceremony lives 300 s by default and at most 600 s (WebAuthn Level 3 §15.1 recommends 300 to 600 s); a longer configuration is refused at construction |
+| Backup eligibility | The backup-eligible (BE) flag of a passkey may never change; a sign-in that flips it answers `invalid_passkey` (WebAuthn Level 3 §6.1.3, enforced by `webauthn-lib` and covered by a test) |
 | Cross-purpose and cross-account use of a ceremony | The stored state carries its purpose and, for registration, the account; a mismatch answers `ceremony_expired` |
 | Cloned authenticator | When the authenticator uses a signature counter, a value that does not increase is refused. The stored counter never decreases under concurrent sign-ins |
 | Opaque user handle | The authenticator stores an HMAC-derived handle (64 hexadecimal characters), never the account ID or e-mail address. It is ASCII because iOS Safari is reported to alter handles of arbitrary bytes |

@@ -461,13 +461,48 @@ final class PasskeyServerTest extends TestCase
     public function test_the_server_refuses_a_weak_configuration(): void
     {
         $party = new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]);
-        foreach ([['short', 300, 10], [Fixture::SECRET, 29, 10], [Fixture::SECRET, 3601, 10], [Fixture::SECRET, 300, 0]] as [$secret, $ttl, $max]) {
+        foreach ([['short', 300, 10, '32 bytes'], [Fixture::SECRET, 29, 10, '30 to 600'], [Fixture::SECRET, 601, 10, 'got 601'], [Fixture::SECRET, 3600, 10, 'got 3600'], [Fixture::SECRET, 300, 0, 'at least 1']] as [$secret, $ttl, $max, $message]) {
             try {
                 new PasskeyServer($party, $this->fixture->credentials, $this->fixture->challenges, $secret, $ttl, $max);
                 self::fail('Expected a refusal.');
-            } catch (InvalidArgumentException) {
-                $this->addToAssertionCount(1);
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString($message, $error->getMessage());
             }
         }
+        // The edges are accepted.
+        foreach ([30, 600] as $ttl) {
+            $server = new PasskeyServer($party, $this->fixture->credentials, $this->fixture->challenges, Fixture::SECRET, $ttl);
+            self::assertSame($ttl * 1000, $server->beginAuthentication()->publicKey['timeout']);
+        }
+    }
+
+    /** @return iterable<string, array{int, int}> */
+    public static function backupEligibilityChanges(): iterable
+    {
+        yield 'single-device passkey later claims to be synced' => [SoftPasskey::UP | SoftPasskey::UV, SoftPasskey::UP | SoftPasskey::UV | SoftPasskey::BE];
+        yield 'synced passkey later claims to be single-device' => [SoftPasskey::UP | SoftPasskey::UV | SoftPasskey::BE, SoftPasskey::UP | SoftPasskey::UV];
+    }
+
+    /**
+     * WebAuthn Level 3 §6.1.3: the backup-eligible flag of a credential never changes. A response
+     * that flips it is refused (by webauthn-lib's CheckBackupEligibilityIsUnchanged step, which this
+     * test pins down), and nothing about the stored passkey changes.
+     */
+    #[DataProvider('backupEligibilityChanges')]
+    public function test_a_passkey_whose_backup_eligibility_changes_is_refused(int $registered, int $later): void
+    {
+        $device = $this->fixture->enroll(flags: $registered);
+        $stored = $this->server->passkeys('user-1')[0];
+        self::assertSame(($registered & SoftPasskey::BE) !== 0, $stored->backupEligible);
+
+        $ceremony = $this->server->beginAuthentication();
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN, $later)));
+        $after = $this->server->passkeys('user-1')[0];
+        self::assertSame($stored->backupEligible, $after->backupEligible);
+        self::assertNull($after->lastUsedAt);
+
+        // The same authenticator with its original flags still signs in.
+        $ceremony = $this->server->beginAuthentication();
+        self::assertSame('user-1', $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN, $registered))->userId);
     }
 }

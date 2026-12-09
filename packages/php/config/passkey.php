@@ -29,7 +29,7 @@ return [
     */
     'user_handle_secret' => env('PASSKEY_USER_HANDLE_SECRET'),
 
-    /* Seconds a started registration or sign-in stays valid. */
+    /* Seconds a started registration or sign-in stays valid: 30 to 600 (WebAuthn recommends 300-600). */
     'ceremony_ttl' => 300,
 
     'max_passkeys' => 10,

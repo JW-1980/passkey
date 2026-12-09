@@ -53,6 +53,9 @@ final class PasskeyServer
 {
     private const NAME_MAX = 100;
 
+    /** The longest a started registration or sign-in may stay valid, in seconds. */
+    public const CEREMONY_TTL_MAX = 600;
+
     private readonly ClockInterface $clock;
 
     private readonly AlgorithmPolicy $algorithms;
@@ -78,8 +81,13 @@ final class PasskeyServer
         if (strlen($userHandleSecret) < 32) {
             throw new InvalidArgumentException('The user handle secret must be at least 32 bytes.');
         }
-        if ($ceremonyTtlSeconds < 30 || $ceremonyTtlSeconds > 3600 || $maxPasskeysPerUser < 1) {
-            throw new InvalidArgumentException('The ceremony lifetime must be 30 to 3600 seconds and the passkey limit at least 1.');
+        // WebAuthn Level 3 (§15.1) recommends a ceremony timeout of 300 000 to 600 000 ms; a challenge
+        // that lives longer only widens the window for a relayed or stolen ceremony.
+        if ($ceremonyTtlSeconds < 30 || $ceremonyTtlSeconds > self::CEREMONY_TTL_MAX) {
+            throw new InvalidArgumentException("The ceremony lifetime must be 30 to 600 seconds, got {$ceremonyTtlSeconds}.");
+        }
+        if ($maxPasskeysPerUser < 1) {
+            throw new InvalidArgumentException('The passkey limit must be at least 1.');
         }
         $this->clock = $clock ?? new NativeClock;
         $this->algorithms = $algorithms ?? new AlgorithmPolicy;
