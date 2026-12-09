@@ -101,8 +101,24 @@ final class PasskeyServerTest extends TestCase
             'lastUsedAt' => null,
             'synced' => true,
             'transports' => ['internal', 'hybrid'],
+            'aaguid' => null,
         ], $stored[0]->toSummary());
         self::assertSame([], $this->server->passkeys('user-2'));
+    }
+
+    public function test_the_summary_carries_the_aaguid_of_the_provider(): void
+    {
+        $device = new SoftPasskey;
+        // Google Password Manager's AAGUID, as listed by the community AAGUID list.
+        $device->aaguid = (string) hex2bin('ea9b8d664d011d213ce4b6b48cb575d4');
+        $this->fixture->enroll(device: $device);
+
+        $summary = $this->server->passkeys('user-1')[0]->toSummary();
+        self::assertSame('ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', $summary['aaguid']);
+        // The AAGUID survives a sign-in.
+        $ceremony = $this->server->beginAuthentication();
+        $result = $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN));
+        self::assertSame('ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', $result->passkey->toSummary()['aaguid']);
     }
 
     public function test_existing_passkeys_are_excluded_from_a_new_registration(): void

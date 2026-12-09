@@ -46,6 +46,9 @@ final class SoftPasskey
 
     public int $counter = 0;
 
+    /** The 16 raw bytes of the AAGUID sent at registration (all zeros: unknown provider). */
+    public string $aaguid = "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
     /** The user handle a discoverable credential stores at registration. */
     public ?string $userHandle = null;
 
@@ -83,7 +86,7 @@ final class SoftPasskey
         $this->userHandle = Base64Url::decode($options['user']['id']);
         $clientData = self::clientData($type ?? 'webauthn.create', $options['challenge'], $origin);
         $authData = hash('sha256', $options['rp']['id'], true).chr($flags | self::ATTESTED).pack('N', $this->counter)
-            .str_repeat("\0", 16).pack('n', strlen($this->credentialId)).$this->credentialId.$this->coseKey();
+            .$this->aaguid.pack('n', strlen($this->credentialId)).$this->credentialId.$this->coseKey();
         $attestation = (string) MapObject::create()
             ->add(TextStringObject::create('fmt'), TextStringObject::create('none'))
             ->add(TextStringObject::create('attStmt'), MapObject::create())

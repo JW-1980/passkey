@@ -85,4 +85,10 @@ export interface PasskeySummary {
   /** Whether the passkey can be synced to other devices (backup eligible). */
   synced: boolean;
   transports: string[];
+  /**
+   * The AAGUID of the authenticator model or passkey provider (lower-case UUID), for showing a
+   * provider name and icon; null when the authenticator sent the all-zero AAGUID. Absent from
+   * servers older than 0.2.0.
+   */
+  aaguid?: string | null;
 }

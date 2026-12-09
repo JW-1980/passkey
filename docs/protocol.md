@@ -44,8 +44,16 @@ and a sign-in with a passkey whose algorithm the server no longer lists answers 
 
 ```json
 { "passkey": { "id": "<credential id>", "name": "Laptop", "createdAt": "2026-11-20T10:00:00Z",
-               "lastUsedAt": null, "synced": true, "transports": ["internal", "hybrid"] } }
+               "lastUsedAt": null, "synced": true, "transports": ["internal", "hybrid"],
+               "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4" } }
 ```
+
+`aaguid` (added in 0.2.0) identifies the authenticator model or passkey provider, so an interface
+can show "Google Password Manager" or "1Password" instead of a bare name. It is `null` when the
+authenticator sent the all-zero AAGUID. The server does not resolve it to a name: no maintained
+AAGUID list is available offline, so the application maps it with a list it keeps current itself
+(for example the community list `passkey-authenticator-aaguids`). Clients must ignore summary
+fields they do not know.
 
 ## Sign-in
 
