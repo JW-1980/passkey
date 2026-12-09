@@ -40,6 +40,7 @@ use Throwable;
  *   verified and before it is stored; if that fails, nothing is stored, so a passkey never counts
  *   unannounced; removed passkeys are reported too;
  * - after an account recovery the integrating app calls {@see revokeAfterRecovery()}.
+ * Whether a failing notifier stops the registration is a setting ({@see __construct()}, `notifier_failure_blocks_registration`, default yes).
  * Registration therefore needs an admin client and a notifier; without them it refuses.
  */
 final class FirebasePasskeys
@@ -59,6 +60,8 @@ final class FirebasePasskeys
         private readonly bool $checkUserOnSignIn = true,
         ?AccountNames $names = null,
         ?ClockInterface $clock = null,
+        private readonly ?ApiKeyUserCheck $apiKeyCheck = null,
+        private readonly bool $notifierFailureBlocksRegistration = true,
     ) {
         $this->clock = $clock ?? new NativeClock;
         $this->names = $names ?? new AccountNames;
@@ -81,7 +84,30 @@ final class FirebasePasskeys
             throw FirebaseException::invalidToken('no bearer token');
         }
 
-        return $this->verifier->verify($match[1]);
+        $identity = $this->verifier->verify($match[1]);
+        $this->requireActive($identity, $match[1]);
+
+        return $identity;
+    }
+
+    /**
+     * Fail closed: a revoked, disabled or deleted user is refused on every signed-in route, not only
+     * at sign-in (X33). Asks Firebase (service account first, else the Web API key); a failure to
+     * ask answers 503, never "fine". Without either credential nothing can be asked: the hub then
+     * trusts the token until it expires (at most an hour), which `docs/security.md` lists.
+     */
+    private function requireActive(FirebaseIdentity $identity, string $idToken): void
+    {
+        if ($this->admin !== null) {
+            $active = $this->admin->isActive($identity);
+        } elseif ($this->apiKeyCheck !== null) {
+            $active = $this->apiKeyCheck->isActive($idToken, $identity);
+        } else {
+            return;
+        }
+        if (! $active) {
+            throw FirebaseException::invalidToken('revoked, disabled or deleted');
+        }
     }
 
     /**
@@ -145,7 +171,12 @@ final class FirebasePasskeys
             try {
                 $notifier->passkeyAdded($identity->uid, $passkey, $proven);
             } catch (Throwable $failure) {
-                throw FirebaseException::unavailable('notification', $failure);
+                if ($this->notifierFailureBlocksRegistration) {
+                    throw FirebaseException::unavailable('notification', $failure);
+                }
+                // P28: the application chose that a mail outage does not stop a person from adding a
+                // passkey. Only the exception class is logged: no address, no uid, no message.
+                error_log('passkey hub: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is stored');
             }
         };
         // The prompt's texts were fixed when the ceremony began; here only the uid counts.
@@ -335,6 +366,16 @@ final class FirebasePasskeys
     public function exchangeHandoff(string $code, string $codeVerifier): CustomTokenGrant
     {
         $grant = $this->handoff->exchange($code, $codeVerifier);
+        if ($this->admin !== null) {
+            // Between the browser's approval and this exchange the user may have been deleted,
+            // disabled or revoked; a custom token would otherwise create a new empty user (X33).
+            $user = $this->admin->lookup($grant->userId);
+            $approvedAt = $grant->context['authTime'] ?? null;
+            if ($user === null || $user['disabled']
+                || ($user['validSince'] !== null && (! is_int($approvedAt) || $approvedAt < $user['validSince']))) {
+                throw FirebaseException::invalidToken('handoff user revoked, disabled or deleted');
+            }
+        }
         $via = is_string($grant->context['via'] ?? null) ? substr($grant->context['via'], 0, 64) : 'unknown';
 
         return $this->grant($grant->userId, [
@@ -386,15 +427,22 @@ final class FirebasePasskeys
         if ($this->admin === null || $this->notifier === null) {
             throw FirebaseException::configuration('Passkey registration needs an admin client and a notifier.');
         }
+        // Always asked, also for a multi-factor sign-in: a deleted or disabled user adds nothing (X33).
+        $user = $this->admin->lookup($identity->uid);
+        if ($user === null || $user['disabled'] || ($user['validSince'] !== null && $identity->authTime < $user['validSince'])) {
+            throw FirebaseException::invalidToken('user missing, disabled or revoked');
+        }
+        // Firebase lets an unverified e-mail account exist and later overwrites its credentials when
+        // a trusted provider verifies the same address; a passkey in this store would survive that
+        // (pre-account hijacking, X36). An account without an address has nothing to claim.
+        if ($identity->email !== null && ! $identity->emailVerified) {
+            throw FirebaseException::emailNotVerified();
+        }
         if ($identity->isMultiFactor()) {
             return $this->notifier;
         }
         if ($this->passkeys->passkeys($identity->uid) !== []) {
             throw FirebaseException::secondFactorRequired();
-        }
-        $user = $this->admin->lookup($identity->uid);
-        if ($user === null || $user['disabled']) {
-            throw FirebaseException::invalidToken('user missing or disabled');
         }
         if ($user['mfa']) {
             throw FirebaseException::secondFactorRequired();

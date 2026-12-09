@@ -184,9 +184,16 @@ final class PasskeyServiceProvider extends ServiceProvider
             $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
         }
 
-        RateLimiter::for('passkey', static fn (Request $request): Limit => Limit::perMinute(
-            max(1, (int) config('passkey.rate_limit')),
-        )->by((string) $request->ip()));
+        RateLimiter::for('passkey', static function (Request $request): array {
+            $limits = [Limit::perMinute(max(1, (int) config('passkey.rate_limit')))->by('ip:'.$request->ip())];
+            // Mutations of a signed-in account also count per account (X37).
+            $user = $request->isMethodSafe() ? null : $request->user();
+            if ($user !== null) {
+                $limits[] = Limit::perMinute(max(1, (int) config('passkey.rate_limit_account')))->by('user:'.$user->getAuthIdentifier());
+            }
+
+            return $limits;
+        });
 
         $handler = $this->app->make(ExceptionHandler::class);
         if (method_exists($handler, 'renderable')) {
@@ -286,6 +293,8 @@ final class PasskeyServiceProvider extends ServiceProvider
             self::notifier($app),
             self::config($app)->get('passkey.firebase.check_user_exists') === true,
             $app->make(AccountNames::class),
+            notifierFailureBlocksRegistration: self::config($app)->get('passkey.firebase.notifier_failure_blocks_registration') !== false,
+            apiKeyCheck: is_string($webKey = self::config($app)->get('passkey.firebase.web_api_key')) && $webKey !== '' ? new ApiKeyUserCheck($webKey) : null,
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
@@ -314,6 +323,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
+            limitPerAccountPerMinute: max(1, (int) self::config($app)->get('passkey.rate_limit_account')),
         ));
     }
 
