@@ -40,6 +40,16 @@ export interface RegisterInput {
      * that knows purposes accepts it (the Firebase hub).
      */
     purpose?: string;
+    /**
+     * Called when the server asks for a fresh sign-in before adding the passkey (`proof.method` =
+     * `reauthentication`, the Firebase hub for an account without a passkey): sign the person in
+     * again (for Firebase: `reauthenticateWithPopup`/`reauthenticateWithCredential`, which asks for
+     * the Firebase second factor when one is enrolled) and resolve with the new ID token. Without it
+     * such a registration fails with `serverCode` `reauthentication_required`. An account that
+     * already has a passkey confirms with one of them instead (one extra prompt, `proof.method` =
+     * `passkey`), and its session must have used a second factor (`second_factor_required`).
+     */
+    reauthenticate?: () => Promise<string>;
 }
 export interface ReconfirmInput extends GetOptions {
     /** Only passkeys of this purpose may answer (L19). */
@@ -77,7 +87,11 @@ export interface ListInput {
 export interface PasskeyClient {
     isSupported(): Promise<boolean>;
     supportsAutofill(): Promise<boolean>;
-    /** Creates a passkey for the signed-in account and stores it at the server. */
+    /**
+     * Creates a passkey for the signed-in account and stores it at the server. When the server asks
+     * for proof first, the person confirms with an existing passkey (one extra prompt) or signs in
+     * again through `reauthenticate`, before the new passkey is created.
+     */
     register(input?: RegisterInput): Promise<PasskeySummary>;
     /**
      * Signs in with a passkey. Resolves with the server's own answer to a successful sign-in (what
@@ -105,7 +119,14 @@ export interface PasskeyClient {
     signInWithAutofill<T = unknown>(options?: AutofillOptions): Promise<AutofillOutcome<T>>;
     list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
+    /** Removes a passkey, then tells the passkey provider which passkeys remain (where supported). */
     remove(id: string): Promise<void>;
+    /**
+     * Tells the passkey provider the account's current passkeys and name (WebAuthn Signal API). Call
+     * it after the account's name or e-mail address changed. Never rejects because of the signal
+     * itself; resolves with whether the platform took both signals.
+     */
+    signalAccount(): Promise<boolean>;
     /**
      * Browser page of the desktop handoff: asks the server for a single-use code for the signed-in
      * account and returns the loopback URL to send the browser to.

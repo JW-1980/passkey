@@ -44,6 +44,11 @@ export interface PasskeyErrorDetails {
    * authenticator had answered. Client-side knowledge only: the server's answer does not hold it.
    */
   credentialId?: string;
+  /**
+   * The server does not hold the credential that was used (`invalid_passkey` with
+   * `unknownCredential`); the client has already told the passkey provider where it could.
+   */
+  unknownCredential?: boolean;
   cause?: unknown;
 }
 
@@ -58,6 +63,12 @@ export class PasskeyError extends Error {
    * it (`PublicKeyCredential.signalUnknownCredential`). It says nothing about why the server refused.
    */
   readonly credentialId: string | undefined;
+  /**
+   * The server answered `invalid_passkey` with `unknownCredential`: it does not hold the passkey
+   * that was used (deleted or never registered). The client has already told the passkey provider
+   * where the browser supports it (`signalUnknownCredential`).
+   */
+  readonly unknownCredential: boolean;
 
   constructor(code: PasskeyErrorCode, message: string, details: PasskeyErrorDetails = {}) {
     super(message, details.cause === undefined ? undefined : { cause: details.cause });
@@ -66,6 +77,7 @@ export class PasskeyError extends Error {
     this.status = details.status;
     this.serverCode = details.serverCode;
     this.credentialId = details.credentialId;
+    this.unknownCredential = details.unknownCredential === true;
   }
 }
 

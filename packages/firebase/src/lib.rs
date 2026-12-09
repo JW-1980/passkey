@@ -18,6 +18,12 @@
 //!
 //! Every network call is async (reqwest with rustls), so the crate works the same on Windows,
 //! macOS, Linux and Android.
+//!
+//! TLS key exchange: the clients this crate builds offer the hybrid post-quantum group
+//! X25519MLKEM768 first, with X25519, P-256 and P-384 as fallback for servers without it (rustls'
+//! `prefer-post-quantum` feature, see `docs/security.md`). An application that installs its own
+//! process-wide rustls `CryptoProvider`, or passes its own `reqwest::Client` to a `with_http`
+//! constructor, decides the key exchange itself.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

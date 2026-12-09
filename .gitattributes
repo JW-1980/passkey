@@ -6,6 +6,7 @@
 *.jpg binary
 *.jpeg binary
 *.gif binary
+*.ico binary
 *.webp binary
 *.zip binary
 *.phar binary

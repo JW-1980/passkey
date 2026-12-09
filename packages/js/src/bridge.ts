@@ -49,7 +49,7 @@ const REACT_NATIVE_PASSKEY_ERRORS: Record<string, PasskeyErrorCode> = {
 /**
  * Translates what a bridge threw. Understood shapes: `{ code }` holding one of this library's own
  * codes (what the Android helper and the Tauri plugin of this repository report; the plugin adds
- * `status` and `serverCode`, which are kept), and `{ error }` holding an error name of
+ * `status`, `serverCode`, `credentialId` and `unknownCredential`, which are kept), and `{ error }` holding an error name of
  * `react-native-passkey`.
  */
 export function fromBridgeError(error: unknown): PasskeyError {
@@ -70,6 +70,10 @@ export function fromBridgeError(error: unknown): PasskeyError {
     // that is not an ID is left out, as in the client itself.
     if (typeof record.credentialId === 'string' && /^[A-Za-z0-9_-]{1,1400}$/.test(record.credentialId)) {
       details.credentialId = record.credentialId;
+    }
+    // The server no longer holds that passkey (the Tauri plugin passes the server's flag on).
+    if (record.unknownCredential === true) {
+      details.unknownCredential = true;
     }
     return new PasskeyError(record.code as PasskeyErrorCode, message, details);
   }

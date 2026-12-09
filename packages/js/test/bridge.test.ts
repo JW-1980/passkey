@@ -86,3 +86,11 @@ describe('fromBridgeError', () => {
     expect(error.cause).toBe(thrown);
   });
 });
+
+describe('fromBridgeError and the Signal API flag', () => {
+  it('keeps unknownCredential only when it is exactly true', () => {
+    expect(fromBridgeError({ code: 'server', message: 'x', status: 401, serverCode: 'invalid_passkey', unknownCredential: true }).unknownCredential).toBe(true);
+    expect(fromBridgeError({ code: 'server', message: 'x', unknownCredential: 'yes' }).unknownCredential).toBe(false);
+    expect(fromBridgeError({ code: 'server', message: 'x' }).unknownCredential).toBe(false);
+  });
+});

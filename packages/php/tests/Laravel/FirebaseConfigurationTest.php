@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AccountName;
+use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
+use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\RelyingParty;
+use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
+use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 
 /** Firebase-hub mode under the settings a deployment can get wrong or tighten. */
@@ -51,6 +56,13 @@ final class FirebaseConfigurationTest extends TestCase
         $app['config']->set('passkey.relying_party.id', 'app.example');
         $app['config']->set('passkey.relying_party.origins', [self::ORIGIN]);
         $app->singleton(IdTokenVerifier::class, static fn () => IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys));
+        // Registration needs an admin client and a notifier (SR-15): an active user without MFA.
+        $app->singleton(AdminClient::class, static fn () => AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(
+            static fn (string $method, string $url) => str_contains($url, 'oauth2')
+                ? new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}')
+                : new HttpResponse(200, [], '{"users":[{"localId":"firebase-uid-1"}]}'),
+        )));
+        $app->singleton(PasskeyNotifier::class, static fn () => new RecordingNotifier);
         $variant = self::VARIANTS[$this->name()] ?? null;
         if ($variant !== null) {
             $this->{$variant}($app);
@@ -262,12 +274,16 @@ final class FirebaseConfigurationTest extends TestCase
         $device = new SoftPasskey;
         $options = $this->postJson('/passkey/register/options', ['user' => ['name' => 'Ann', 'displayName' => 'Ann de Vries']], $this->bearer())->assertOk()->json();
         self::assertSame(['Ann', 'Ann de Vries'], [$options['publicKey']['user']['name'], $options['publicKey']['user']['displayName']]);
+        self::assertSame(['method' => 'reauthentication'], $options['proof']);
         $this->postJson('/passkey/register/verify', [
             'ceremony' => $options['ceremony'], 'credential' => $device->register($options['publicKey'], self::ORIGIN),
+            'proof' => ['idToken' => FirebaseKeys::idToken(time(), ['auth_time' => time()])],
         ], $this->bearer())->assertCreated();
 
-        self::assertSame('Example account', $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk()->json('publicKey.user.name'));
-        $this->postJson('/passkey/register/options', ['user' => ['name' => 'ann@example.com']], $this->bearer())
+        // The account has a passkey now: adding another needs a multi-factor session (SR-15).
+        $multiFactor = $this->bearer(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
+        self::assertSame('Example account', $this->postJson('/passkey/register/options', [], $multiFactor)->assertOk()->json('publicKey.user.name'));
+        $this->postJson('/passkey/register/options', ['user' => ['name' => 'ann@example.com']], $multiFactor)
             ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
     }
 

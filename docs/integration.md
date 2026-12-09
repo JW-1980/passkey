@@ -55,7 +55,12 @@ run `npm run build` and commit `dist` with it.
    every origin in `PASSKEY_ORIGINS`.
 3. Set `PASSKEY_USER_HANDLE_SECRET` to 32 or more random bytes. Without it the secret is derived
    from `APP_KEY`.
-4. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
+4. Leave `passkey.algorithms` at its default (ES256, RS256) unless the hub runs PHP 8.4+ with
+   OpenSSL 3.5+ and should also accept ML-DSA passkeys: then `PASSKEY_ALGORITHMS=-49,-7,-257`. An
+   algorithm this PHP cannot verify is a configuration error, not a skipped entry; see
+   [`security.md`](security.md#algorithms-and-post-quantum). Run `php artisan migrate` after every
+   update of the package: the migration of 9 December 2026 adds the `algorithm` column.
+5. The routes appear under `/passkey` in the `web` group with the `auth` middleware where needed.
    For a token API set `passkey.routes.middleware` to `['api']`, `auth_middleware` to
    `['auth:sanctum']` and `passkey.login` to a class that issues the token.
 
@@ -141,10 +146,28 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   The name only matters at registration; it is not stored at the hub beyond the pending ceremony.
   Passkeys registered earlier keep the name their authenticator stored.
 
+- **Binding a passkey (SR-15, SR-16, FIREBASE-17).** Registering a passkey needs a notifier
+  (`Jw1980\Passkey\Contracts\PasskeyNotifier`): one bound in the container, otherwise the class in
+  `passkey.firebase.notifier` (default `EventNotifier`, which dispatches `PasskeyRegistered`,
+  `PasskeyDeleted` and `PasskeysRevoked`; listen to them to send the e-mail to the account holder),
+  and the Admin client (the service account, which the hub needs for custom tokens anyway). With
+  `passkey.firebase.notifier` set to null and nothing bound the hub refuses registration with
+  `500 configuration`. Adding a passkey also needs proof inside the request (`proof` of
+  `register/options`, [`protocol.md`](protocol.md)): an account with a passkey (of any purpose)
+  confirms with one of them, an account without one sends the ID token of a fresh Firebase sign-in.
+  An account that already has a passkey or Firebase MFA adds a passkey only from a multi-factor
+  session (`403 second_factor_required`); both rules hold together. Call
+  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
+  `check_user_exists` now governs only the lookup at sign-in.
+
 ### PHP without a framework
 
 See [`examples/plain-php/public/index.php`](../examples/plain-php/public/index.php): the whole
 server side in one file, including the CSRF check and session handling the application owns.
+Run `Schema::upgrade($pdo, $driver)` after `Schema::statements()`: it adds columns that later
+versions introduced (the `algorithm` column) to a table created by an earlier version, and does
+nothing on a current table. The algorithm list is the last constructor argument of
+`PasskeyServer` (`algorithms: new AlgorithmPolicy([-7, -257])`, the default).
 
 ## 3. Browser
 
@@ -181,8 +204,10 @@ document.getElementById('sign-in').addEventListener('click', async () => {
 document.getElementById('add').addEventListener('click', () => Passkey.register({ name: 'Laptop' }));
 ```
 
-**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`, `register({ name?, user? })`,
-`signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(id)`, for the desktop handoff page
+**What `window.Passkey` offers.** `isSupported()`, `supportsAutofill()`,
+`register({ name?, user?, purpose?, reauthenticate? })` (`reauthenticate` as in the Firebase-hub
+section below), `signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(id)`,
+`signalAccount()` (WebAuthn Signal API, see below), for the desktop handoff page
 `handoffRequest()` (the request in the page address, or `null`), `authorizeHandoff(request?)` and
 `denyHandoffUrl(request?, callbackPath?)` (both read the page address when no request is given;
 `callbackPath` defaults to `/callback` and must equal the server's `passkey.handoff.callback_path`
@@ -245,8 +270,9 @@ site, but the rest of the page has no such protection.
 **A refused sign-in names the passkey.** When `signIn()` fails at the server after the person chose
 a passkey, the `PasskeyError` has `credentialId` (the passkey's ID, as in `list()`), next to
 `serverCode: 'invalid_passkey'`. The server's answer is unchanged; the ID comes from the
-authenticator. Use it to say which passkey was refused, or to tell the authenticator that the
-server no longer knows it (`PublicKeyCredential.signalUnknownCredential`).
+authenticator. Use it to say which passkey was refused. When the server answers that it does not
+hold that passkey at all, the error also has `unknownCredential: true`, and the script has already
+told the passkey provider (`PublicKeyCredential.signalUnknownCredential`, where supported).
 
 **Redirects are not followed.** Every request is sent with `redirect: 'error'`; a server or proxy
 that redirects a passkey route makes the call fail with the code `network`.
@@ -282,6 +308,29 @@ vendor/bin/testbench serve          # then open http://localhost:8000 (not 127.0
 commit `packages/php/resources/dist/passkey.js`. `npm run check:dropin` (part of `tools/verify.sh`)
 fails when the committed file differs from a fresh build. The build has no timestamps and requires
 the `esbuild` and `@simplewebauthn/browser` versions of `package-lock.json`.
+
+**Signal API.** `browserAuthenticator()` sends WebAuthn signals where the browser supports them:
+after a sign-in and after `remove()` the passkey provider learns which passkeys still exist, and a
+sign-in with a deleted passkey tells the provider to hide it. Call `passkeys.signalAccount()` after
+the account's name or e-mail address changed. Nothing is needed otherwise; unsupported browsers
+are skipped silently. The helpers `signalUnknownCredential`, `signalAllAcceptedCredentials` and
+`signalCurrentUserDetails` are exported from `@jw-1980/passkey/browser` for other flows.
+
+**Adding a passkey with the Firebase hub.** Pass `reauthenticate` to `register()` (also in the
+drop-in script and in `createFirebasePasskeys`; the Tauri plugin's own `register` cannot, see its
+section): it is called when
+the user has no passkey yet and must sign in to Firebase again, and resolves with the new ID token
+(`reauthenticateWithPopup(user, provider)` or `reauthenticateWithCredential(…)`, then
+`user.getIdToken(true)`). A user who has a passkey confirms with it; the client asks for that prompt
+itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, listen to
+`PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`) to send the security e-mail. When the
+account already has a second factor, the session must have used one: otherwise `register()` fails
+with `second_factor_required` (403) and the user signs in again with that factor (SR-15).
+
+**For the product (not in the library).** Before removing the last passkey, check that another
+sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest
+adding a second passkey or a recovery method. Map `aaguid` to a provider name with a list you keep
+current.
 
 ## 4. Android
 

@@ -8,6 +8,7 @@ import type {
   PasskeySummary,
   RegistrationResponseJSON,
   RequestOptionsJSON,
+  ServerSignal,
 } from './types.js';
 
 export interface PasskeyClientOptions {
@@ -50,6 +51,16 @@ export interface RegisterInput {
    * that knows purposes accepts it (the Firebase hub).
    */
   purpose?: string;
+  /**
+   * Called when the server asks for a fresh sign-in before adding the passkey (`proof.method` =
+   * `reauthentication`, the Firebase hub for an account without a passkey): sign the person in
+   * again (for Firebase: `reauthenticateWithPopup`/`reauthenticateWithCredential`, which asks for
+   * the Firebase second factor when one is enrolled) and resolve with the new ID token. Without it
+   * such a registration fails with `serverCode` `reauthentication_required`. An account that
+   * already has a passkey confirms with one of them instead (one extra prompt, `proof.method` =
+   * `passkey`), and its session must have used a second factor (`second_factor_required`).
+   */
+  reauthenticate?: () => Promise<string>;
 }
 
 export interface ReconfirmInput extends GetOptions {
@@ -85,7 +96,11 @@ export interface ListInput {
 export interface PasskeyClient {
   isSupported(): Promise<boolean>;
   supportsAutofill(): Promise<boolean>;
-  /** Creates a passkey for the signed-in account and stores it at the server. */
+  /**
+   * Creates a passkey for the signed-in account and stores it at the server. When the server asks
+   * for proof first, the person confirms with an existing passkey (one extra prompt) or signs in
+   * again through `reauthenticate`, before the new passkey is created.
+   */
   register(input?: RegisterInput): Promise<PasskeySummary>;
   /**
    * Signs in with a passkey. Resolves with the server's own answer to a successful sign-in (what
@@ -113,7 +128,14 @@ export interface PasskeyClient {
   signInWithAutofill<T = unknown>(options?: AutofillOptions): Promise<AutofillOutcome<T>>;
   list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
+  /** Removes a passkey, then tells the passkey provider which passkeys remain (where supported). */
   remove(id: string): Promise<void>;
+  /**
+   * Tells the passkey provider the account's current passkeys and name (WebAuthn Signal API). Call
+   * it after the account's name or e-mail address changed. Never rejects because of the signal
+   * itself; resolves with whether the platform took both signals.
+   */
+  signalAccount(): Promise<boolean>;
   /**
    * Browser page of the desktop handoff: asks the server for a single-use code for the signed-in
    * account and returns the loopback URL to send the browser to.
@@ -155,6 +177,25 @@ function ceremonyStart<T>(value: unknown): CeremonyStart<T> {
   throw new PasskeyError('invalid_response', 'The server sent passkey options this client cannot read.');
 }
 
+function serverSignal(value: unknown): ServerSignal | null {
+  const signal = isRecord(value) ? value.signal : undefined;
+  if (
+    isRecord(signal) &&
+    typeof signal.rpId === 'string' &&
+    typeof signal.userId === 'string' &&
+    Array.isArray(signal.allAcceptedCredentialIds) &&
+    signal.allAcceptedCredentialIds.every((id) => typeof id === 'string')
+  ) {
+    const result: ServerSignal = { rpId: signal.rpId, userId: signal.userId, allAcceptedCredentialIds: signal.allAcceptedCredentialIds as string[] };
+    if (typeof signal.name === 'string' && typeof signal.displayName === 'string') {
+      result.name = signal.name;
+      result.displayName = signal.displayName;
+    }
+    return result;
+  }
+  return null;
+}
+
 function summary(value: unknown): PasskeySummary {
   const passkey = isRecord(value) ? value.passkey : undefined;
   if (isSummary(passkey)) {
@@ -174,6 +215,9 @@ function withCredentialId(error: unknown, credentialId: unknown): unknown {
   }
   if (error.serverCode !== undefined) {
     details.serverCode = error.serverCode;
+  }
+  if (error.unknownCredential) {
+    details.unknownCredential = true;
   }
   const known = new PasskeyError(error.code, error.message, details);
   if (error.stack !== undefined) {
@@ -228,9 +272,12 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
     }
     if (!response.ok) {
       const error = isRecord(payload) && isRecord(payload.error) ? payload.error : {};
-      const details: { status: number; serverCode?: string } = { status: response.status };
+      const details: { status: number; serverCode?: string; unknownCredential?: boolean } = { status: response.status };
       if (typeof error.code === 'string') {
         details.serverCode = error.code;
+      }
+      if (error.unknownCredential === true) {
+        details.unknownCredential = true;
       }
       throw new PasskeyError(
         'server',
@@ -247,6 +294,70 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
     }
   }
 
+  /** Sends the signals a server answer carries; never throws. */
+  async function sendSignals(signal: ServerSignal | null): Promise<boolean> {
+    if (signal === null) {
+      return false;
+    }
+    let ok = (await authenticator.signalAllAcceptedCredentials?.(signal).catch(() => false)) ?? false;
+    if (signal.name !== undefined && signal.displayName !== undefined) {
+      const details = { rpId: signal.rpId, userId: signal.userId, name: signal.name, displayName: signal.displayName };
+      ok = ((await authenticator.signalCurrentUserDetails?.(details).catch(() => false)) ?? false) && ok;
+    }
+    return ok;
+  }
+
+  /** Fetches the account's signals from the passkey list and sends them; never throws. */
+  async function refreshSignals(): Promise<boolean> {
+    if (authenticator.signalAllAcceptedCredentials === undefined && authenticator.signalCurrentUserDetails === undefined) {
+      return false;
+    }
+    try {
+      return await sendSignals(serverSignal(await call('GET', '/passkeys')));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Sends a sign-in answer to `login/verify` (without the `Authorization` header) and handles what
+   * every sign-in path shares: when the server no longer holds the passkey it tells the passkey
+   * provider (`signalUnknownCredential`), a refusal carries the chosen passkey's `credentialId`,
+   * and the signals of a successful answer are sent.
+   */
+  async function finishSignIn<T>(start: CeremonyStart<RequestOptionsJSON>, credential: AuthenticationResponseJSON): Promise<T> {
+    let answer: unknown;
+    try {
+      answer = await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true);
+    } catch (error) {
+      const rpId = start.publicKey.rpId;
+      if (error instanceof PasskeyError && error.unknownCredential && typeof rpId === 'string') {
+        await authenticator.signalUnknownCredential?.({ rpId, credentialId: credential.id }).catch(() => false);
+      }
+      throw withCredentialId(error, credential.id);
+    }
+    await sendSignals(serverSignal(answer));
+    return answer as T;
+  }
+
+  /** What `register/verify` needs as `proof`, gathered before the new passkey is created. */
+  async function gatherProof(proof: unknown, input: RegisterInput): Promise<Record<string, unknown> | undefined> {
+    if (proof === undefined) {
+      return undefined;
+    }
+    if (isRecord(proof) && proof.method === 'passkey' && typeof proof.ceremony === 'string' && isRecord(proof.publicKey)) {
+      const confirmation = await authenticator.get(proof.publicKey as unknown as RequestOptionsJSON);
+      return { ceremony: proof.ceremony, credential: confirmation };
+    }
+    if (isRecord(proof) && proof.method === 'reauthentication') {
+      if (input.reauthenticate === undefined) {
+        throw new PasskeyError('server', 'Sign in again to add a passkey.', { status: 403, serverCode: 'reauthentication_required' });
+      }
+      return { idToken: await input.reauthenticate() };
+    }
+    throw new PasskeyError('invalid_response', 'The server asked for a proof this client does not know.');
+  }
+
   return {
     isSupported: () => authenticator.isSupported(),
     supportsAutofill: () => authenticator.supportsAutofill(),
@@ -260,13 +371,17 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
       if (input.purpose !== undefined) {
         optionsBody.purpose = input.purpose;
       }
-      const start = ceremonyStart<CreationOptionsJSON>(
-        await call('POST', '/register/options', Object.keys(optionsBody).length === 0 ? undefined : optionsBody),
-      );
+      const options = await call('POST', '/register/options', Object.keys(optionsBody).length === 0 ? undefined : optionsBody);
+      const start = ceremonyStart<CreationOptionsJSON>(options);
+      // The existing factor comes first, then the new passkey is created.
+      const proof = await gatherProof(isRecord(options) ? options.proof : undefined, input);
       const credential: RegistrationResponseJSON = await authenticator.create(start.publicKey);
       const body: Record<string, unknown> = { ceremony: start.ceremony, credential };
       if (input.name !== undefined) {
         body.name = input.name;
+      }
+      if (proof !== undefined) {
+        body.proof = proof;
       }
       return summary(await call('POST', '/register/verify', body));
     },
@@ -275,11 +390,7 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
       await requireSupport();
       const start = ceremonyStart<RequestOptionsJSON>(await call('POST', '/login/options', undefined, true));
       const credential: AuthenticationResponseJSON = await authenticator.get(start.publicKey, getOptions);
-      try {
-        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T;
-      } catch (error) {
-        throw withCredentialId(error, credential.id);
-      }
+      return finishSignIn<T>(start, credential);
     },
 
     async reconfirm<T = unknown>(input: ReconfirmInput = {}) {
@@ -289,11 +400,7 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
         await call('POST', '/login/options', purpose === undefined ? undefined : { purpose }),
       );
       const credential: AuthenticationResponseJSON = await authenticator.get(start.publicKey, getOptions);
-      try {
-        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T;
-      } catch (error) {
-        throw withCredentialId(error, credential.id);
-      }
+      return finishSignIn<T>(start, credential);
     },
 
     async signInWithAutofill<T = unknown>(input: AutofillOptions = {}): Promise<AutofillOutcome<T>> {
@@ -345,13 +452,13 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
           return { status: 'aborted' };
         }
         try {
-          return { status: 'signed_in', result: (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T };
+          return { status: 'signed_in', result: await finishSignIn<T>(start, credential) };
         } catch (error) {
           if (!renewedAfterExpiry && error instanceof PasskeyError && error.serverCode === 'ceremony_expired') {
             renewedAfterExpiry = true;
             continue;
           }
-          throw withCredentialId(error, credential.id);
+          throw error;
         }
       }
     },
@@ -371,7 +478,10 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
 
     async remove(id) {
       await call('DELETE', `/passkeys/${encodeURIComponent(id)}`);
+      await refreshSignals();
     },
+
+    signalAccount: () => refreshSignals(),
 
     async authorizeHandoff(request) {
       const payload = await call('POST', '/handoff/authorize', request);

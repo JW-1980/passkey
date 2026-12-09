@@ -151,8 +151,24 @@ final class PasskeyServerTest extends TestCase
             'lastUsedAt' => null,
             'synced' => true,
             'transports' => ['internal', 'hybrid'],
+            'aaguid' => null,
         ], $stored[0]->toSummary());
         self::assertSame([], $this->server->passkeys('user-2'));
+    }
+
+    public function test_the_summary_carries_the_aaguid_of_the_provider(): void
+    {
+        $device = new SoftPasskey;
+        // Google Password Manager's AAGUID, as listed by the community AAGUID list.
+        $device->aaguid = (string) hex2bin('ea9b8d664d011d213ce4b6b48cb575d4');
+        $this->fixture->enroll(device: $device);
+
+        $summary = $this->server->passkeys('user-1')[0]->toSummary();
+        self::assertSame('ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', $summary['aaguid']);
+        // The AAGUID survives a sign-in.
+        $ceremony = $this->server->beginAuthentication();
+        $result = $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN));
+        self::assertSame('ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', $result->passkey->toSummary()['aaguid']);
     }
 
     public function test_existing_passkeys_are_excluded_from_a_new_registration(): void
@@ -499,6 +515,101 @@ final class PasskeyServerTest extends TestCase
         $this->refused(PasskeyException::NOT_FOUND, fn () => $this->server->delete('user-1', $id));
     }
 
+    public function test_only_a_credential_the_server_does_not_hold_is_marked_unknown(): void
+    {
+        $own = $this->fixture->enroll('user-1');
+        $other = $this->fixture->enroll('user-2');
+
+        // Never registered: unknown.
+        $ceremony = $this->server->beginAuthentication();
+        $stranger = new SoftPasskey;
+        $stranger->userHandle = random_bytes(32);
+        $refusal = $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $stranger->assert($ceremony->publicKey, Fixture::ORIGIN)));
+        self::assertTrue($refusal->unknownCredential);
+        self::assertTrue($refusal->toArray()['error']['unknownCredential'] ?? false);
+
+        // Deleted: unknown.
+        $this->server->delete('user-2', Base64Url::encode($other->credentialId));
+        $ceremony = $this->server->beginAuthentication();
+        self::assertTrue($this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $other->assert($ceremony->publicKey, Fixture::ORIGIN)))->unknownCredential);
+
+        // A stored passkey with a bad signature: not unknown, so the provider keeps it.
+        $ceremony = $this->server->beginAuthentication();
+        $response = $own->assert($ceremony->publicKey, Fixture::ORIGIN);
+        $response['response']['signature'] = Base64Url::encode('not a signature');
+        $refusal = $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $response));
+        self::assertFalse($refusal->unknownCredential);
+        self::assertArrayNotHasKey('unknownCredential', $refusal->toArray()['error']);
+
+        // Another account's valid passkey during a re-confirmation: not unknown either.
+        $third = $this->fixture->enroll('user-3');
+        $ceremony = $this->server->beginAuthentication('user-1');
+        self::assertFalse($this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $third->assert($ceremony->publicKey, Fixture::ORIGIN)))->unknownCredential);
+    }
+
+    public function test_signals_list_the_accounts_handle_and_every_accepted_passkey(): void
+    {
+        self::assertSame([
+            'rpId' => 'app.example',
+            'userId' => Base64Url::encode($this->server->userHandle('user-1')),
+            'allAcceptedCredentialIds' => [],
+        ], $this->server->signals('user-1'));
+
+        $first = $this->fixture->enroll('user-1');
+        $second = $this->fixture->enroll('user-1');
+        $this->fixture->enroll('user-2');
+        $signals = $this->server->signals('user-1');
+        self::assertSame(Base64Url::encode($first->userHandle ?? ''), $signals['userId']);
+        self::assertEqualsCanonicalizing([Base64Url::encode($first->credentialId), Base64Url::encode($second->credentialId)], $signals['allAcceptedCredentialIds']);
+
+        $this->server->delete('user-1', Base64Url::encode($first->credentialId));
+        self::assertSame([Base64Url::encode($second->credentialId)], $this->server->signals('user-1')['allAcceptedCredentialIds']);
+    }
+
+    public function test_a_confirmation_is_bound_to_its_account_and_purpose(): void
+    {
+        $own = $this->fixture->enroll('user-1');
+        $other = $this->fixture->enroll('user-2');
+
+        $ceremony = $this->server->beginConfirmation('user-1');
+        self::assertSame([Base64Url::encode($own->credentialId)], array_column($ceremony->publicKey['allowCredentials'], 'id'));
+        self::assertSame('user-1', $this->server->finishConfirmation($ceremony->id, $own->assert($ceremony->publicKey, Fixture::ORIGIN), 'user-1')->userId);
+
+        // Another account's passkey, another account's ceremony, or a sign-in ceremony: refused.
+        $ceremony = $this->server->beginConfirmation('user-1');
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishConfirmation($ceremony->id, $other->assert($ceremony->publicKey, Fixture::ORIGIN), 'user-1'));
+        $ceremony = $this->server->beginConfirmation('user-2');
+        $this->refused(PasskeyException::CEREMONY_EXPIRED, fn () => $this->server->finishConfirmation($ceremony->id, $other->assert($ceremony->publicKey, Fixture::ORIGIN), 'user-1'));
+        $login = $this->server->beginAuthentication('user-1');
+        $this->refused(PasskeyException::CEREMONY_EXPIRED, fn () => $this->server->finishConfirmation($login->id, $own->assert($login->publicKey, Fixture::ORIGIN), 'user-1'));
+        // A confirmation ceremony cannot be used to sign in.
+        $confirm = $this->server->beginConfirmation('user-1');
+        $this->refused(PasskeyException::CEREMONY_EXPIRED, fn () => $this->server->finishAuthentication($confirm->id, $own->assert($confirm->publicKey, Fixture::ORIGIN)));
+        // An account without passkeys cannot start one.
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->beginConfirmation('nobody'));
+    }
+
+    public function test_the_registration_check_runs_with_the_stored_context_and_can_refuse(): void
+    {
+        $seen = null;
+        $ceremony = $this->server->beginRegistration(Fixture::user(), ['proof' => 'x']);
+        $device = new SoftPasskey;
+        $this->server->finishRegistration($ceremony->id, $device->register($ceremony->publicKey, Fixture::ORIGIN), Fixture::user(), null,
+            function (array $context, int $startedAt) use (&$seen): void {
+                $seen = [$context, $startedAt];
+            });
+        self::assertSame([['proof' => 'x'], $this->fixture->clock->now()->getTimestamp()], $seen);
+
+        $ceremony = $this->server->beginRegistration(Fixture::user());
+        $device = new SoftPasskey;
+        $response = $device->register($ceremony->publicKey, Fixture::ORIGIN);
+        $this->refused(PasskeyException::INVALID_REQUEST, fn () => $this->server->finishRegistration($ceremony->id, $response, Fixture::user(), null,
+            static fn () => throw PasskeyException::invalidRequest('no proof')));
+        self::assertNull($this->fixture->credentials->find($device->credentialId));
+        // The refused ceremony is used up.
+        $this->refused(PasskeyException::CEREMONY_EXPIRED, fn () => $this->server->finishRegistration($ceremony->id, $response, Fixture::user()));
+    }
+
     public function test_a_deleted_passkey_no_longer_signs_in(): void
     {
         $device = $this->fixture->enroll();
@@ -511,13 +622,48 @@ final class PasskeyServerTest extends TestCase
     public function test_the_server_refuses_a_weak_configuration(): void
     {
         $party = new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN]);
-        foreach ([['short', 300, 10], [Fixture::SECRET, 29, 10], [Fixture::SECRET, 3601, 10], [Fixture::SECRET, 300, 0]] as [$secret, $ttl, $max]) {
+        foreach ([['short', 300, 10, '32 bytes'], [Fixture::SECRET, 29, 10, '30 to 600'], [Fixture::SECRET, 601, 10, 'got 601'], [Fixture::SECRET, 3600, 10, 'got 3600'], [Fixture::SECRET, 300, 0, 'at least 1']] as [$secret, $ttl, $max, $message]) {
             try {
                 new PasskeyServer($party, $this->fixture->credentials, $this->fixture->challenges, $secret, $ttl, $max);
                 self::fail('Expected a refusal.');
-            } catch (InvalidArgumentException) {
-                $this->addToAssertionCount(1);
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString($message, $error->getMessage());
             }
         }
+        // The edges are accepted.
+        foreach ([30, 600] as $ttl) {
+            $server = new PasskeyServer($party, $this->fixture->credentials, $this->fixture->challenges, Fixture::SECRET, $ttl);
+            self::assertSame($ttl * 1000, $server->beginAuthentication()->publicKey['timeout']);
+        }
+    }
+
+    /** @return iterable<string, array{int, int}> */
+    public static function backupEligibilityChanges(): iterable
+    {
+        yield 'single-device passkey later claims to be synced' => [SoftPasskey::UP | SoftPasskey::UV, SoftPasskey::UP | SoftPasskey::UV | SoftPasskey::BE];
+        yield 'synced passkey later claims to be single-device' => [SoftPasskey::UP | SoftPasskey::UV | SoftPasskey::BE, SoftPasskey::UP | SoftPasskey::UV];
+    }
+
+    /**
+     * WebAuthn Level 3 §6.1.3: the backup-eligible flag of a credential never changes. A response
+     * that flips it is refused (by webauthn-lib's CheckBackupEligibilityIsUnchanged step, which this
+     * test pins down), and nothing about the stored passkey changes.
+     */
+    #[DataProvider('backupEligibilityChanges')]
+    public function test_a_passkey_whose_backup_eligibility_changes_is_refused(int $registered, int $later): void
+    {
+        $device = $this->fixture->enroll(flags: $registered);
+        $stored = $this->server->passkeys('user-1')[0];
+        self::assertSame(($registered & SoftPasskey::BE) !== 0, $stored->backupEligible);
+
+        $ceremony = $this->server->beginAuthentication();
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN, $later)));
+        $after = $this->server->passkeys('user-1')[0];
+        self::assertSame($stored->backupEligible, $after->backupEligible);
+        self::assertNull($after->lastUsedAt);
+
+        // The same authenticator with its original flags still signs in.
+        $ceremony = $this->server->beginAuthentication();
+        self::assertSame('user-1', $this->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN, $registered))->userId);
     }
 }

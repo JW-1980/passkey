@@ -23,6 +23,7 @@ Every refusal has an HTTP status and this body:
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
 | `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
 | `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
+| `second_factor_required` | 403 | Firebase mode: the account already has a passkey or Firebase MFA, and this sign-in did not use a second factor (SR-15; `register/options` and `register/verify`) |
 
 `message` is English and written for people, but applications with another interface language
 should show their own text per `code`.
@@ -57,13 +58,47 @@ e-mail address uses the application's resolver, the token's name or a fixed text
 A deployment can switch registration off; both registration routes then answer
 `registration_disabled` (403) to a signed-in caller, and everything else keeps working.
 
-`POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop" }`
-(`name` optional, 1–100 characters) → `201`
+`publicKey.pubKeyCredParams` lists the server's accepted signature algorithms in order of
+preference (default ES256 `-7`, then RS256 `-257`; configurable on the server, see
+[`security.md`](security.md#algorithms-and-post-quantum)). Clients pass it on unchanged. A
+registration whose key uses an algorithm that is not in that list answers `invalid_registration`,
+and a sign-in with a passkey whose algorithm the server no longer lists answers `invalid_passkey`.
+
+**Proof before registration (Firebase hub, 0.2.0).** The hub's `register/options` answer carries
+`proof`; the session routes of the Laravel bridge do not.
+
+| `proof.method` | When | The client sends in `register/verify` |
+|---|---|---|
+| `passkey` (with `ceremony` and `publicKey`, WebAuthn request options listing the account's passkeys) | The account has a passkey | `"proof": { "ceremony": "<proof.ceremony>", "credential": <AuthenticationResponseJSON> }` |
+| `reauthentication` | The account has no passkey | `"proof": { "idToken": "<ID token of a Firebase sign-in made after register/options>" }` |
+
+Gather the proof before creating the passkey. A missing, wrong, foreign or too old proof answers
+`403 reauthentication_required`; a confirmation that does not verify answers `401 invalid_passkey`.
+The registration ceremony is used up in both cases. The confirmation ceremony can only serve as
+proof: `login/verify` refuses it with `ceremony_expired`. A client that does not know a `method`
+must stop. When the hub cannot deliver the notification of a new passkey it answers `503
+unavailable` and keeps nothing.
+
+When the account already has a second factor (a passkey, or Firebase MFA) and the bearer's sign-in
+did not use one, `register/options` and `register/verify` answer `403 second_factor_required`
+(NIST SP 800-63B-4): sign in again with the second factor, then start over. Registration answers
+`500 configuration` when the hub has no admin client or no notifier.
+
+`POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop", "proof": { … } }`
+(`name` optional, 1–100 characters; `proof` as above) → `201`
 
 ```json
 { "passkey": { "id": "<credential id>", "name": "Laptop", "createdAt": "2026-11-20T10:00:00Z",
-               "lastUsedAt": null, "synced": true, "transports": ["internal", "hybrid"] } }
+               "lastUsedAt": null, "synced": true, "transports": ["internal", "hybrid"],
+               "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4" } }
 ```
+
+`aaguid` (added in 0.2.0) identifies the authenticator model or passkey provider, so an interface
+can show "Google Password Manager" or "1Password" instead of a bare name. It is `null` when the
+authenticator sent the all-zero AAGUID. The server does not resolve it to a name: no maintained
+AAGUID list is available offline, so the application maps it with a list it keeps current itself
+(for example the community list `passkey-authenticator-aaguids`). Clients must ignore summary
+fields they do not know.
 
 ## Sign-in
 
@@ -91,6 +126,29 @@ Firebase mode additions (L18, L19):
 `POST login/verify` with `{ "ceremony": "<id>", "credential": <AuthenticationResponseJSON> }` →
 `200` with the application's own answer. The Laravel default signs the session in and answers
 `{ "ok": true }`; an application may answer with a token or a next step instead.
+
+## Signal API (0.2.0, additive)
+
+WebAuthn's Signal API lets a site tell the passkey provider (password manager) which passkeys still
+exist. The server adds what the browser needs; clients that ignore it keep working.
+
+- **After a sign-in**, an answer that is a JSON object (the Laravel answer, the hub's custom-token
+  answer) gains
+  `"signal": { "rpId": "…", "userId": "<user handle, base64url>", "allAcceptedCredentialIds": ["…"] }`
+  for the account that just signed in. An application answer that already has `signal`, or that is
+  not a JSON object, is left alone. The browser passes it to
+  `PublicKeyCredential.signalAllAcceptedCredentials`.
+- **`GET passkeys`** gains `"signal"` with the same fields plus `"name"` and `"displayName"` (what the
+  passkey prompt shows for the account). After deleting a passkey, or after the account's name
+  changed, the browser passes it to `signalAllAcceptedCredentials` and `signalCurrentUserDetails`.
+- **A sign-in with a credential the server does not hold** (never registered, or deleted) answers
+  `invalid_passkey` with `"unknownCredential": true` in `error`. The browser then calls
+  `signalUnknownCredential({ rpId, credentialId })`. This reveals nothing the client did not send:
+  it holds the credential ID itself. Every other failure, including another account's valid passkey
+  during a re-confirmation, has no such field, so a valid passkey is never reported as unknown.
+
+The JavaScript client does all of this itself, feature-detected (Chrome and Edge 132+, Safari 26;
+not Firefox on 9 December 2026); a missing or refused signal never fails the ceremony.
 
 ## Managing passkeys (signed in)
 

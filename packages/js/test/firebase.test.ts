@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PasskeyError } from '../src/index.js';
-import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isReauthenticationRequired } from '../src/firebase.js';
+import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isReauthenticationRequired, isSecondFactorRequired } from '../src/firebase.js';
 import type { Authenticator } from '../src/index.js';
 
 interface Call {
@@ -179,6 +179,15 @@ describe('createFirebasePasskeys', () => {
     const error = await passkeys.register().catch((e: unknown) => e);
     expect(isReauthenticationRequired(error)).toBe(true);
     expect(isReauthenticationRequired(new PasskeyError('server', 'x', { serverCode: 'unauthenticated' }))).toBe(false);
+  });
+
+  it('recognises the refusal of a session without a second factor (NIST SP 800-63B-4)', async () => {
+    const { fetch } = fakeFetch([json({ error: { code: 'second_factor_required', message: 'second factor' } }, 403)]);
+    const passkeys = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    const error = await passkeys.register().catch((e: unknown) => e);
+    expect(isSecondFactorRequired(error)).toBe(true);
+    expect(isReauthenticationRequired(error)).toBe(false);
+    expect(isSecondFactorRequired(new PasskeyError('server', 'x', { serverCode: 'reauthentication_required' }))).toBe(false);
   });
 
   it('authorizes a handoff only to the loopback address', async () => {

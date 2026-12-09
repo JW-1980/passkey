@@ -24,7 +24,7 @@ final class PdoCredentialStore implements CredentialStore
 {
     use PdoConnection;
 
-    private const COLUMNS = 'credential_id, user_id, user_handle, public_key, counter, transports, aaguid, backup_eligible, backed_up, attestation_type, name, created_at, last_used_at';
+    private const COLUMNS = 'credential_id, user_id, user_handle, public_key, counter, transports, aaguid, backup_eligible, backed_up, attestation_type, name, created_at, last_used_at, algorithm';
 
     /** @param PDO|Closure(): PDO $pdo */
     public function __construct(PDO|Closure $pdo, string $table = 'passkeys')
@@ -60,7 +60,7 @@ final class PdoCredentialStore implements CredentialStore
     public function add(StoredPasskey $passkey): void
     {
         $statement = $this->pdo()->prepare(
-            "INSERT INTO {$this->table} (credential_hash, ".self::COLUMNS.') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            "INSERT INTO {$this->table} (credential_hash, ".self::COLUMNS.') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         try {
             $statement->execute([
@@ -78,6 +78,7 @@ final class PdoCredentialStore implements CredentialStore
                 $passkey->name,
                 self::text($passkey->createdAt),
                 $passkey->lastUsedAt === null ? null : self::text($passkey->lastUsedAt),
+                $passkey->algorithm,
             ]);
         } catch (PDOException $failure) {
             // SQLSTATE class 23: integrity constraint violation, here the primary key.
@@ -113,6 +114,23 @@ final class PdoCredentialStore implements CredentialStore
         $statement->execute([hash('sha256', $credentialId), $userId]);
 
         return $statement->rowCount() === 1;
+    }
+
+    public function countByAlgorithm(): array
+    {
+        $rows = $this->pdo()->query("SELECT algorithm, COUNT(*) AS passkeys FROM {$this->table} GROUP BY algorithm");
+        $known = [];
+        $unknown = 0;
+        foreach ($rows === false ? [] : $rows->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($row['algorithm'] === null) {
+                $unknown = (int) $row['passkeys'];
+            } else {
+                $known[(int) $row['algorithm']] = (int) $row['passkeys'];
+            }
+        }
+        ksort($known);
+
+        return $unknown > 0 ? $known + ['unknown' => $unknown] : $known;
     }
 
     private function owns(string $userId, string $credentialId): bool
@@ -160,6 +178,7 @@ final class PdoCredentialStore implements CredentialStore
             name: (string) $row['name'],
             createdAt: self::moment((string) $row['created_at']),
             lastUsedAt: $row['last_used_at'] === null ? null : self::moment((string) $row['last_used_at']),
+            algorithm: $row['algorithm'] === null ? null : (int) $row['algorithm'],
         );
     }
 }

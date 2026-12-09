@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Support;
 
+use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\RelyingParty;
@@ -31,7 +32,7 @@ final class Fixture
     public readonly PasskeyServer $server;
 
     /** @param list<string> $origins */
-    public function __construct(array $origins = [self::ORIGIN], int $maxPasskeys = 10, bool $registrationEnabled = true)
+    public function __construct(array $origins = [self::ORIGIN], int $maxPasskeys = 10, ?AlgorithmPolicy $algorithms = null, bool $registrationEnabled = true)
     {
         // PASSKEY_TEST_DSN (with PASSKEY_TEST_USER and PASSKEY_TEST_PASSWORD) runs the same tests on
         // a MySQL or MariaDB server instead of in-memory SQLite. Its passkey tables are dropped.
@@ -51,7 +52,17 @@ final class Fixture
         $this->clock = new MockClock('2026-11-20 10:00:00', 'UTC');
         $this->credentials = new PdoCredentialStore($this->pdo);
         $this->challenges = new PdoChallengeStore($this->pdo, clock: $this->clock);
-        $this->server = new PasskeyServer(
+        $this->server = $this->server($algorithms, $origins, $maxPasskeys, $registrationEnabled);
+    }
+
+    /**
+     * Another server on the same database and clock, for instance with another algorithm list.
+     *
+     * @param  list<string>  $origins
+     */
+    public function server(?AlgorithmPolicy $algorithms, array $origins = [self::ORIGIN], int $maxPasskeys = 10, bool $registrationEnabled = true): PasskeyServer
+    {
+        return new PasskeyServer(
             new RelyingParty('app.example', 'Example App', $origins),
             $this->credentials,
             $this->challenges,
@@ -59,6 +70,7 @@ final class Fixture
             ceremonyTtlSeconds: 300,
             maxPasskeysPerUser: $maxPasskeys,
             clock: $this->clock,
+            algorithms: $algorithms,
             registrationEnabled: $registrationEnabled,
         );
     }
@@ -69,11 +81,12 @@ final class Fixture
     }
 
     /** Registers a new software passkey for the account and returns it. */
-    public function enroll(string $userId = 'user-1', int $flags = SoftPasskey::UP | SoftPasskey::UV): SoftPasskey
+    public function enroll(string $userId = 'user-1', int $flags = SoftPasskey::UP | SoftPasskey::UV, ?SoftPasskey $device = null, ?PasskeyServer $server = null): SoftPasskey
     {
-        $device = new SoftPasskey;
-        $ceremony = $this->server->beginRegistration(self::user($userId));
-        $this->server->finishRegistration($ceremony->id, $device->register($ceremony->publicKey, self::ORIGIN, $flags), self::user($userId));
+        $device ??= new SoftPasskey;
+        $server ??= $this->server;
+        $ceremony = $server->beginRegistration(self::user($userId));
+        $server->finishRegistration($ceremony->id, $device->register($ceremony->publicKey, self::ORIGIN, $flags), self::user($userId));
 
         return $device;
     }

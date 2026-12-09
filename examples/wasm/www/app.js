@@ -23,6 +23,14 @@ function explain(error) {
       return 'This browser does not support passkeys.';
     case 'already_registered':
       return 'This device already has a passkey for this account.';
+    case 'server':
+      if (error.serverCode === 'second_factor_required') {
+        return 'This account already has a second factor: sign in with it (or with a passkey) before adding a passkey.';
+      }
+      if (error.serverCode === 'reauthentication_required') {
+        return 'Sign in again before adding a passkey.';
+      }
+      return typeof error?.message === 'string' ? error.message : 'Something went wrong.';
     default:
       return typeof error?.message === 'string' ? error.message : 'Something went wrong.';
   }

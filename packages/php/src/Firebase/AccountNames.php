@@ -95,6 +95,23 @@ final class AccountNames
         return new PasskeyUser($identity->uid, $fallback, '');
     }
 
+    /**
+     * The texts for WebAuthn's `signalCurrentUserDetails`: what {@see user()} gives without a name
+     * from the client. Null when the client may supply the name (`$fromRequest`; the server does not
+     * know which name the passkey holds) or when no source has a name.
+     */
+    public function forSignal(FirebaseIdentity $identity): ?PasskeyUser
+    {
+        if ($this->fromRequest) {
+            return null;
+        }
+        try {
+            return $this->user($identity);
+        } catch (PasskeyException) {
+            return null;
+        }
+    }
+
     private function acceptable(string $text): bool
     {
         return preg_match('/^['.self::ALLOWED.']{1,'.self::MAX_LENGTH.'}$/Du', $text) === 1

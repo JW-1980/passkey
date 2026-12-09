@@ -92,6 +92,9 @@ export function tauriPasskeys(invoke, options = {}) {
             return (await call('sign_in', await withHeaders()));
         },
         async register(input = {}) {
+            if ('reauthenticate' in input && input.reauthenticate !== undefined) {
+                throw new PasskeyError('unknown', 'The passkey plugin cannot sign the person in again during a registration: use tauriAuthenticator() with createPasskeyClient and its reauthenticate.');
+            }
             const args = {};
             if (input.name !== undefined) {
                 args.name = input.name;

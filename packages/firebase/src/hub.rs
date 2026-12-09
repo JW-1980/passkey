@@ -97,8 +97,9 @@ impl HubClient {
         self.call("register/options", Some(id_token), None).await
     }
 
-    /// Finishes registering with the authenticator's `RegistrationResponseJSON`. Returns the
-    /// passkey summary.
+    /// Finishes registering with the authenticator's `RegistrationResponseJSON`, without proof.
+    /// The hub of version 0.2.0 or later refuses this with `reauthentication_required`; use
+    /// [`HubClient::finish_registration_with_proof`].
     pub async fn finish_registration(
         &self,
         id_token: &str,
@@ -106,9 +107,28 @@ impl HubClient {
         credential: Value,
         name: Option<&str>,
     ) -> Result<Value, Error> {
+        self.finish_registration_with_proof(id_token, ceremony, credential, name, None)
+            .await
+    }
+
+    /// Finishes registering with the authenticator's `RegistrationResponseJSON` and the proof the
+    /// options asked for (`proof.method`): `{"ceremony", "credential"}` with an assertion of an
+    /// existing passkey for `passkey`, or `{"idToken"}` of a Firebase sign-in made after the
+    /// registration started for `reauthentication`. Returns the passkey summary.
+    pub async fn finish_registration_with_proof(
+        &self,
+        id_token: &str,
+        ceremony: &str,
+        credential: Value,
+        name: Option<&str>,
+        proof: Option<Value>,
+    ) -> Result<Value, Error> {
         let mut body = json!({ "ceremony": ceremony, "credential": credential });
         if let Some(name) = name {
             body["name"] = json!(name);
+        }
+        if let Some(proof) = proof {
+            body["proof"] = proof;
         }
         let answer = self
             .call("register/verify", Some(id_token), Some(body))

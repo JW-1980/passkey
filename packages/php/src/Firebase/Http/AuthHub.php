@@ -30,7 +30,7 @@ final class AuthHub
     /**
      * @param  list<string>  $allowedOrigins  Web origins (`https://host[:port]`) whose pages may call the hub.
      * @param  array<string, mixed>  $wellKnown  Path (`/.well-known/…`) → JSON document to serve.
-     * @param  bool  $handoff  False: `handoff/authorize` and `handoff/exchange` do not exist (404).
+     * @param  bool  $handoff  Serve the desktop handoff routes; when false they answer 404 like an unknown route.
      */
     public function __construct(
         private readonly FirebasePasskeys $passkeys,
@@ -129,7 +129,10 @@ final class AuthHub
                 case 'login/verify':
                     $body = self::body($request);
 
-                    return HubResponse::json($this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'))->toArray());
+                    $grant = $this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'));
+
+                    // `signal` is additive: input for the browser's signalAllAcceptedCredentials.
+                    return HubResponse::json($grant->toArray() + ['signal' => $this->passkeys->signals($grant->uid)]);
                 case 'register/options':
                     $identity = $this->identity($request);
                     [$accountName, $displayName] = self::accountName(self::body($request));
@@ -142,10 +145,17 @@ final class AuthHub
                     if ($name !== null && ! is_string($name)) {
                         throw PasskeyException::invalidRequest('The name must be text.');
                     }
-                    $passkey = $this->passkeys->finishRegistration($identity, self::string($body, 'ceremony'), self::object($body, 'credential'), $name);
+                    $proof = $body['proof'] ?? [];
+                    if (! is_array($proof)) {
+                        throw PasskeyException::invalidRequest('The proof must be an object.');
+                    }
+                    $passkey = $this->passkeys->finishRegistration($identity, self::string($body, 'ceremony'), self::object($body, 'credential'), $name, $proof);
 
                     return HubResponse::json(['passkey' => $passkey->toSummary()], 201);
                 case 'handoff/authorize':
+                    if (! $this->handoff) {
+                        break;
+                    }
                     $identity = $this->identity($request);
                     $body = self::body($request);
                     $port = $body['port'] ?? null;
@@ -156,6 +166,9 @@ final class AuthHub
 
                     return HubResponse::json(['redirect' => $redirect]);
                 case 'handoff/exchange':
+                    if (! $this->handoff) {
+                        break;
+                    }
                     $body = self::body($request);
 
                     return HubResponse::json($this->passkeys->exchangeHandoff(self::string($body, 'code'), self::string($body, 'code_verifier'))->toArray());
@@ -169,7 +182,10 @@ final class AuthHub
                 throw PasskeyException::invalidRequest('A purpose is 1 to 32 characters: lower-case letters, digits, - and _, starting with a letter.');
             }
 
-            return HubResponse::json(['passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity, $purpose))]);
+            return HubResponse::json([
+                'passkeys' => array_map(static fn ($p) => $p->toSummary(), $this->passkeys->passkeys($identity, $purpose)),
+                'signal' => $this->passkeys->accountSignal($identity, $purpose),
+            ]);
         }
         if (preg_match('#^passkeys/([A-Za-z0-9_-]{1,1400})$#', $route, $match) === 1) {
             if ($method === 'PATCH') {
