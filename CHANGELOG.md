@@ -2,6 +2,14 @@
 
 Changes per version. What was executed, and where, is in [`docs/status.md`](docs/status.md).
 
+## Unreleased
+
+### Fixed
+
+- **`psr/clock` and `symfony/clock` are declared** in `composer.json`. `Firebase\AdminClient` and
+  `Firebase\CustomTokenIssuer` use them directly; until now they only arrived through
+  `web-auth/webauthn-lib`. Same constraints as that library, so no install changes.
+
 ## 0.2.1
 
 ### Added
