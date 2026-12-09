@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPasskeyClient, laravelCsrfHeaders, PasskeyError } from '../src/index.js';
 import type { Authenticator, PasskeySummary } from '../src/index.js';
 
@@ -363,5 +363,208 @@ describe('authorizeHandoff', () => {
     const { fetch } = fakeFetch([json({ redirect })]);
     const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
     await expect(client.authorizeHandoff(request)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('purpose (L19)', () => {
+  it('sends the purpose with the registration options and with a list request, and only when given', async () => {
+    const { fetch, calls } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: CREATION }),
+      json({ passkey: SUMMARY }, 201),
+      json({ passkeys: [SUMMARY] }),
+      json({ passkeys: [SUMMARY] }),
+    ]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await client.register({ name: 'Laptop', purpose: 'hub', user: { name: 'ann' } });
+    expect(calls[0]?.body).toEqual({ user: { name: 'ann' }, purpose: 'hub' });
+    await client.list({ purpose: 'app-lock' });
+    expect(calls[2]?.url).toBe('/passkey/passkeys?purpose=app-lock');
+    await client.list();
+    expect(calls[3]?.url).toBe('/passkey/passkeys');
+  });
+});
+
+describe('reconfirm (L18)', () => {
+  const bearer = (): Record<string, string> => ({ Authorization: 'Bearer id.token.value', 'X-Other': 'kept' });
+
+  it('sends the bearer token with the options request, the purpose, and verifies without it', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), json({ ok: true })]);
+    const authenticator = fakeAuthenticator();
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch, headers: bearer });
+
+    await expect(client.reconfirm({ purpose: 'hub' })).resolves.toEqual({ ok: true });
+
+    expect(calls[0]?.url).toBe('/passkey/login/options');
+    expect(calls[0]?.headers.Authorization).toBe('Bearer id.token.value');
+    expect(calls[0]?.body).toEqual({ purpose: 'hub' });
+    // The ceremony is bound to the member at the server; the verify request needs no token.
+    expect(calls[1]?.headers).not.toHaveProperty('Authorization');
+    expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ASSERTION });
+  });
+
+  it('posts no body without a purpose', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), json({ ok: true })]);
+    await createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch, headers: bearer }).reconfirm();
+    expect(calls[0]?.body).toBeUndefined();
+    expect(calls[0]?.headers.Authorization).toBe('Bearer id.token.value');
+  });
+
+  it('keeps a plain sign-in discoverable: the client never sends its bearer token with it', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), json({ ok: true })]);
+    await createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch, headers: bearer }).signIn();
+    expect(calls[0]?.headers).not.toHaveProperty('Authorization');
+    expect(calls[1]?.headers).not.toHaveProperty('Authorization');
+    expect(calls[0]?.headers['X-Other']).toBe('kept');
+  });
+
+  it('names the chosen passkey when the server refuses another member\'s assertion', async () => {
+    const { fetch } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: REQUEST }),
+      json({ error: { code: 'invalid_passkey', message: 'no' } }, 401),
+    ]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch, headers: bearer });
+    await expect(client.reconfirm()).rejects.toMatchObject({ code: 'server', serverCode: 'invalid_passkey', credentialId: ASSERTION.id });
+  });
+
+  it('shows a server refusal of a missing or wrong token', async () => {
+    const { fetch } = fakeFetch([json({ error: { code: 'unauthenticated', message: 'Please sign in again.' } }, 401)]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.reconfirm()).rejects.toMatchObject({ code: 'server', status: 401, serverCode: 'unauthenticated' });
+  });
+});
+
+describe('signInWithAutofill (L17)', () => {
+  const autofillAuthenticator = (get: Authenticator['get']): Authenticator =>
+    fakeAuthenticator({ supportsAutofill: async () => true, get });
+  const withTimeout = (timeout: number) => ({ ...REQUEST, timeout });
+
+  it('is quietly unsupported where the browser has no autofill, without any request', async () => {
+    const { fetch, calls } = fakeFetch([]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.signInWithAutofill()).resolves.toEqual({ status: 'unsupported' });
+    expect(calls).toEqual([]);
+  });
+
+  it('asks for conditional mediation and signs in like signIn, without the bearer token', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST }), json({ ok: 1 })]);
+    const seen: unknown[] = [];
+    const authenticator = autofillAuthenticator(async (options, getOptions) => {
+      seen.push([options, getOptions?.autofill, getOptions?.signal instanceof AbortSignal]);
+      return ASSERTION;
+    });
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch, headers: () => ({ Authorization: 'Bearer t' }) });
+
+    await expect(client.signInWithAutofill()).resolves.toEqual({ status: 'signed_in', result: { ok: 1 } });
+
+    expect(seen).toEqual([[REQUEST, true, true]]);
+    expect(calls.map((c) => c.url)).toEqual(['/passkey/login/options', '/passkey/login/verify']);
+    expect(calls.every((c) => !('Authorization' in c.headers))).toBe(true);
+    expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ASSERTION });
+  });
+
+  it('ends quietly, not with a cancelled error, when the page aborts the open request', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST })]);
+    const page = new AbortController();
+    const authenticator = autofillAuthenticator(
+      (_options, getOptions) =>
+        new Promise((_resolve, reject) => {
+          getOptions?.signal?.addEventListener('abort', () => reject(new PasskeyError('cancelled', 'closed')));
+        }),
+    );
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch });
+
+    const running = client.signInWithAutofill({ signal: page.signal });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    page.abort();
+
+    await expect(running).resolves.toEqual({ status: 'aborted' });
+    expect(calls).toHaveLength(1); // no verify request
+  });
+
+  it('is aborted at once when the signal is already aborted, before any request', async () => {
+    const { fetch, calls } = fakeFetch([]);
+    const page = new AbortController();
+    page.abort();
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: autofillAuthenticator(async () => ASSERTION), fetch });
+    await expect(client.signInWithAutofill({ signal: page.signal })).resolves.toEqual({ status: 'aborted' });
+    expect(calls).toEqual([]);
+  });
+
+  it('still reports an error of the authenticator that is not an abort', async () => {
+    const { fetch } = fakeFetch([json({ ceremony: 'cer-1', publicKey: REQUEST })]);
+    const authenticator = autofillAuthenticator(async () => {
+      throw new PasskeyError('security', 'wrong site');
+    });
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch });
+    await expect(client.signInWithAutofill()).rejects.toMatchObject({ code: 'security' });
+  });
+
+  it('closes the open request before the challenge expires and starts a new one with a new challenge', async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetch, calls } = fakeFetch([
+        json({ ceremony: 'cer-1', publicKey: withTimeout(300_000) }),
+        json({ ceremony: 'cer-2', publicKey: withTimeout(300_000) }),
+        json({ ok: 2 }),
+      ]);
+      let opened = 0;
+      const authenticator = autofillAuthenticator(
+        (_options, getOptions) =>
+          new Promise((resolve, reject) => {
+            opened += 1;
+            if (opened === 2) {
+              resolve(ASSERTION); // the person picks a passkey in the second request
+              return;
+            }
+            getOptions?.signal?.addEventListener('abort', () => reject(new PasskeyError('cancelled', 'closed by the timer')));
+          }),
+      );
+      const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch });
+
+      const running = client.signInWithAutofill();
+      await vi.advanceTimersByTimeAsync(284_000);
+      expect(calls).toHaveLength(1); // still the first challenge, not yet renewed
+      await vi.advanceTimersByTimeAsync(2_000); // 15 s before the 300 s end
+      await expect(running).resolves.toEqual({ status: 'signed_in', result: { ok: 2 } });
+
+      expect(calls.map((c) => c.url)).toEqual(['/passkey/login/options', '/passkey/login/options', '/passkey/login/verify']);
+      expect(calls[2]?.body).toMatchObject({ ceremony: 'cer-2' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts silently once more when the server says the challenge expired, and then reports a second expiry', async () => {
+    const expired = json({ error: { code: 'ceremony_expired', message: 'Expired' } }, 400);
+    const { fetch, calls } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: REQUEST }),
+      expired,
+      json({ ceremony: 'cer-2', publicKey: REQUEST }),
+      json({ ok: 3 }),
+    ]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: autofillAuthenticator(async () => ASSERTION), fetch });
+    await expect(client.signInWithAutofill()).resolves.toEqual({ status: 'signed_in', result: { ok: 3 } });
+    expect(calls.map((c) => c.url.split('/').pop())).toEqual(['options', 'verify', 'options', 'verify']);
+
+    const twice = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: REQUEST }),
+      json({ error: { code: 'ceremony_expired', message: 'Expired' } }, 400),
+      json({ ceremony: 'cer-2', publicKey: REQUEST }),
+      json({ error: { code: 'ceremony_expired', message: 'Expired' } }, 400),
+    ]);
+    const second = createPasskeyClient({ baseUrl: '/passkey', authenticator: autofillAuthenticator(async () => ASSERTION), fetch: twice.fetch });
+    await expect(second.signInWithAutofill()).rejects.toMatchObject({ serverCode: 'ceremony_expired', credentialId: ASSERTION.id });
+    expect(twice.calls).toHaveLength(4);
+  });
+
+  it('does not renew for another server refusal', async () => {
+    const { fetch, calls } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: REQUEST }),
+      json({ error: { code: 'invalid_passkey', message: 'no' } }, 401),
+    ]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: autofillAuthenticator(async () => ASSERTION), fetch });
+    await expect(client.signInWithAutofill()).rejects.toMatchObject({ serverCode: 'invalid_passkey' });
+    expect(calls).toHaveLength(2);
   });
 });

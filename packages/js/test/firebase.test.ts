@@ -78,6 +78,55 @@ describe('createFirebasePasskeys', () => {
     expect(calls[0]?.headers.Authorization).toBeUndefined();
   });
 
+  it('re-confirms with the ID token as bearer, the purpose, and exchanges the new custom token (L18)', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN, expiresIn: 300 } })]);
+    const exchanged: string[] = [];
+    const passkeys = createFirebasePasskeys({
+      auth: auth(true),
+      signInWithCustomToken: async (_a, token) => {
+        exchanged.push(token);
+        return { user: { uid: 'uid-1' } };
+      },
+      hubUrl: '/p',
+      authenticator,
+      fetch,
+    });
+    await expect(passkeys.reconfirm({ purpose: 'hub' })).resolves.toEqual({ user: { uid: 'uid-1' } });
+    expect(calls[0]?.headers.Authorization).toBe('Bearer id.token.value');
+    expect(calls[0]?.body).toEqual({ purpose: 'hub' });
+    expect(calls[1]?.headers.Authorization).toBeUndefined();
+    expect(exchanged).toEqual([TOKEN]);
+  });
+
+  it('refuses to re-confirm without a signed-in user and keeps a plain passkey sign-in free of the bearer token', async () => {
+    const none = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch: fakeFetch([]).fetch });
+    await expect(none.reconfirm()).rejects.toMatchObject({ code: 'server', serverCode: 'unauthenticated' });
+
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN } })]);
+    const signedIn = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    await signedIn.signIn();
+    expect(calls[0]?.headers.Authorization).toBeUndefined();
+  });
+
+  it('lists by purpose and registers with a purpose', async () => {
+    const { fetch, calls } = fakeFetch([json({ passkeys: [SUMMARY] }), json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ passkey: SUMMARY }, 201)]);
+    const passkeys = createFirebasePasskeys({ auth: auth(true), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });
+    await passkeys.list({ purpose: 'hub' });
+    await passkeys.register({ purpose: 'hub' });
+    expect(calls[0]?.url).toBe('/p/passkeys?purpose=hub');
+    expect(calls[1]?.body).toEqual({ purpose: 'hub' });
+  });
+
+  it('exchanges the custom token of a conditional (autofill) sign-in, and passes quiet outcomes through (L17)', async () => {
+    const autofill: Authenticator = { ...authenticator, supportsAutofill: async () => true };
+    const { fetch } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ firebase: { customToken: TOKEN } })]);
+    const passkeys = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({ user: 'u' }), hubUrl: '/p', authenticator: autofill, fetch });
+    await expect(passkeys.signInWithAutofill()).resolves.toEqual({ status: 'signed_in', result: { user: 'u' } });
+
+    const plain = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch: fakeFetch([]).fetch });
+    await expect(plain.signInWithAutofill()).resolves.toEqual({ status: 'unsupported' });
+  });
+
   it('refuses an answer without a usable custom token', async () => {
     const { fetch } = fakeFetch([json({ ceremony: 'c1', publicKey: { challenge: 'x' } }), json({ ok: true })]);
     const passkeys = createFirebasePasskeys({ auth: auth(false), signInWithCustomToken: async () => ({}), hubUrl: '/p', authenticator, fetch });

@@ -1,4 +1,12 @@
-import { createPasskeyClient, type HandoffRequest, type RegisterInput } from './client.js';
+import {
+  createPasskeyClient,
+  type AutofillOptions,
+  type AutofillOutcome,
+  type HandoffRequest,
+  type ListInput,
+  type ReconfirmInput,
+  type RegisterInput,
+} from './client.js';
 import { PasskeyError } from './errors.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 
@@ -33,12 +41,24 @@ export interface FirebasePasskeys<C> {
    */
   signIn(options?: GetOptions): Promise<C>;
   /**
+   * Re-confirms the signed-in user with one of their own passkeys (L18) and exchanges the hub's
+   * fresh custom token at Firebase, so the session's sign-in time is renewed. Another member's
+   * passkey is refused. Needs a signed-in user.
+   */
+  reconfirm(input?: ReconfirmInput): Promise<C>;
+  /**
+   * Conditional mediation (L17), see `PasskeyClient.signInWithAutofill`: resolves with the
+   * `UserCredential` once the person picks a passkey in the autofill, or quietly with `aborted` or
+   * `unsupported`.
+   */
+  signInWithAutofill(options?: AutofillOptions): Promise<AutofillOutcome<C>>;
+  /**
    * Adds a passkey to the signed-in Firebase user. Needs a recent sign-in; otherwise it fails with
    * a `PasskeyError` for which {@link isReauthenticationRequired} is true: re-authenticate with
    * Firebase (or sign in with a passkey) and try again.
    */
   register(input?: RegisterInput): Promise<PasskeySummary>;
-  list(): Promise<PasskeySummary[]>;
+  list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
   remove(id: string): Promise<void>;
@@ -92,22 +112,38 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
     }
   }
 
+  async function exchangeCustomToken(answer: unknown): Promise<C> {
+    const token = customTokenFrom(answer);
+    try {
+      return await options.signInWithCustomToken(options.auth, token);
+    } catch (cause) {
+      const code = isRecord(cause) && typeof cause.code === 'string' ? cause.code : '';
+      if (code === 'auth/network-request-failed') {
+        throw new PasskeyError('network', 'Firebase could not be reached.', { cause });
+      }
+      throw new PasskeyError('server', 'Firebase refused the sign-in.', { cause, serverCode: code || 'firebase' });
+    }
+  }
+
   return {
     isSupported: () => client.isSupported(),
     supportsAutofill: () => client.supportsAutofill(),
 
     async signIn(getOptions = {}) {
-      const answer = await client.signIn<unknown>(getOptions);
-      const token = customTokenFrom(answer);
-      try {
-        return await options.signInWithCustomToken(options.auth, token);
-      } catch (cause) {
-        const code = isRecord(cause) && typeof cause.code === 'string' ? cause.code : '';
-        if (code === 'auth/network-request-failed') {
-          throw new PasskeyError('network', 'Firebase could not be reached.', { cause });
-        }
-        throw new PasskeyError('server', 'Firebase refused the sign-in.', { cause, serverCode: code || 'firebase' });
+      return exchangeCustomToken(await client.signIn<unknown>(getOptions));
+    },
+
+    async reconfirm(input = {}) {
+      requireUser();
+      return exchangeCustomToken(await client.reconfirm<unknown>(input));
+    },
+
+    async signInWithAutofill(autofill = {}) {
+      const outcome = await client.signInWithAutofill<unknown>(autofill);
+      if (outcome.status !== 'signed_in') {
+        return outcome;
       }
+      return { status: 'signed_in', result: await exchangeCustomToken(outcome.result) };
     },
 
     async register(input = {}) {
@@ -115,9 +151,9 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
       return client.register(input);
     },
 
-    async list() {
+    async list(input = {}) {
       requireUser();
-      return client.list();
+      return client.list(input);
     },
 
     async rename(id, name) {

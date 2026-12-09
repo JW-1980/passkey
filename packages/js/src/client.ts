@@ -43,6 +43,43 @@ export interface RegisterInput {
    * At most 64 letters, digits, spaces and `.,'_()&+@-`.
    */
   user?: { name: string; displayName?: string };
+  /**
+   * What the passkey is for (L19), such as `hub` or `app-lock`: 1 to 32 lower-case letters, digits,
+   * `-` and `_`, starting with a letter. Each purpose has its own `user.id` at the authenticator, so
+   * passkeys of different purposes under one relying party never replace each other. Only a server
+   * that knows purposes accepts it (the Firebase hub).
+   */
+  purpose?: string;
+}
+
+export interface ReconfirmInput extends GetOptions {
+  /** Only passkeys of this purpose may answer (L19). */
+  purpose?: string;
+}
+
+export interface AutofillOptions {
+  /**
+   * Ends the request, for example when the page is left or the person types a username instead.
+   * An aborted request is not an error: the outcome is `aborted`.
+   */
+  signal?: AbortSignal;
+  /**
+   * How long before the server's challenge expires the open request is closed and a new one
+   * started, in milliseconds. Default: 15 seconds, or half of the challenge's lifetime when that
+   * is shorter.
+   */
+  refreshMarginMs?: number;
+}
+
+/**
+ * How a conditional (autofill) sign-in ended. `aborted` and `unsupported` are quiet outcomes, not
+ * errors: nothing is shown to the person.
+ */
+export type AutofillOutcome<T> = { status: 'signed_in'; result: T } | { status: 'aborted' } | { status: 'unsupported' };
+
+export interface ListInput {
+  /** Only the passkeys of this purpose (L19); without it every passkey of the account. */
+  purpose?: string;
 }
 
 export interface PasskeyClient {
@@ -57,7 +94,24 @@ export interface PasskeyClient {
    * passkey's `credentialId`.
    */
   signIn<T = unknown>(options?: GetOptions): Promise<T>;
-  list(): Promise<PasskeySummary[]>;
+  /**
+   * Re-confirms the signed-in account with one of its own passkeys (L18): the request carries the
+   * client's `Authorization` header, so the server lists only that account's passkeys, never an
+   * empty list, and refuses an answer of anyone else's passkey. Fails with a `server` error
+   * (`unauthenticated`) when the client has no `Authorization` header to send.
+   */
+  reconfirm<T = unknown>(input?: ReconfirmInput): Promise<T>;
+  /**
+   * Conditional mediation (L17): while the page shows a field with `autocomplete="username webauthn"`
+   * the browser offers the person's passkeys in it, without a modal prompt. Resolves when the person
+   * chooses one and the server accepts it, with the same answer as {@link signIn}. Close it with the
+   * signal; that ends quietly (`aborted`). The request is closed and renewed before the server's
+   * challenge expires, and once more when the server says the challenge expired after all
+   * (`ceremony_expired`), so a page left open for hours still works. Without browser support the
+   * outcome is `unsupported`. Never sends the client's `Authorization` header.
+   */
+  signInWithAutofill<T = unknown>(options?: AutofillOptions): Promise<AutofillOutcome<T>>;
+  list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
   remove(id: string): Promise<void>;
   /**
@@ -133,9 +187,20 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
   const { authenticator } = options;
   const credentials = options.credentials ?? 'same-origin';
 
-  async function call(method: string, path: string, body?: unknown): Promise<unknown> {
+  /**
+   * `anonymous`: a request that must not carry the client's `Authorization` header, so that a
+   * discoverable sign-in stays one even when the page also holds a signed-in session.
+   */
+  async function call(method: string, path: string, body?: unknown, anonymous = false): Promise<unknown> {
     const doFetch = options.fetch ?? globalThis.fetch;
     const headers: Record<string, string> = { Accept: 'application/json', ...(await options.headers?.()) };
+    if (anonymous) {
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'authorization') {
+          delete headers[name];
+        }
+      }
+    }
     // A redirect is never followed: it could carry a passkey answer or a bearer token to another
     // address. `fetch` then rejects, which is reported as `network` (as the Rust client does).
     const init: RequestInit = { method, headers, credentials, cache: 'no-store', redirect: 'error' };
@@ -188,8 +253,15 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
 
     async register(input = {}) {
       await requireSupport();
+      const optionsBody: Record<string, unknown> = {};
+      if (input.user !== undefined) {
+        optionsBody.user = input.user;
+      }
+      if (input.purpose !== undefined) {
+        optionsBody.purpose = input.purpose;
+      }
       const start = ceremonyStart<CreationOptionsJSON>(
-        await call('POST', '/register/options', input.user === undefined ? undefined : { user: input.user }),
+        await call('POST', '/register/options', Object.keys(optionsBody).length === 0 ? undefined : optionsBody),
       );
       const credential: RegistrationResponseJSON = await authenticator.create(start.publicKey);
       const body: Record<string, unknown> = { ceremony: start.ceremony, credential };
@@ -201,17 +273,91 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
 
     async signIn<T = unknown>(getOptions: GetOptions = {}) {
       await requireSupport();
-      const start = ceremonyStart<RequestOptionsJSON>(await call('POST', '/login/options'));
+      const start = ceremonyStart<RequestOptionsJSON>(await call('POST', '/login/options', undefined, true));
       const credential: AuthenticationResponseJSON = await authenticator.get(start.publicKey, getOptions);
       try {
-        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential })) as T;
+        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T;
       } catch (error) {
         throw withCredentialId(error, credential.id);
       }
     },
 
-    async list() {
-      const payload = await call('GET', '/passkeys');
+    async reconfirm<T = unknown>(input: ReconfirmInput = {}) {
+      await requireSupport();
+      const { purpose, ...getOptions } = input;
+      const start = ceremonyStart<RequestOptionsJSON>(
+        await call('POST', '/login/options', purpose === undefined ? undefined : { purpose }),
+      );
+      const credential: AuthenticationResponseJSON = await authenticator.get(start.publicKey, getOptions);
+      try {
+        return (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T;
+      } catch (error) {
+        throw withCredentialId(error, credential.id);
+      }
+    },
+
+    async signInWithAutofill<T = unknown>(input: AutofillOptions = {}): Promise<AutofillOutcome<T>> {
+      const outer = input.signal;
+      const pageDone = (): boolean => outer?.aborted === true;
+      if (!(await authenticator.isSupported()) || !(await authenticator.supportsAutofill())) {
+        return { status: 'unsupported' };
+      }
+      let renewedAfterExpiry = false;
+      for (;;) {
+        if (pageDone()) {
+          return { status: 'aborted' };
+        }
+        const start = ceremonyStart<RequestOptionsJSON>(await call('POST', '/login/options', undefined, true));
+        if (pageDone()) {
+          return { status: 'aborted' };
+        }
+        // One open request per challenge: it is closed by the page (outer signal) or, shortly
+        // before the challenge expires, by the timer below, and then replaced by a new one.
+        const inner = new AbortController();
+        const closeWithPage = (): void => inner.abort();
+        outer?.addEventListener('abort', closeWithPage, { once: true });
+        let renew = false;
+        const lifetime = start.publicKey.timeout;
+        const margin = input.refreshMarginMs ?? Math.min(15_000, typeof lifetime === 'number' ? lifetime / 2 : 15_000);
+        const timer =
+          typeof lifetime === 'number' && lifetime > 0
+            ? globalThis.setTimeout(() => {
+                renew = true;
+                inner.abort();
+              }, Math.max(0, lifetime - margin))
+            : undefined;
+        let credential: AuthenticationResponseJSON;
+        try {
+          credential = await authenticator.get(start.publicKey, { autofill: true, signal: inner.signal });
+        } catch (error) {
+          if (pageDone()) {
+            return { status: 'aborted' };
+          }
+          if (renew) {
+            continue;
+          }
+          throw error;
+        } finally {
+          globalThis.clearTimeout(timer);
+          outer?.removeEventListener('abort', closeWithPage);
+        }
+        if (pageDone()) {
+          return { status: 'aborted' };
+        }
+        try {
+          return { status: 'signed_in', result: (await call('POST', '/login/verify', { ceremony: start.ceremony, credential }, true)) as T };
+        } catch (error) {
+          if (!renewedAfterExpiry && error instanceof PasskeyError && error.serverCode === 'ceremony_expired') {
+            renewedAfterExpiry = true;
+            continue;
+          }
+          throw withCredentialId(error, credential.id);
+        }
+      }
+    },
+
+    async list(input: ListInput = {}) {
+      const payload = await call('GET', input.purpose === undefined ? '/passkeys' : `/passkeys?purpose=${encodeURIComponent(input.purpose)}`);
       const passkeys = isRecord(payload) ? payload.passkeys : undefined;
       if (Array.isArray(passkeys) && passkeys.every(isSummary)) {
         return passkeys;
