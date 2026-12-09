@@ -72,14 +72,17 @@ final class FirebaseIdentity
     }
 
     /**
-     * When the person really signed in. For a desktop/Android handoff this is the time of the
-     * browser sign-in (`login_auth_time`), not the time the app exchanged its custom token: a
-     * handoff must never make an old sign-in look recent again.
+     * When the person really signed in. For a passkey sign-in this is the moment of the assertion and
+     * for a desktop/Android handoff the time of the browser sign-in (`login_auth_time`), not the
+     * time the app exchanged its custom token: a token exchange must never make an old sign-in look
+     * recent again, so the recency window holds from the real sign-in and not from the exchange.
      */
     public function effectiveAuthTime(): int
     {
         $original = $this->claims['login_auth_time'] ?? null;
-        if ($this->loginMethod() === 'handoff' && is_int($original)) {
+        // Passkey and handoff custom tokens carry the moment of the real sign-in; the ID token's own
+        // `auth_time` is the later moment the app exchanged the custom token (L24, X32).
+        if (in_array($this->loginMethod(), ['passkey', 'handoff'], true) && is_int($original)) {
             return min($this->authTime, $original);
         }
 

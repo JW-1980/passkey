@@ -98,6 +98,13 @@ return [
     'rate_limit' => 30,
 
     /*
+    | Requests per minute per account on the routes that change something (register/*, handoff/authorize,
+    | renaming and deleting a passkey), next to the per-address limit above. The hub counts per
+    | Firebase uid; the session routes per signed-in user.
+    */
+    'rate_limit_account' => 10,
+
+    /*
     | A class implementing Jw1980\Passkey\AuthenticatorNames: names a passkey that was registered
     | without a name after its authenticator's AAGUID. Without it such a passkey is called
     | "Passkey" and the date.
@@ -182,6 +189,13 @@ return [
         | `notifier` below); without one, registration refuses (NIST SP 800-63B-4).
         */
         'check_user_exists' => true,
+        /*
+        | When the notice of a new passkey cannot be delivered (mail server down): true (default)
+        | refuses the registration with 503 and stores nothing, so no passkey ever exists unannounced
+        | (NIST SP 800-63B-4). false stores the passkey anyway and logs the failure (class name only,
+        | no address). The application decides; false trades the announcement for availability.
+        */
+        'notifier_failure_blocks_registration' => true,
         /*
         | Where Google's public keys are cached (null: the application's cache store). A file path
         | must be in a directory only this application can write: the file is a trust anchor.

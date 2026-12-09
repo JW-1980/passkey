@@ -23,6 +23,8 @@ Every refusal has an HTTP status and this body:
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
 | `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
 | `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
+| `email_not_verified` | 403 | Firebase mode: the account has an e-mail address that Firebase has not verified (`email_verified` is false in the ID token), so no passkey can be added yet (X36; `register/options` and `register/verify`). An account without an address is not affected |
+| `too_many_requests` | 429 | The per-address limit (sign-in routes, `register/*`, `handoff/*`, renaming and deleting) or the per-account limit of the changing routes is used up; `Retry-After: 60` |
 | `second_factor_required` | 403 | Firebase mode: the account already has a passkey or Firebase MFA, and this sign-in did not use a second factor (SR-15; `register/options` and `register/verify`) |
 
 `message` is English and written for people, but applications with another interface language
@@ -83,6 +85,14 @@ When the account already has a second factor (a passkey, or Firebase MFA) and th
 did not use one, `register/options` and `register/verify` answer `403 second_factor_required`
 (NIST SP 800-63B-4): sign in again with the second factor, then start over. Registration answers
 `500 configuration` when the hub has no admin client or no notifier.
+
+Every signed-in route (`login/options` with a bearer, `register/*`, `handoff/authorize`, `GET`,
+`PATCH` and `DELETE passkeys`) also asks Firebase whether the user still exists, is enabled and was
+not revoked after the sign-in, and answers `401 unauthenticated` when not (`503 unavailable` when
+Firebase cannot be asked: never "fine"). `handoff/exchange` asks again before it mints the custom
+token. Changing routes count per Firebase uid (default 10 a minute, `passkey.rate_limit_account`)
+next to the per-address limit. Passkey and handoff sessions are as old as the assertion or the
+browser sign-in (`login_auth_time`), not as old as the exchange of the custom token (X32).
 
 `POST register/verify` with `{ "ceremony": "<id>", "credential": <RegistrationResponseJSON>, "name": "Laptop", "proof": { … } }`
 (`name` optional, 1–100 characters; `proof` as above) → `201`

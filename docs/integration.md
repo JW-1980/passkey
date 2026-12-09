@@ -158,7 +158,10 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   An account that already has a passkey or Firebase MFA adds a passkey only from a multi-factor
   session (`403 second_factor_required`); both rules hold together. Call
   `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
-  `check_user_exists` now governs only the lookup at sign-in.
+  `check_user_exists` now governs only the lookup at sign-in. A notifier that fails (mail server
+  down) refuses the registration with `503` by default; set
+  `passkey.firebase.notifier_failure_blocks_registration` to `false` to store the passkey anyway
+  (the failure is logged without address or uid). That trades the announcement for availability.
 
 ### PHP without a framework
 

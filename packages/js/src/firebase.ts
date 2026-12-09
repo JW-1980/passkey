@@ -100,6 +100,14 @@ export function isSecondFactorRequired(error: unknown): boolean {
   return error instanceof PasskeyError && error.serverCode === 'second_factor_required';
 }
 
+/**
+ * True when the hub refuses to add a passkey because the account's e-mail address is not verified
+ * (`email_not_verified`): ask the person to verify the address, sign in again, then retry.
+ */
+export function isEmailNotVerified(error: unknown): boolean {
+  return error instanceof PasskeyError && error.serverCode === 'email_not_verified';
+}
+
 export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: FirebasePasskeysOptions<A, C>): FirebasePasskeys<C> {
   async function bearer(): Promise<Record<string, string>> {
     const user = options.auth.currentUser;
