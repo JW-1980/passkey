@@ -1,0 +1,358 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::base_url::encode_segment;
+use crate::{
+    Authenticator, BaseUrl, ConfigError, ErrorCode, Method, PasskeyError, Request, Transport,
+};
+
+/// Gives the extra headers of every request at the moment it is sent: a bearer token, or a CSRF
+/// token for a cookie session.
+#[cfg(not(target_arch = "wasm32"))]
+pub type HeaderProvider = std::sync::Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+/// Gives the extra headers of every request at the moment it is sent: a bearer token, or a CSRF
+/// token for a cookie session.
+#[cfg(target_arch = "wasm32")]
+pub type HeaderProvider = std::rc::Rc<dyn Fn() -> Vec<(String, String)>>;
+
+/// A stored passkey as the server describes it. Never holds key material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeySummary {
+    /// The credential ID (base64url).
+    pub id: String,
+    /// The name the person gave it.
+    pub name: String,
+    /// ISO 8601 time of creation.
+    pub created_at: String,
+    /// ISO 8601 time of the last sign-in, if any.
+    pub last_used_at: Option<String>,
+    /// Whether the passkey can be synced to other devices.
+    pub synced: bool,
+    /// WebAuthn transports (`internal`, `hybrid`, `usb`, …).
+    pub transports: Vec<String>,
+}
+
+/// A started registration or sign-in: give `public_key` to the authenticator and send its response
+/// back with `ceremony`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ceremony {
+    /// The server's ID of this ceremony.
+    pub ceremony: String,
+    /// WebAuthn's `publicKey` options in their JSON form.
+    pub public_key: Value,
+}
+
+/// What a desktop app asks of the browser page in a handoff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffRequest {
+    /// PKCE S256 challenge of the app.
+    pub challenge: String,
+    /// Loopback port the app listens on.
+    pub port: u16,
+    /// The app's `state`.
+    pub state: String,
+}
+
+/// Runs the passkey flows against one server. See the crate documentation.
+pub struct PasskeyClient<T, A> {
+    base: BaseUrl,
+    transport: T,
+    authenticator: A,
+    headers: Option<HeaderProvider>,
+}
+
+impl<T, A> fmt::Debug for PasskeyClient<T, A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PasskeyClient")
+            .field("base", &self.base.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Transport, A: Authenticator> PasskeyClient<T, A> {
+    /// `base_url` is where the server's passkey routes live, for example
+    /// `https://app.example/passkey`. It must be `https://`, or `http://` on a loopback host; in a
+    /// browser (WASM) a path such as `/passkey` is accepted too.
+    pub fn new(base_url: &str, transport: T, authenticator: A) -> Result<Self, ConfigError> {
+        Ok(Self::with_base(
+            BaseUrl::parse(base_url, cfg!(target_arch = "wasm32"))?,
+            transport,
+            authenticator,
+        ))
+    }
+
+    /// With an already checked base URL.
+    pub fn with_base(base: BaseUrl, transport: T, authenticator: A) -> Self {
+        Self {
+            base,
+            transport,
+            authenticator,
+            headers: None,
+        }
+    }
+
+    /// Sets the provider of extra headers (see [`HeaderProvider`]). They go with every request
+    /// except the handoff exchange, which is anonymous by contract.
+    pub fn with_headers(mut self, headers: HeaderProvider) -> Self {
+        self.headers = Some(headers);
+        self
+    }
+
+    /// The base URL this client talks to.
+    pub fn base_url(&self) -> &BaseUrl {
+        &self.base
+    }
+
+    /// Whether the authenticator can work here.
+    pub async fn is_supported(&self) -> bool {
+        self.authenticator.is_supported().await
+    }
+
+    /// Creates a passkey for the signed-in account and stores it at the server.
+    pub async fn register(&self, name: Option<&str>) -> Result<PasskeySummary, PasskeyError> {
+        self.require_support().await?;
+        let start = self.begin_registration().await?;
+        let credential = self.authenticator.create(start.public_key).await?;
+        self.finish_registration(&start.ceremony, credential, name)
+            .await
+    }
+
+    /// Signs in with a passkey. Returns the server's own answer to a successful sign-in; what it
+    /// holds is the application's choice (a token, a next step).
+    pub async fn sign_in(&self) -> Result<Value, PasskeyError> {
+        self.require_support().await?;
+        let start = self.begin_sign_in().await?;
+        let credential = self.authenticator.get(start.public_key).await?;
+        self.finish_sign_in(&start.ceremony, credential).await
+    }
+
+    /// First half of [`register`](Self::register), for callers that drive the authenticator
+    /// themselves.
+    pub async fn begin_registration(&self) -> Result<Ceremony, PasskeyError> {
+        ceremony(self.call(Method::Post, "/register/options", None, true).await?)
+    }
+
+    /// Second half of [`register`](Self::register): `credential` is the `RegistrationResponseJSON`.
+    pub async fn finish_registration(
+        &self,
+        ceremony: &str,
+        credential: Value,
+        name: Option<&str>,
+    ) -> Result<PasskeySummary, PasskeyError> {
+        check_credential(&credential, &["clientDataJSON", "attestationObject"])?;
+        let mut body = json!({ "ceremony": ceremony, "credential": credential });
+        if let Some(name) = name {
+            body["name"] = json!(name);
+        }
+        summary(
+            self.call(Method::Post, "/register/verify", Some(body), true)
+                .await?,
+        )
+    }
+
+    /// First half of [`sign_in`](Self::sign_in).
+    pub async fn begin_sign_in(&self) -> Result<Ceremony, PasskeyError> {
+        ceremony(self.call(Method::Post, "/login/options", None, true).await?)
+    }
+
+    /// Second half of [`sign_in`](Self::sign_in): `credential` is the `AuthenticationResponseJSON`.
+    pub async fn finish_sign_in(
+        &self,
+        ceremony: &str,
+        credential: Value,
+    ) -> Result<Value, PasskeyError> {
+        check_credential(
+            &credential,
+            &["clientDataJSON", "authenticatorData", "signature"],
+        )?;
+        self.call(
+            Method::Post,
+            "/login/verify",
+            Some(json!({ "ceremony": ceremony, "credential": credential })),
+            true,
+        )
+        .await
+    }
+
+    /// The passkeys of the signed-in account, oldest first.
+    pub async fn list(&self) -> Result<Vec<PasskeySummary>, PasskeyError> {
+        let answer = self.call(Method::Get, "/passkeys", None, true).await?;
+        answer
+            .get("passkeys")
+            .cloned()
+            .and_then(|list| serde_json::from_value(list).ok())
+            .ok_or_else(|| {
+                PasskeyError::invalid_response(
+                    "The server sent a passkey list this client cannot read.",
+                )
+            })
+    }
+
+    /// Renames a passkey of the signed-in account.
+    pub async fn rename(&self, id: &str, name: &str) -> Result<PasskeySummary, PasskeyError> {
+        let path = format!("/passkeys/{}", encode_segment(id));
+        summary(
+            self.call(Method::Patch, &path, Some(json!({ "name": name })), true)
+                .await?,
+        )
+    }
+
+    /// Deletes a passkey of the signed-in account.
+    pub async fn remove(&self, id: &str) -> Result<(), PasskeyError> {
+        let path = format!("/passkeys/{}", encode_segment(id));
+        self.call(Method::Delete, &path, None, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// Browser page of the desktop handoff: asks the server for a single-use code for the
+    /// signed-in account and returns the loopback URL to send the browser to. An answer that does
+    /// not point at `http://127.0.0.1:<the requested port>/` is refused.
+    pub async fn authorize_handoff(&self, request: &HandoffRequest) -> Result<String, PasskeyError> {
+        let body = json!({ "challenge": request.challenge, "port": request.port, "state": request.state });
+        let answer = self
+            .call(Method::Post, "/handoff/authorize", Some(body), true)
+            .await?;
+        let expected = format!("http://127.0.0.1:{}/", request.port);
+        match answer.get("redirect").and_then(Value::as_str) {
+            Some(redirect) if redirect.starts_with(&expected) => Ok(redirect.to_owned()),
+            _ => Err(PasskeyError::invalid_response(
+                "The server sent a handoff address this client refuses.",
+            )),
+        }
+    }
+
+    /// Desktop side of the handoff: redeems the code with the PKCE verifier. Sent without the
+    /// extra headers. Returns the server's own answer (the app's session).
+    pub async fn exchange_handoff(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<Value, PasskeyError> {
+        self.call(
+            Method::Post,
+            "/handoff/exchange",
+            Some(json!({ "code": code, "code_verifier": code_verifier })),
+            false,
+        )
+        .await
+    }
+
+    async fn require_support(&self) -> Result<(), PasskeyError> {
+        if self.authenticator.is_supported().await {
+            Ok(())
+        } else {
+            Err(PasskeyError::new(
+                ErrorCode::Unsupported,
+                "Passkeys are not supported on this device.",
+            ))
+        }
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        with_headers: bool,
+    ) -> Result<Value, PasskeyError> {
+        let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
+        if body.is_some() {
+            headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+        }
+        if with_headers {
+            if let Some(provider) = &self.headers {
+                headers.extend(provider());
+            }
+        }
+        let request = Request {
+            method,
+            url: self.base.join(path),
+            headers,
+            body: body.map(|value| value.to_string()),
+        };
+        let response = self.transport.send(request).await.map_err(|_| {
+            // The transport's text can hold addresses; it is not passed on.
+            PasskeyError::new(ErrorCode::Network, "The server could not be reached.")
+        })?;
+
+        let ok = (200..300).contains(&response.status);
+        let payload: Option<Value> = if response.body.trim().is_empty() {
+            None
+        } else {
+            serde_json::from_str(&response.body).ok()
+        };
+        if !ok {
+            let error = payload.as_ref().and_then(|value| value.get("error"));
+            let text = |field: &str| {
+                error
+                    .and_then(|e| e.get(field))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            return Err(PasskeyError::server(
+                response.status,
+                text("code"),
+                text("message"),
+            ));
+        }
+        match payload {
+            Some(value) => Ok(value),
+            None if response.status == 204 || response.body.trim().is_empty() => Ok(Value::Null),
+            None => Err(PasskeyError::invalid_response(
+                "The server did not answer with JSON.",
+            )),
+        }
+    }
+}
+
+fn ceremony(answer: Value) -> Result<Ceremony, PasskeyError> {
+    let id = answer.get("ceremony").and_then(Value::as_str);
+    let public_key = answer.get("publicKey");
+    match (id, public_key) {
+        (Some(id), Some(public_key))
+            if !id.is_empty()
+                && public_key.is_object()
+                && public_key.get("challenge").is_some_and(Value::is_string) =>
+        {
+            Ok(Ceremony {
+                ceremony: id.to_owned(),
+                public_key: public_key.clone(),
+            })
+        }
+        _ => Err(PasskeyError::invalid_response(
+            "The server sent passkey options this client cannot read.",
+        )),
+    }
+}
+
+fn summary(answer: Value) -> Result<PasskeySummary, PasskeyError> {
+    answer
+        .get("passkey")
+        .cloned()
+        .and_then(|passkey| serde_json::from_value(passkey).ok())
+        .ok_or_else(|| {
+            PasskeyError::invalid_response("The server sent a passkey this client cannot read.")
+        })
+}
+
+/// An authenticator answer must at least be the documented shape before it goes to the server.
+fn check_credential(credential: &Value, response_fields: &[&str]) -> Result<(), PasskeyError> {
+    let is_text = |value: Option<&Value>| value.is_some_and(Value::is_string);
+    let response = credential.get("response");
+    if is_text(credential.get("id"))
+        && is_text(credential.get("rawId"))
+        && response_fields
+            .iter()
+            .all(|field| is_text(response.and_then(|r| r.get(*field))))
+    {
+        Ok(())
+    } else {
+        Err(PasskeyError::invalid_response(
+            "The device returned a passkey answer this client cannot read.",
+        ))
+    }
+}
