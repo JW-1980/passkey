@@ -109,19 +109,24 @@ and `app.passkey().configuration()` gives the reason. The configuration is read 
 ## Commands and permissions
 
 Each command has a permission `passkey:allow-<name>` (and `passkey:deny-<name>`);
-`passkey:default` allows all of them. Each is also a method of `app.passkey()`.
+`passkey:default` allows all of them except the raw `create` and `get`, which hand a page's own
+WebAuthn options to the platform (L22): allow those with `passkey:raw-authenticator` where a
+webview drives the authenticator itself (`tauriAuthenticator`). Each command is also a method of
+`app.passkey()`.
 
 | Command | Does | Desktop | Android |
 |---|---|---|---|
 | `support` | `{ native, browser }`: what works here | `native: false` | `native: true` on Android 9+ |
 | `sign_in` | Passkey sign-in end to end; the session answer | `unsupported` | yes |
-| `register` | Adds a passkey for the signed-in account; `name?`, `user?`, `headers` | `unsupported` | yes |
-| `list`, `rename`, `remove` | The account's passkeys; `headers` | yes | yes |
+| `register` | Adds a passkey for the signed-in account; `name?`, `user?`, `purpose?`, `headers` | `unsupported` | yes |
+| `reconfirm` | Re-confirms the signed-in account with one of its own passkeys (L18); `purpose?`, `headers` with the account's `Authorization` bearer token; the session answer | `unsupported` | yes |
+| `list` | The account's passkeys; `purpose?`, `headers` | yes | yes |
+| `rename`, `remove` | One of the account's passkeys; `headers` | yes | yes |
 | `begin_browser_sign_in` | Opens the browser; answers `{ confirmationCode }` | yes | yes |
 | `finish_browser_sign_in` | Waits for the browser and exchanges the code; the session answer | yes | yes |
 | `browser_sign_in` | Both in one call (the code is not shown) | yes | yes |
 | `cancel_browser_sign_in` | Ends the waiting browser sign-in of the calling webview | yes | yes |
-| `create`, `get` | The authenticator only, WebAuthn JSON in and out | `unsupported` | yes |
+| `create`, `get` | The authenticator only, WebAuthn JSON in and out (`passkey:raw-authenticator`, not in `default`) | `unsupported` | yes |
 
 `support().browser` is true only when a handoff page is configured and the platform has a way to
 open a browser (on iOS: only with an `opener` of the application).
@@ -131,6 +136,13 @@ go to the configured base URL only. `user` (`{ name, displayName? }`) is for a s
 the account's name from the client (`docs/protocol.md`, `register/options`); such a server
 answers `account_name_required` (422) without it, and `registration_disabled` (403) when adding
 passkeys is switched off.
+
+`purpose` (L19, a Firebase hub feature) is what the passkey is for, such as `hub` or `app-lock`: 1
+to 32 of `a-z`, `0-9`, `-` and `_`, starting with a letter, checked before anything is sent. Each
+purpose has its own `user.id` at the authenticator, so passkeys of one relying party for different
+uses never replace each other; `list` and `reconfirm` with a `purpose` see only those. Rust:
+`register_for`, `list_for`, `reconfirm`, `reconfirm_secret`. A plain `sign_in` never sends the
+`Authorization` header (the server would take it for a re-confirmation); `reconfirm` does.
 
 ## The confirmation code
 

@@ -283,6 +283,7 @@ impl Builder {
                 commands::sign_in,
                 commands::register,
                 commands::list,
+                commands::reconfirm,
                 commands::rename,
                 commands::remove,
                 commands::browser_sign_in,
@@ -425,9 +426,54 @@ impl<R: Runtime> Passkey<R> {
         self.core()?.register_as(name, user, headers).await
     }
 
+    /// [`register_as`](Self::register_as) for a purpose (L19): each purpose has its own
+    /// `user.id` at the authenticator, so passkeys for different uses under one relying party
+    /// never replace each other. `unsupported` on desktop.
+    pub async fn register_for(
+        &self,
+        name: Option<&str>,
+        user: Option<&AccountName>,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<PasskeySummary, PasskeyError> {
+        self.core()?
+            .register_for(name, user, purpose, headers)
+            .await
+    }
+
     /// The passkeys of the signed-in account, oldest first.
     pub async fn list(&self, headers: &Headers) -> Result<Vec<PasskeySummary>, PasskeyError> {
         self.core()?.list(headers).await
+    }
+
+    /// [`list`](Self::list) limited to the passkeys of one purpose (L19).
+    pub async fn list_for(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<Vec<PasskeySummary>, PasskeyError> {
+        self.core()?.list_for(purpose, headers).await
+    }
+
+    /// Re-confirms the signed-in account with one of its own passkeys (L18): `headers` holds the
+    /// account's `Authorization` bearer token, the server offers only that account's passkeys
+    /// (optionally of one `purpose`, L19) and refuses anyone else's. Returns the server's answer.
+    /// `unsupported` on desktop.
+    pub async fn reconfirm(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<Value, PasskeyError> {
+        self.core()?.reconfirm(purpose, headers).await
+    }
+
+    /// [`reconfirm`](Self::reconfirm) with the answer as a [`SecretAnswer`].
+    pub async fn reconfirm_secret(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<SecretAnswer, PasskeyError> {
+        self.core()?.reconfirm_secret(purpose, headers).await
     }
 
     /// Renames a passkey of the signed-in account.

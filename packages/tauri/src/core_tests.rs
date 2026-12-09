@@ -1268,3 +1268,128 @@ async fn a_blocking_way_to_open_the_browser_does_not_run_on_the_runtimes_thread(
     let ran_on = ran_on.lock().unwrap().expect("the step ran");
     assert_ne!(ran_on, here);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purpose_reaches_the_server_with_register_and_list() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let device = Device::default();
+    let core = Core::new(
+        settings(&server, None),
+        ReqwestTransport::new().unwrap(),
+        &device,
+        browser,
+    );
+
+    core.register_for(Some("Laptop"), None, Some("hub"), &bearer())
+        .await
+        .unwrap();
+    assert_eq!(
+        core.list_for(Some("hub"), &bearer()).await.unwrap().len(),
+        1
+    );
+
+    assert_eq!(
+        server.requests_to("/register/options")[0].json(),
+        json!({ "purpose": "hub" })
+    );
+    assert_eq!(server.requests_to("/passkeys?purpose=hub").len(), 1);
+
+    // A purpose that breaks the rule stops before anything is sent or any prompt is shown.
+    let before = server.requests().len();
+    let calls = device.calls.lock().unwrap().len();
+    for bad in ["Hub", "", "a b", "hub&x=1"] {
+        let error = core
+            .register_for(None, None, Some(bad), &bearer())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unknown, "{bad:?}");
+        assert_eq!(
+            core.list_for(Some(bad), &bearer()).await.unwrap_err().code,
+            ErrorCode::Unknown
+        );
+        assert_eq!(
+            core.reconfirm(Some(bad), &bearer()).await.unwrap_err().code,
+            ErrorCode::Unknown
+        );
+    }
+    assert_eq!(server.requests().len(), before);
+    assert_eq!(device.calls.lock().unwrap().len(), calls);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconfirmation_sends_the_bearer_token_with_the_options_and_names_the_purpose() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let device = Device::default();
+    let core = Core::new(
+        settings(&server, None),
+        ReqwestTransport::new().unwrap(),
+        &device,
+        browser,
+    );
+
+    let answer = core.reconfirm(Some("hub"), &bearer()).await.unwrap();
+    assert_eq!(answer, json!({ "token": "passkey-session", "user": 7 }));
+    let options = &server.requests_to("/login/options")[0];
+    assert_eq!(options.header("authorization"), ["Bearer app-token"]);
+    assert_eq!(options.json(), json!({ "purpose": "hub" }));
+    let verify = &server.requests_to("/login/verify")[0];
+    assert!(verify.header("authorization").is_empty());
+    assert_eq!(device.calls.lock().unwrap()[0].0, "get");
+
+    // A plain sign-in with the same headers stays discoverable.
+    core.sign_in(&bearer()).await.unwrap();
+    let plain = &server.requests_to("/login/options")[1];
+    assert!(plain.header("authorization").is_empty());
+    assert_eq!(plain.body, "");
+
+    // The secret form reads the same answer.
+    let secret = core.reconfirm_secret(None, &bearer()).await.unwrap();
+    assert_eq!(secret.to_value().unwrap(), answer);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconfirmation_on_a_desktop_without_an_authenticator_is_unsupported() {
+    let server = FakeServer::start();
+    let browser = Browser::new(&server, None);
+    let core = desktop(&server, &browser);
+    let error = core.reconfirm(None, &bearer()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(server.requests().is_empty());
+}
+
+/// L22: the raw `create` and `get` commands hand a page's own options to the platform's passkey
+/// API, so the default permission does not allow them; the high-level commands are all allowed.
+#[test]
+fn the_default_permission_leaves_out_the_raw_authenticator_commands() {
+    let default = include_str!("../permissions/default.toml");
+    let allowed: Vec<&str> = default
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .filter(|name| name.starts_with("allow-"))
+        .collect();
+    assert!(!allowed.contains(&"allow-create"), "{allowed:?}");
+    assert!(!allowed.contains(&"allow-get"), "{allowed:?}");
+    for command in [
+        "support",
+        "sign-in",
+        "register",
+        "list",
+        "reconfirm",
+        "rename",
+        "remove",
+        "browser-sign-in",
+        "begin-browser-sign-in",
+        "finish-browser-sign-in",
+        "cancel-browser-sign-in",
+    ] {
+        assert!(
+            allowed.contains(&format!("allow-{command}").as_str()),
+            "{command}"
+        );
+    }
+    let raw = include_str!("../permissions/raw-authenticator.toml");
+    assert!(raw.contains("identifier = \"raw-authenticator\""));
+    assert!(raw.contains("permissions = [\"allow-create\", \"allow-get\"]"));
+}

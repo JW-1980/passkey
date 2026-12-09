@@ -309,14 +309,59 @@ impl<T: Transport, A: Authenticator, O: Opener> Core<T, A, O> {
         user: Option<&AccountName>,
         headers: &Headers,
     ) -> Result<PasskeySummary, PasskeyError> {
+        self.register_for(name, user, None, headers).await
+    }
+
+    /// [`register_as`](Self::register_as) for a purpose (L19): each purpose has its own
+    /// `user.id` at the authenticator, so the passkeys of one app for different uses under one
+    /// relying party never replace each other.
+    pub async fn register_for(
+        &self,
+        name: Option<&str>,
+        user: Option<&AccountName>,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<PasskeySummary, PasskeyError> {
         let headers = headers::validate(headers)?;
-        self.client(headers).register_as(name, user).await
+        self.client(headers).register_for(name, user, purpose).await
     }
 
     /// The passkeys of the signed-in account.
     pub async fn list(&self, headers: &Headers) -> Result<Vec<PasskeySummary>, PasskeyError> {
+        self.list_for(None, headers).await
+    }
+
+    /// [`list`](Self::list) limited to the passkeys of one purpose (L19).
+    pub async fn list_for(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<Vec<PasskeySummary>, PasskeyError> {
         let headers = headers::validate(headers)?;
-        self.client(headers).list().await
+        self.client(headers).list_for(purpose).await
+    }
+
+    /// Re-confirms the signed-in account with one of its own passkeys (L18). `headers` must hold
+    /// the account's `Authorization` bearer token: the server then offers only that account's
+    /// passkeys (never an empty list) and refuses anyone else's. `purpose` limits them to one
+    /// purpose (L19). Returns the server's answer.
+    pub async fn reconfirm(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<Value, PasskeyError> {
+        let headers = headers::validate(headers)?;
+        self.client(headers).reconfirm(purpose).await
+    }
+
+    /// [`reconfirm`](Self::reconfirm) with the answer as a [`SecretAnswer`].
+    pub async fn reconfirm_secret(
+        &self,
+        purpose: Option<&str>,
+        headers: &Headers,
+    ) -> Result<SecretAnswer, PasskeyError> {
+        let headers = headers::validate(headers)?;
+        self.client(headers).reconfirm_secret(purpose).await
     }
 
     /// Renames a passkey of the signed-in account.

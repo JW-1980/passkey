@@ -184,7 +184,7 @@ fn standard(request: &Recorded, book: &Book) -> (u16, String) {
             let name = body["name"].as_str().unwrap_or("Passkey");
             (201, json!({ "passkey": summary("cred-1", name) }).to_string())
         }
-        ("GET", "/passkeys") => (
+        ("GET", "/passkeys") | ("GET", "/passkeys?purpose=hub") => (
             200,
             json!({ "passkeys": [summary("cred-1", "Laptop")] }).to_string(),
         ),

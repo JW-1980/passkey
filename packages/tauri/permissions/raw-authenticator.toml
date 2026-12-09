@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[[set]]
+identifier = "raw-authenticator"
+description = """
+Allows the raw `create` and `get` commands: they pass WebAuthn options that the page supplies
+straight to the platform's passkey API and return the answer, with nothing going to the server.
+They are not in the default permission set. Allow them only for a webview that drives the
+authenticator itself.
+"""
+permissions = ["allow-create", "allow-get"]

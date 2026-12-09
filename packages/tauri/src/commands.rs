@@ -33,19 +33,39 @@ pub(crate) async fn register<R: Runtime>(
     app: AppHandle<R>,
     name: Option<String>,
     user: Option<AccountName>,
+    purpose: Option<String>,
     headers: Option<Headers>,
 ) -> Result<PasskeySummary, PasskeyError> {
     app.passkey()
-        .register_as(name.as_deref(), user.as_ref(), &headers.unwrap_or_default())
+        .register_for(
+            name.as_deref(),
+            user.as_ref(),
+            purpose.as_deref(),
+            &headers.unwrap_or_default(),
+        )
         .await
 }
 
 #[command]
 pub(crate) async fn list<R: Runtime>(
     app: AppHandle<R>,
+    purpose: Option<String>,
     headers: Option<Headers>,
 ) -> Result<Vec<PasskeySummary>, PasskeyError> {
-    app.passkey().list(&headers.unwrap_or_default()).await
+    app.passkey()
+        .list_for(purpose.as_deref(), &headers.unwrap_or_default())
+        .await
+}
+
+#[command]
+pub(crate) async fn reconfirm<R: Runtime>(
+    app: AppHandle<R>,
+    purpose: Option<String>,
+    headers: Option<Headers>,
+) -> Result<Value, PasskeyError> {
+    app.passkey()
+        .reconfirm(purpose.as_deref(), &headers.unwrap_or_default())
+        .await
 }
 
 #[command]

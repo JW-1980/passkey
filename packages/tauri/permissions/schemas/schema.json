@@ -379,6 +379,18 @@
           "markdownDescription": "Denies the list command without any pre-configured scope."
         },
         {
+          "description": "Enables the reconfirm command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reconfirm",
+          "markdownDescription": "Enables the reconfirm command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reconfirm command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reconfirm",
+          "markdownDescription": "Denies the reconfirm command without any pre-configured scope."
+        },
+        {
           "description": "Enables the register command without any pre-configured scope.",
           "type": "string",
           "const": "allow-register",
@@ -439,10 +451,16 @@
           "markdownDescription": "Denies the support command without any pre-configured scope."
         },
         {
-          "description": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`",
+          "description": "Allows the high-level passkey commands: asking what works on this device, signing in,\nre-confirming and registering with the platform's passkeys, managing the account's passkeys, and\nsigning in through the system browser.\n\nThe raw `create` and `get` commands, which hand any options a page supplies to the platform's\npasskey API, are not part of it: allow them with `passkey:raw-authenticator` where a page needs\nthem (a webview that drives the authenticator itself through `bridgeAuthenticator`).\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-reconfirm`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allows every passkey command: asking what works on this device, signing in and registering with\nthe platform's passkeys, managing the account's passkeys, and signing in through the system browser.\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`\n- `allow-create`\n- `allow-get`"
+          "markdownDescription": "Allows the high-level passkey commands: asking what works on this device, signing in,\nre-confirming and registering with the platform's passkeys, managing the account's passkeys, and\nsigning in through the system browser.\n\nThe raw `create` and `get` commands, which hand any options a page supplies to the platform's\npasskey API, are not part of it: allow them with `passkey:raw-authenticator` where a page needs\nthem (a webview that drives the authenticator itself through `bridgeAuthenticator`).\n\nThe address the system browser opens is the plugin's configuration; no command accepts one.\n\n#### This default permission set includes:\n\n- `allow-support`\n- `allow-sign-in`\n- `allow-register`\n- `allow-list`\n- `allow-reconfirm`\n- `allow-rename`\n- `allow-remove`\n- `allow-browser-sign-in`\n- `allow-begin-browser-sign-in`\n- `allow-finish-browser-sign-in`\n- `allow-cancel-browser-sign-in`"
+        },
+        {
+          "description": "Allows the raw `create` and `get` commands: they pass WebAuthn options that the page supplies\nstraight to the platform's passkey API and return the answer, with nothing going to the server.\nThey are not in the default permission set. Allow them only for a webview that drives the\nauthenticator itself.\n\n#### This permission set includes:\n\n- `allow-create`\n- `allow-get`",
+          "type": "string",
+          "const": "raw-authenticator",
+          "markdownDescription": "Allows the raw `create` and `get` commands: they pass WebAuthn options that the page supplies\nstraight to the platform's passkey API and return the answer, with nothing going to the server.\nThey are not in the default permission set. Allow them only for a webview that drives the\nauthenticator itself.\n\n#### This permission set includes:\n\n- `allow-create`\n- `allow-get`"
         }
       ]
     }

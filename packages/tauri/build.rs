@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "sign_in",
     "register",
     "list",
+    "reconfirm",
     "rename",
     "remove",
     "browser_sign_in",

@@ -1,7 +1,12 @@
 ## Default Permission
 
-Allows every passkey command: asking what works on this device, signing in and registering with
-the platform's passkeys, managing the account's passkeys, and signing in through the system browser.
+Allows the high-level passkey commands: asking what works on this device, signing in,
+re-confirming and registering with the platform's passkeys, managing the account's passkeys, and
+signing in through the system browser.
+
+The raw `create` and `get` commands, which hand any options a page supplies to the platform's
+passkey API, are not part of it: allow them with `passkey:raw-authenticator` where a page needs
+them (a webview that drives the authenticator itself through `bridgeAuthenticator`).
 
 The address the system browser opens is the plugin's configuration; no command accepts one.
 
@@ -11,14 +16,13 @@ The address the system browser opens is the plugin's configuration; no command a
 - `allow-sign-in`
 - `allow-register`
 - `allow-list`
+- `allow-reconfirm`
 - `allow-rename`
 - `allow-remove`
 - `allow-browser-sign-in`
 - `allow-begin-browser-sign-in`
 - `allow-finish-browser-sign-in`
 - `allow-cancel-browser-sign-in`
-- `allow-create`
-- `allow-get`
 
 ## Permission Table
 
@@ -214,6 +218,32 @@ Denies the list command without any pre-configured scope.
 <tr>
 <td>
 
+`passkey:allow-reconfirm`
+
+</td>
+<td>
+
+Enables the reconfirm command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`passkey:deny-reconfirm`
+
+</td>
+<td>
+
+Denies the reconfirm command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `passkey:allow-register`
 
 </td>
@@ -337,6 +367,23 @@ Enables the support command without any pre-configured scope.
 <td>
 
 Denies the support command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`passkey:raw-authenticator`
+
+</td>
+<td>
+
+Allows the raw `create` and `get` commands: they pass WebAuthn options that the page supplies
+straight to the platform's passkey API and return the answer, with nothing going to the server.
+They are not in the default permission set. Allow them only for a webview that drives the
+authenticator itself.
+
 
 </td>
 </tr>
