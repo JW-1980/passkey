@@ -208,10 +208,11 @@ Set in `tauri.conf.json` under `plugins.passkey`, or in Rust with the builder (t
 | `timeoutSeconds` | How long a browser sign-in waits | 300 (10–900) |
 | `successText`, `failureText` | What the browser tab shows after the redirect | English defaults; applications set their own language |
 | `pageTitle` | Title of that page | `Sign-in` |
+| `pageLang` | Language of that page, a BCP 47 tag; set it with the texts | `en` |
 | `deniedText`, `invalidText` | Text after a refusal in the browser, and for a request that is not a valid callback | `failureText` |
 | `successNote` | An extra sentence after a successful sign-in | none |
 
-Every text is HTML-escaped; the page declares `color-scheme: light dark`.
+Every text is HTML-escaped; the page declares `color-scheme: light dark` and its language, and holds the texts in a `main` landmark.
 
 ### 8.2 Commands (webview) and Rust API
 

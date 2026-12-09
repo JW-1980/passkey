@@ -221,6 +221,29 @@ this round were not reviewed again.
 | Wiping of secrets covers the types' own buffers only, not copies in the HTTP stack, the JSON parser or the webview | INFORMATIONAL | REPORTED |
 | The open point below about L7 and L13 in the Rust client and the Tauri plugin is resolved by this round | LOW | RESOLVED |
 
+## Executed on 9 December 2026 (G58: language of the answer page)
+
+Same machine, branch `ccr-cc1858b7-aj40ee`. A consumer's design review (WCAG 3.1.1) found that the
+page the loopback listener answers with named no language and had no landmark.
+
+Built: `HandoffConfig::page_lang` (default `en`, the language of the default texts) and
+`passkey_desktop::is_page_lang`; the page is `<html lang="…">` and holds the texts in a `main`
+element. `Handoff::start` refuses a tag that is not shaped like a BCP 47 tag (subtags of 1 to 8
+ASCII letters or digits joined by `-`, the first of 2 to 8 letters, at most 35 characters) with
+`HandoffError::Setup`; the tag is HTML-escaped as well. The Tauri plugin reads `pageLang` from the
+file and `Builder::page_lang` and refuses an invalid tag at setup (`ConfigError`). No visible
+heading was added: the only candidate is `page_title`, whose text applications set for the tab,
+and making it visible would change every existing page.
+
+**Behaviour that changed for Rust callers.** `HandoffConfig` has a new public field `page_lang`: a
+struct literal without `..Default::default()` no longer compiles. The page body changed from
+`<body><p>…</p></body>` to `<body><main><p>…</p></main></body>`.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/desktop` | `CARGO_INCREMENTAL=0 cargo test`: 29 tests (4 new: the page names its language and has one `main`; default `en`; 13 invalid tags refused at start, among them `"><script>x()</script>` and `nl" onload="x()`; 7 valid tags accepted); `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` | passed |
+| `packages/tauri` | `cargo test` started; stopped while compiling the dependencies: the disk was full (`No space left on device`). New tests: `pageLang` from the file, `page_lang` from the builder, five invalid tags refused | not executed |
+
 ## Executed on 9 December 2026 (R20 to R24: points of the review of `bbf63a8` and `67b38fe`)
 
 Same machine. Not committed by the author: the working tree on top of `67b38fe`. The review found

@@ -311,6 +311,10 @@ server needs no extra origin. There is no Swift helper in this repository.
 3. Desktop: `passkey_desktop::Handoff` as in the README; show `handoff.confirmation_code()`, open
    the URL with the shell's opener and post the grant with the app's own HTTP client. Keep the
    resulting session in memory or in the operating system's credential store.
+   The page the browser shows after the redirect is plain text in your language: set the texts
+   (`success_text`, `failure_text`, `denied_text`, `invalid_text`, `success_note`), the title
+   (`page_title`) and the language (`page_lang`, a BCP 47 tag such as `nl`; default `en`) of
+   `HandoffConfig` together. `Handoff::start` refuses a `page_lang` that is not a language tag.
 
 A Tauri application uses `tauri-plugin-passkey` instead, which does all of step 3 (and native
 passkeys on Android): `packages/tauri/README.md`.
