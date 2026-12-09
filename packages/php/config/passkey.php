@@ -116,7 +116,11 @@ return [
         'custom_token_ttl' => 300,
         /* Web origins whose pages may call the hub (CORS, without cookies). */
         'cors_origins' => $list(env('PASSKEY_CORS_ORIGINS')),
-        /* Ask Firebase whether the user still exists before minting a token (needs credentials). */
+        /*
+        | Ask Firebase whether the user still exists before minting a sign-in token. Registering a
+        | passkey always asks Firebase (existing second factor) and needs a `PasskeyNotifier`
+        | bound in the container; without one, registration refuses (NIST SP 800-63B-4).
+        */
         'check_user_exists' => true,
         /*
         | Where Google's public keys are cached (null: the application's cache store). A file path

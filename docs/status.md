@@ -3,6 +3,19 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
+## Unreleased (breaking, next minor: v0.2.0)
+
+Passkey binding per NIST SP 800-63B-4 (SR-15, SR-16) and a switchable handoff in Firebase mode:
+- registration needs an admin client and a bound `PasskeyNotifier`; without them it refuses;
+- an existing second factor (passkey or Firebase MFA) must have been used to add a passkey;
+- the holder is notified before the passkey is stored; `revokeAfterRecovery()` for recovery flows;
+- Laravel: `AdminClient` is always resolved in Firebase mode; `check_user_exists` now only governs
+  the sign-in lookup; the Firebase-mode handoff routes exist only with `passkey.handoff.enabled`
+  (default off, so integrators that used the handoff in Firebase mode must switch it on).
+
+Run on 9 December 2026, Linux, PHP 8.3.6: PHPUnit 12.5.48, 218 tests, 965 assertions, OK,
+2 skipped (emulator); Pint clean. PHPStan, the JavaScript and Rust checks: not executed.
+
 ## Version
 
 The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** (27 November

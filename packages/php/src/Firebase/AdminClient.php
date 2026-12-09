@@ -59,7 +59,7 @@ final class AdminClient
     /**
      * The user record, or null when no such user exists.
      *
-     * @return array{uid: string, email: ?string, disabled: bool, validSince: ?int}|null
+     * @return array{uid: string, email: ?string, disabled: bool, validSince: ?int, mfa: bool}|null
      */
     public function lookup(string $uid): ?array
     {
@@ -76,6 +76,8 @@ final class AdminClient
             'email' => is_string($user['email'] ?? null) ? $user['email'] : null,
             'disabled' => ($user['disabled'] ?? false) === true,
             'validSince' => is_numeric($validSince) ? (int) $validSince : null,
+            // Firebase multi-factor enrolments (phone or TOTP): an existing second factor.
+            'mfa' => is_array($user['mfaInfo'] ?? null) && $user['mfaInfo'] !== [],
         ];
     }
 
