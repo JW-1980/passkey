@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PasskeyError } from '../src/index.js';
-import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isReauthenticationRequired, isSecondFactorRequired } from '../src/firebase.js';
+import { createFirebasePasskeys, customTokenFrom, exchangeIdToken, isEmailNotVerified, isReauthenticationRequired, isSecondFactorRequired } from '../src/firebase.js';
 import type { Authenticator } from '../src/index.js';
 
 interface Call {
@@ -188,6 +188,9 @@ describe('createFirebasePasskeys', () => {
     expect(isSecondFactorRequired(error)).toBe(true);
     expect(isReauthenticationRequired(error)).toBe(false);
     expect(isSecondFactorRequired(new PasskeyError('server', 'x', { serverCode: 'reauthentication_required' }))).toBe(false);
+    expect(isEmailNotVerified(new PasskeyError('server', 'x', { serverCode: 'email_not_verified' }))).toBe(true);
+    expect(isEmailNotVerified(new PasskeyError('server', 'x', { serverCode: 'second_factor_required' }))).toBe(false);
+    expect(isEmailNotVerified(new Error('x'))).toBe(false);
   });
 
   it('authorizes a handoff only to the loopback address', async () => {

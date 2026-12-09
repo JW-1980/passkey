@@ -68,6 +68,11 @@ export declare function isReauthenticationRequired(error: unknown): boolean;
  * passkey or with the Firebase second factor, then try again.
  */
 export declare function isSecondFactorRequired(error: unknown): boolean;
+/**
+ * True when the hub refuses to add a passkey because the account's e-mail address is not verified
+ * (`email_not_verified`): ask the person to verify the address, sign in again, then retry.
+ */
+export declare function isEmailNotVerified(error: unknown): boolean;
 export declare function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: FirebasePasskeysOptions<A, C>): FirebasePasskeys<C>;
 /**
  * Exchanges the signed-in user's ID token for the application's own session (step F6 of the
