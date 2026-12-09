@@ -99,10 +99,24 @@ export function tauriPasskeys(invoke, options = {}) {
             if (input.user !== undefined) {
                 args.user = input.user;
             }
+            if (input.purpose !== undefined) {
+                args.purpose = input.purpose;
+            }
             return summary(await call('register', await withHeaders(args)));
         },
-        async list() {
-            const answer = await call('list', await withHeaders());
+        async reconfirm(input = {}) {
+            const args = {};
+            if (input.purpose !== undefined) {
+                args.purpose = input.purpose;
+            }
+            return (await call('reconfirm', await withHeaders(args)));
+        },
+        async list(input = {}) {
+            const args = {};
+            if (input.purpose !== undefined) {
+                args.purpose = input.purpose;
+            }
+            const answer = await call('list', await withHeaders(args));
             if (!Array.isArray(answer) || !answer.every(isSummary)) {
                 throw unreadable();
             }
