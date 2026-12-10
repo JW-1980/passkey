@@ -8,6 +8,8 @@
         "ext-json": "*",
         "ext-openssl": "*",
         "ext-pdo": "*",
+        "psr/clock": "^1.0",
+        "symfony/clock": "^6.4|^7.0|^8.0",
         "web-auth/webauthn-lib": "^5.3"
     },
     "require-dev": {
