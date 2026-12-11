@@ -200,6 +200,7 @@ final class PasskeyRoutesTest extends TestCase
     public function test_association_files_are_not_served_without_configuration(): void
     {
         $this->getJson('/.well-known/assetlinks.json')->assertNotFound();
+        $this->getJson('/.well-known/passkey-endpoints')->assertNotFound();
         $this->getJson('/.well-known/apple-app-site-association')->assertNotFound();
         $this->postJson('/passkey/handoff/exchange', [])->assertNotFound();
     }

@@ -105,4 +105,38 @@ final class WellKnown
 
         return ['origins' => $web];
     }
+
+    /**
+     * Content of `/.well-known/passkey-endpoints` on the relying-party domain (W3C "A Well-Known URL
+     * for Passkey Endpoints"): pages where a passkey provider can send the user to create (`enroll`)
+     * or manage (`manage`) passkeys, and the accepted algorithms, most preferred first. Every member
+     * is optional; an empty object only says that the site supports passkeys.
+     *
+     * @param  list<int>  $algorithms  COSE identifiers, most preferred first
+     * @return array{enroll?: string, manage?: string, capabilities?: array{pubKeyCredParams: list<array{type: string, alg: int}>}}
+     *
+     * @throws \InvalidArgumentException for a URL that is not absolute https
+     */
+    public static function passkeyEndpoints(?string $enroll, ?string $manage, array $algorithms = []): array
+    {
+        $document = [];
+        foreach (['enroll' => $enroll, 'manage' => $manage] as $key => $url) {
+            if ($url === null || $url === '') {
+                continue;
+            }
+            $parts = parse_url($url);
+            if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ($parts['host'] ?? '') === '' || isset($parts['user']) || isset($parts['pass'])) {
+                throw new \InvalidArgumentException("passkey endpoint {$key} must be an absolute https URL");
+            }
+            $document[$key] = $url;
+        }
+        if ($algorithms !== []) {
+            $document['capabilities'] = ['pubKeyCredParams' => array_values(array_map(
+                static fn (int $alg): array => ['type' => 'public-key', 'alg' => $alg],
+                $algorithms,
+            ))];
+        }
+
+        return $document;
+    }
 }

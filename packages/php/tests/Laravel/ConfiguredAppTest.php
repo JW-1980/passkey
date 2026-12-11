@@ -35,6 +35,19 @@ final class ConfiguredAppTest extends TestCase
         $app['config']->set('passkey.apple.app_ids', ['A1B2C3D4E5.nl.example.app']);
         $app['config']->set('passkey.handoff.enabled', true);
         $app['config']->set('passkey.handoff.completer', TestHandoff::class);
+        $app['config']->set('passkey.endpoints', ['enroll' => 'https://app.example/passkeys/add', 'manage' => 'https://app.example/passkeys']);
+        $app['config']->set('passkey.algorithms', [-7, -257]);
+    }
+
+    public function test_the_passkey_endpoints_document_is_served(): void
+    {
+        $this->get('/.well-known/passkey-endpoints')->assertOk()
+            ->assertHeader('Content-Type', 'application/json')
+            ->assertExactJson([
+                'enroll' => 'https://app.example/passkeys/add',
+                'manage' => 'https://app.example/passkeys',
+                'capabilities' => ['pubKeyCredParams' => [['type' => 'public-key', 'alg' => -7], ['type' => 'public-key', 'alg' => -257]]],
+            ]);
     }
 
     public function test_the_stores_use_the_prefixed_tables(): void

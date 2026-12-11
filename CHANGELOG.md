@@ -4,6 +4,13 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ## Unreleased
 
+### Added
+
+- **`/.well-known/passkey-endpoints`** (W3C draft *A Well-Known URL for Passkey Endpoints*, item of
+  the web.dev passkey deployment checklist): `WellKnown::passkeyEndpoints()`, config
+  `passkey.endpoints.enroll`/`manage` (`PASSKEY_ENROLL_URL`, `PASSKEY_MANAGE_URL`), route and
+  `WellKnownController::passkeyEndpoints`. Served only when one URL is set; only `https` URLs.
+
 ### Fixed
 
 - **`psr/clock` and `symfony/clock` are declared** in `composer.json`. `Firebase\AdminClient` and
