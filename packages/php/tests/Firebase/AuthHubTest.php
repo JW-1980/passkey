@@ -447,6 +447,105 @@ final class AuthHubTest extends TestCase
         self::assertSame('passkey', $options['proof']['method'], 'the account has a passkey now');
     }
 
+    /** Starts an automatic passkey (conditional create) with `$token`; returns the options. */
+    private function automaticOptions(string $token): HubResponse
+    {
+        return $this->call('POST', '/passkey/register/options', ['automatic' => true], $token);
+    }
+
+    public function test_an_automatic_passkey_right_after_a_password_sign_in_needs_no_presence_or_verification(): void
+    {
+        $token = $this->idToken(['auth_time' => $this->now() - 10]);
+        $options = self::json($this->automaticOptions($token));
+        self::assertSame(['method' => 'none'], $options['proof']);
+        self::assertSame('preferred', $options['publicKey']['authenticatorSelection']['userVerification']);
+
+        // Chrome returns such a passkey with neither user presence nor user verification set.
+        $response = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, SoftPasskey::BE | SoftPasskey::BS),
+        ], $token);
+        self::assertSame(201, $response->status, $response->body);
+        self::assertSame([['added', 'firebase-uid-1', 'password-automatic']], $this->notifier->events, 'the holder is told');
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+
+        // A second automatic passkey is never offered: a password session no longer suffices once the
+        // account has a passkey.
+        self::assertSame(403, $this->automaticOptions($token)->status);
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_two_parallel_automatic_ceremonies_with_a_second_factor_leave_one_passkey(): void
+    {
+        $token = $this->idToken(['auth_time' => $this->now() - 10, 'firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
+        $first = self::json($this->automaticOptions($token));
+        $second = self::json($this->automaticOptions($token));
+        $finish = fn (array $options): HubResponse => $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, SoftPasskey::BE | SoftPasskey::BS),
+        ], $token);
+
+        self::assertSame(201, $finish($first)->status);
+        self::assertNotSame(201, $finish($second)->status, 'the account already has a passkey');
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_an_automatic_passkey_is_only_for_a_recent_password_sign_in(): void
+    {
+        $refusals = [
+            'a password sign-in of more than five minutes ago' => $this->idToken(['auth_time' => $this->now() - 301]),
+            'a passkey sign-in' => $this->multiFactorToken(),
+            'a Google sign-in' => $this->idToken(['auth_time' => $this->now(), 'firebase' => ['sign_in_provider' => 'google.com']]),
+            'a handoff of a password sign-in elsewhere' => $this->idToken([
+                'auth_time' => $this->now(), 'firebase' => ['sign_in_provider' => 'custom'],
+                'login_method' => 'handoff', 'login_via' => 'password', 'login_mfa' => false, 'login_auth_time' => $this->now(),
+            ]),
+        ];
+        foreach ($refusals as $case => $token) {
+            $response = $this->automaticOptions($token);
+            self::assertSame(403, $response->status, $case);
+            self::assertSame('reauthentication_required', self::json($response)['error']['code'], $case);
+        }
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_an_automatic_ceremony_expires_with_its_window_and_is_tied_to_its_sign_in(): void
+    {
+        $token = $this->idToken(['auth_time' => $this->now() - 290]);
+        $options = self::json($this->automaticOptions($token));
+        $credential = (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, 0);
+        // Another password sign-in of the same user does not count for this ceremony.
+        $other = $this->idToken(['auth_time' => $this->now() - 5]);
+        $response = $this->call('POST', '/passkey/register/verify', ['ceremony' => $options['ceremony'], 'credential' => $credential], $other);
+        self::assertSame(403, $response->status, 'another sign-in');
+
+        $options = self::json($this->automaticOptions($token));
+        $credential = (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, 0);
+        $this->fixture->clock->sleep(20);
+        $response = $this->call('POST', '/passkey/register/verify', ['ceremony' => $options['ceremony'], 'credential' => $credential], $token);
+        self::assertSame(403, $response->status, 'the five minutes are over');
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+        self::assertSame([], $this->notifier->events);
+    }
+
+    public function test_an_ordinary_registration_still_requires_presence_and_verification(): void
+    {
+        $token = $this->idToken();
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        self::assertSame('required', $options['publicKey']['authenticatorSelection']['userVerification']);
+        foreach (['no presence' => SoftPasskey::UV, 'no verification' => SoftPasskey::UP] as $case => $flags) {
+            $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+            $response = $this->call('POST', '/passkey/register/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, $flags),
+                'proof' => $this->proof($options),
+            ], $token);
+            self::assertSame(400, $response->status, $case);
+            self::assertSame('invalid_registration', self::json($response)['error']['code'], $case);
+        }
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
     public function test_a_fresh_sign_in_with_a_second_factor_is_reported_as_such(): void
     {
         $token = $this->idToken();

@@ -127,6 +127,46 @@ final class FirebasePasskeys
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
         $user = $this->names->user($identity, $name, $displayName);
+        return $this->beginWithProof($identity, $user, $purpose);
+    }
+
+    /**
+     * Starts an automatic passkey (WebAuthn conditional create) right after a password sign-in: the
+     * browser makes it without a prompt. Allowed only for an account without any passkey, and only within
+     * {@see self::AUTOMATIC_WINDOW_SECONDS} of a Firebase password sign-in; that sign-in is the proof, so the
+     * answer's `proof` is `{method: "none"}`. The holder is told by mail as for every new passkey.
+     *
+     * @throws FirebaseException `reauthentication_required` when the sign-in was not a recent password sign-in
+     * @throws PasskeyException `invalid_request` when the account already has a passkey
+     */
+    public function beginAutomaticRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null, ?string $purpose = null): Ceremony
+    {
+        $this->requireRegistration();
+        $this->requireRecentPassword($identity);
+        $this->requireBindingAllowed($identity);
+        if ($this->passkeys->passkeys($identity->uid) !== []) {
+            throw PasskeyException::invalidRequest('An automatic passkey is only offered to an account without passkeys.');
+        }
+        $user = $this->names->user($identity, $name, $displayName);
+
+        return $this->passkeys->beginRegistration($user, ['proof' => 'password', 'authTime' => $identity->effectiveAuthTime()], $purpose, true)
+            ->withProof(['method' => 'none']);
+    }
+
+    /** How long after a password sign-in an automatic passkey may be made (Chrome: right after the sign-in). */
+    public const AUTOMATIC_WINDOW_SECONDS = 300;
+
+    private function requireRecentPassword(FirebaseIdentity $identity): void
+    {
+        // Only a Firebase password token of this browser itself: a handoff or custom token never counts.
+        if ($identity->loginMethod() !== null || $identity->method() !== 'password'
+            || ! $identity->isRecent(self::AUTOMATIC_WINDOW_SECONDS)) {
+            throw FirebaseException::reauthenticationRequired();
+        }
+    }
+
+    private function beginWithProof(FirebaseIdentity $identity, PasskeyUser $user, ?string $purpose): Ceremony
+    {
         if ($this->passkeys->passkeys($identity->uid) !== []) {
             $confirmation = $this->passkeys->beginConfirmation($identity->uid);
             $ceremony = $this->passkeys->beginRegistration($user, [
@@ -183,7 +223,8 @@ final class FirebasePasskeys
         $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name, $authorize, $beforeStore);
         // Two parallel finishes of one session without a second factor could both have passed the
         // check; only the first passkey of such a session stays.
-        if (! $identity->isMultiFactor()) {
+        // An automatic passkey is only for an account without any passkey, also with a second factor.
+        if (! $identity->isMultiFactor() || $proven === 'password-automatic') {
             $all = $this->passkeys->passkeys($identity->uid);
             if (count($all) > 1 && $all[0]->id() !== $passkey->id()) {
                 $this->passkeys->delete($identity->uid, $passkey->id());
@@ -230,6 +271,18 @@ final class FirebasePasskeys
             return $fresh->secondFactor !== null ? 'reauthentication-mfa' : 'reauthentication';
         }
 
+        if ($demanded === 'password') {
+            // Automatic passkey: the request itself must still come from that same recent password sign-in.
+            $this->requireRecentPassword($identity);
+            if ($identity->effectiveAuthTime() !== ($context['authTime'] ?? null)) {
+                throw FirebaseException::reauthenticationRequired();
+            }
+            if ($this->passkeys->passkeys($identity->uid) !== []) {
+                throw PasskeyException::invalidRequest('An automatic passkey is only offered to an account without passkeys.');
+            }
+
+            return 'password-automatic';
+        }
         // A ceremony started without a demand (by another caller of PasskeyServer) is not accepted here.
         throw PasskeyException::ceremonyExpired();
     }

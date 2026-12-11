@@ -148,7 +148,12 @@ final class AuthHub
                     }
                     [$accountName, $displayName] = self::accountName(self::body($request));
 
-                    return HubResponse::json($this->passkeys->beginRegistration($identity, $accountName, $displayName, self::purpose(self::body($request)))->toArray());
+                    // `automatic: true`: WebAuthn conditional create right after a password sign-in.
+                    $start = (self::body($request)['automatic'] ?? false) === true
+                        ? $this->passkeys->beginAutomaticRegistration(...)
+                        : $this->passkeys->beginRegistration(...);
+
+                    return HubResponse::json($start($identity, $accountName, $displayName, self::purpose(self::body($request)))->toArray());
                 case 'register/verify':
                     $identity = $this->identity($request);
                     if ($limited = $this->accountLimited($identity, 'register')) {

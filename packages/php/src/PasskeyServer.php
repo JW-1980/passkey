@@ -151,8 +151,14 @@ final class PasskeyServer
      *                                          check of {@see finishRegistration()}, for example which
      *                                          proof the caller demands. Never sent to the client.
      * @param  string|null  $purpose  What the passkey is for (L19): each purpose gets its own `user.id`.
+     * @param  bool  $automatic  Conditional create (WebAuthn `mediation: "conditional"`): the browser makes the
+     *                           passkey without a prompt right after a password sign-in. Such a response may
+     *                           carry neither user presence nor user verification, so the options ask for
+     *                           `userVerification: "preferred"` and {@see finishRegistration()} skips both
+     *                           checks for this ceremony only. The caller must demand its own proof (the
+     *                           recent password sign-in) through `$context`.
      */
-    public function beginRegistration(PasskeyUser $user, array $context = [], ?string $purpose = null): Ceremony
+    public function beginRegistration(PasskeyUser $user, array $context = [], ?string $purpose = null, bool $automatic = false): Ceremony
     {
         $this->requireRegistration();
         $all = $this->credentials->forUser($user->id);
@@ -175,6 +181,7 @@ final class PasskeyServer
             'displayName' => $user->displayName,
             'startedAt' => $this->clock->now()->getTimestamp(),
             'context' => $context,
+            'automatic' => $automatic,
         ]);
 
         return new Ceremony($id, [
@@ -185,7 +192,7 @@ final class PasskeyServer
             'timeout' => $this->ceremonyTtlSeconds * 1000,
             // The authenticator refuses to create a second passkey for the same account.
             'excludeCredentials' => array_map(self::descriptor(...), $existing),
-            'authenticatorSelection' => ['residentKey' => 'required', 'requireResidentKey' => true, 'userVerification' => 'required'],
+            'authenticatorSelection' => ['residentKey' => 'required', 'requireResidentKey' => true, 'userVerification' => $automatic ? 'preferred' : 'required'],
             'attestation' => 'none',
             'extensions' => ['credProps' => true],
         ]);
@@ -215,6 +222,7 @@ final class PasskeyServer
         if (! hash_equals((string) ($state['userId'] ?? ''), $user->id)) {
             throw PasskeyException::ceremonyExpired();
         }
+        $automatic = ($state['automatic'] ?? false) === true;
         if ($authorize !== null) {
             $context = is_array($state['context'] ?? null) ? $state['context'] : [];
             /** @var array<string, mixed> $context */
@@ -234,14 +242,20 @@ final class PasskeyServer
                 array_map(static fn (int $alg): PublicKeyCredentialParameters => PublicKeyCredentialParameters::createPk($alg), $this->algorithms->identifiers()),
                 AuthenticatorSelectionCriteria::create(
                     null,
-                    AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_REQUIRED,
+                    $automatic ? AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED : AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_REQUIRED,
                     AuthenticatorSelectionCriteria::RESIDENT_KEY_REQUIREMENT_REQUIRED,
                 ),
                 PublicKeyCredentialCreationOptions::ATTESTATION_CONVEYANCE_PREFERENCE_NONE,
                 [],
                 max(1, $this->ceremonyTtlSeconds * 1000),
             );
-            $record = (new AuthenticatorAttestationResponseValidator($this->steps()->creationCeremony()))
+            // Conditional create: user presence is not checked (the library skips it for this mediation),
+            // and user verification is only "preferred" above. Every later sign-in still requires it.
+            $steps = $automatic ? $this->steps()->conditionalCreateCeremony() : $this->steps()->creationCeremony();
+            if ($automatic) {
+                $options->mediation = PublicKeyCredentialCreationOptions::MEDIATION_CONDITIONAL;
+            }
+            $record = (new AuthenticatorAttestationResponseValidator($steps))
                 ->check($response, $options, $this->relyingParty->id);
             // The library already refuses an algorithm that is not in the options; checked again here
             // so that a change in the library can never store a passkey outside the policy.

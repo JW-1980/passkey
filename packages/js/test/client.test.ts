@@ -153,6 +153,107 @@ describe('register', () => {
   });
 });
 
+describe('registerAutomatically (conditional create)', () => {
+  const CREATION_RP = { ...CREATION, rp: { id: 'app.example', name: 'App' } };
+
+  it('asks the server for an automatic ceremony and creates without a prompt', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: CREATION_RP, proof: { method: 'none' } }), json({ passkey: SUMMARY }, 201)]);
+    const created: unknown[] = [];
+    const authenticator = fakeAuthenticator({
+      supportsAutomatic: async () => true,
+      create: async (options, createOptions) => {
+        created.push([options, createOptions]);
+        return ATTESTATION;
+      },
+    });
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch });
+
+    await expect(client.registerAutomatically()).resolves.toEqual({ status: 'created', passkey: SUMMARY });
+    expect(calls[0]?.body).toEqual({ automatic: true });
+    expect(created).toEqual([[CREATION_RP, { automatic: true }]]);
+    expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ATTESTATION });
+  });
+
+  it.each<[string, Partial<Authenticator>]>([
+    ['without the capability', { supportsAutomatic: async () => false }],
+    ['on a platform that does not know it', {}],
+    ['without passkey support', { isSupported: async () => false, supportsAutomatic: async () => true }],
+  ])('is unsupported %s and never calls the server', async (_case, overrides) => {
+    const { fetch, calls } = fakeFetch([]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(overrides), fetch });
+    await expect(client.registerAutomatically()).resolves.toEqual({ status: 'unsupported' });
+    expect(calls).toEqual([]);
+  });
+
+  it('is quietly declined when the password manager creates nothing', async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: CREATION_RP, proof: { method: 'none' } })]);
+    const authenticator = fakeAuthenticator({
+      supportsAutomatic: async () => true,
+      create: async () => {
+        throw new PasskeyError('cancelled', 'no');
+      },
+    });
+    await expect(createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch }).registerAutomatically()).resolves.toEqual({ status: 'declined' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('rejects other failures and tells the password manager about a passkey the server refused', async () => {
+    const { fetch } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: CREATION_RP, proof: { method: 'none' } }),
+      json({ error: { code: 'invalid_registration', message: 'x' } }, 400),
+    ]);
+    const signals: unknown[] = [];
+    const authenticator = fakeAuthenticator({
+      supportsAutomatic: async () => true,
+      signalUnknownCredential: async (signal) => {
+        signals.push(signal);
+        return true;
+      },
+    });
+    await expect(createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch }).registerAutomatically()).rejects.toMatchObject({
+      code: 'server',
+      serverCode: 'invalid_registration',
+    });
+    expect(signals).toEqual([{ rpId: 'app.example', credentialId: ATTESTATION.id }]);
+  });
+
+  it('keeps the passkey at the password manager when the server may have stored it (5xx)', async () => {
+    const { fetch } = fakeFetch([
+      json({ ceremony: 'cer-1', publicKey: CREATION_RP, proof: { method: 'none' } }),
+      new Response('<html>Bad gateway</html>', { status: 502 }),
+    ]);
+    const signals: unknown[] = [];
+    const authenticator = fakeAuthenticator({
+      supportsAutomatic: async () => true,
+      signalUnknownCredential: async (signal) => {
+        signals.push(signal);
+        return true;
+      },
+    });
+    await expect(createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch }).registerAutomatically()).rejects.toMatchObject({ status: 502 });
+    expect(signals).toEqual([]);
+  });
+
+  it.each([
+    [403, 'reauthentication_required'],
+    [403, 'second_factor_required'],
+    [422, 'invalid_request'],
+  ])('is quietly declined when the account does not qualify (%i %s)', async (status, code) => {
+    const { fetch, calls } = fakeFetch([json({ error: { code, message: 'x' } }, status)]);
+    const created: unknown[] = [];
+    const authenticator = fakeAuthenticator({
+      supportsAutomatic: async () => true,
+      create: async () => {
+        created.push(1);
+        return ATTESTATION;
+      },
+    });
+    await expect(createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch }).registerAutomatically()).resolves.toEqual({ status: 'declined' });
+    expect(calls).toHaveLength(1);
+    expect(created).toEqual([]);
+  });
+});
+
 describe('signIn', () => {
   it('returns the server answer of a verified sign-in untouched', async () => {
     const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-2', publicKey: REQUEST }), json({ next: 'second_factor' })]);

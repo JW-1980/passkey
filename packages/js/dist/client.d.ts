@@ -84,6 +84,17 @@ export interface ListInput {
     /** Only the passkeys of this purpose (L19); without it every passkey of the account. */
     purpose?: string;
 }
+/** {@link PasskeyClient.registerAutomatically}: the same fields as {@link RegisterInput}, without a proof. */
+export type AutomaticRegisterInput = Pick<RegisterInput, 'name' | 'user' | 'purpose'>;
+/** How an automatic passkey ended; only `created` stored anything. */
+export type AutomaticRegisterOutcome = {
+    status: 'created';
+    passkey: PasskeySummary;
+} | {
+    status: 'declined';
+} | {
+    status: 'unsupported';
+};
 export interface PasskeyClient {
     isSupported(): Promise<boolean>;
     supportsAutofill(): Promise<boolean>;
@@ -93,6 +104,15 @@ export interface PasskeyClient {
      * again through `reauthenticate`, before the new passkey is created.
      */
     register(input?: RegisterInput): Promise<PasskeySummary>;
+    /**
+     * Automatic passkey (WebAuthn conditional create): call right after a successful password sign-in.
+     * The browser's password manager may create a passkey without any prompt; the server allows it only
+     * for an account without a passkey, shortly after a password sign-in (the Firebase hub). Quiet by
+     * design: resolves with `unsupported` (the browser cannot do it), `declined` (the account does not qualify, or the password manager did
+     * not create one, which is the usual outcome) or `created` with the new passkey; only a failure the
+     * app should know about rejects. Show the person a short notice after `created`.
+     */
+    registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
     /**
      * Signs in with a passkey. Resolves with the server's own answer to a successful sign-in (what
      * that holds is the app's choice: a redirect, a token, a next step such as a second factor).

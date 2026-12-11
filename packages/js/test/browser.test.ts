@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cancelCeremony = vi.fn();
 const startAuthentication = vi.fn();
+const startRegistration = vi.fn();
 
 vi.mock('@simplewebauthn/browser', () => {
   class WebAuthnError extends Error {
@@ -11,7 +12,7 @@ vi.mock('@simplewebauthn/browser', () => {
     browserSupportsWebAuthn: () => true,
     browserSupportsWebAuthnAutofill: async () => true,
     startAuthentication,
-    startRegistration: vi.fn(),
+    startRegistration,
     WebAuthnAbortService: { cancelCeremony },
     WebAuthnError,
   };
@@ -55,5 +56,33 @@ describe('browserAuthenticator.get with a signal (L17)', () => {
     await browserAuthenticator().get(OPTIONS, { autofill: true, signal: controller.signal });
     controller.abort();
     expect(cancelCeremony).not.toHaveBeenCalled();
+  });
+});
+
+describe('browserAuthenticator automatic create (conditional create)', () => {
+  it('passes useAutoRegister only for an automatic create', async () => {
+    startRegistration.mockReset();
+    startRegistration.mockResolvedValue({ id: 'x' });
+    const options = { challenge: 'Y2hhbGxlbmdl' } as never;
+    await browserAuthenticator().create(options);
+    await browserAuthenticator().create(options, { automatic: true });
+    expect(startRegistration.mock.calls.map((c) => c[0].useAutoRegister)).toEqual([false, true]);
+  });
+
+  it('reads the conditionalCreate client capability and is false without it', async () => {
+    const pkc = globalThis as { PublicKeyCredential?: unknown };
+    const vorige = pkc.PublicKeyCredential;
+    try {
+      pkc.PublicKeyCredential = undefined;
+      await expect(browserAuthenticator().supportsAutomatic!()).resolves.toBe(false);
+      pkc.PublicKeyCredential = { getClientCapabilities: async () => ({ conditionalCreate: true }) };
+      await expect(browserAuthenticator().supportsAutomatic!()).resolves.toBe(true);
+      pkc.PublicKeyCredential = { getClientCapabilities: async () => ({ conditionalGet: true }) };
+      await expect(browserAuthenticator().supportsAutomatic!()).resolves.toBe(false);
+      pkc.PublicKeyCredential = { getClientCapabilities: async () => { throw new Error('x'); } };
+      await expect(browserAuthenticator().supportsAutomatic!()).resolves.toBe(false);
+    } finally {
+      pkc.PublicKeyCredential = vorige;
+    }
   });
 });

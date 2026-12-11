@@ -71,10 +71,25 @@ export function browserAuthenticator() {
     return {
         isSupported: async () => browserSupportsWebAuthn(),
         supportsAutofill: () => browserSupportsWebAuthnAutofill(),
-        async create(options) {
+        async supportsAutomatic() {
+            // WebAuthn Level 3 client capabilities; absent in older browsers, which then cannot do it.
+            const pkc = globalThis
+                .PublicKeyCredential;
+            if (typeof pkc?.getClientCapabilities !== 'function') {
+                return false;
+            }
+            try {
+                return (await pkc.getClientCapabilities())?.conditionalCreate === true;
+            }
+            catch {
+                return false;
+            }
+        },
+        async create(options, createOptions = {}) {
             try {
                 return (await startRegistration({
                     optionsJSON: options,
+                    useAutoRegister: createOptions.automatic === true,
                 }));
             }
             catch (error) {

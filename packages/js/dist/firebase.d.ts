@@ -1,4 +1,4 @@
-import { type AutofillOptions, type AutofillOutcome, type HandoffRequest, type ListInput, type ReconfirmInput, type RegisterInput } from './client.js';
+import { type AutofillOptions, type AutofillOutcome, type AutomaticRegisterInput, type AutomaticRegisterOutcome, type HandoffRequest, type ListInput, type ReconfirmInput, type RegisterInput } from './client.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 /** The part of a Firebase `User` this module uses (structural, so the SDK is not bundled here). */
 export interface FirebaseUserLike {
@@ -49,6 +49,12 @@ export interface FirebasePasskeys<C> {
      * {@link isReauthenticationRequired} is true.
      */
     register(input?: RegisterInput): Promise<PasskeySummary>;
+    /**
+     * Automatic passkey right after a Firebase **password** sign-in (WebAuthn conditional create), see
+     * `PasskeyClient.registerAutomatically`. The hub allows it within five minutes of that sign-in and
+     * only for a user without a passkey; it mails the holder as for every new passkey.
+     */
+    registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
     list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
