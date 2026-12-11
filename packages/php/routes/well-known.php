@@ -14,3 +14,6 @@ if (config('passkey.apple.app_ids') !== []) {
 if (config('passkey.relying_party.related_origins') !== []) {
     Route::get('.well-known/webauthn', [WellKnownController::class, 'relatedOrigins'])->name('passkey.related-origins');
 }
+if (filled(config('passkey.endpoints.enroll')) || filled(config('passkey.endpoints.manage'))) {
+    Route::get('.well-known/passkey-endpoints', [WellKnownController::class, 'passkeyEndpoints'])->name('passkey.endpoints');
+}

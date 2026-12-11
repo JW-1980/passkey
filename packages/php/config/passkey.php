@@ -141,6 +141,15 @@ return [
     ],
 
     /*
+    | /.well-known/passkey-endpoints (W3C): the pages where a password manager can send the user to
+    | create or manage a passkey. Served when one of the two is set; absolute https URLs.
+    */
+    'endpoints' => [
+        'enroll' => env('PASSKEY_ENROLL_URL'),
+        'manage' => env('PASSKEY_MANAGE_URL'),
+    ],
+
+    /*
     | Desktop sign-in through the system browser. Needs a `completer` (a class implementing
     | Jw1980\Passkey\Laravel\Contracts\CompletesHandoff) that issues the desktop app's session.
     | In Firebase mode no completer is needed (the answer is a Firebase custom token), but `enabled`

@@ -335,6 +335,18 @@ sign-in or recovery method remains. After a registration whose summary says `syn
 adding a second passkey or a recovery method. Map `aaguid` to a provider name with a list you keep
 current.
 
+### Passkey endpoints for password managers
+
+Set `PASSKEY_ENROLL_URL` (page that adds a passkey) and/or `PASSKEY_MANAGE_URL` (passkey management
+page), absolute `https` URLs. The Laravel bridge then serves `/.well-known/passkey-endpoints` on the
+relying-party domain with those pages and the configured algorithms as `capabilities`, as described
+in the W3C draft *A Well-Known URL for Passkey Endpoints*
+(<https://w3c.github.io/webappsec-passkey-endpoints/>). Password managers use it to send the user
+straight to the right page. The route is served with the other `/.well-known` routes, so only when
+`passkey.routes.enabled` is on; an application that keeps the routes off registers
+`GET /.well-known/passkey-endpoints` itself to `WellKnownController::passkeyEndpoints`. Without
+Laravel: `WellKnown::passkeyEndpoints()`. Return it without a redirect, as `application/json`.
+
 ## 4. Android
 
 **Server.** Set `PASSKEY_ANDROID_PACKAGE` and `PASSKEY_ANDROID_FINGERPRINTS` (the SHA-256

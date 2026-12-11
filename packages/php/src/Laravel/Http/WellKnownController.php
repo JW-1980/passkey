@@ -29,4 +29,15 @@ final class WellKnownController
     {
         return new JsonResponse(WellKnown::relatedOrigins($relyingParty));
     }
+
+    public function passkeyEndpoints(): JsonResponse
+    {
+        $string = static fn (mixed $v): ?string => is_string($v) && $v !== '' ? $v : null;
+
+        return new JsonResponse(WellKnown::passkeyEndpoints(
+            $string(config('passkey.endpoints.enroll')),
+            $string(config('passkey.endpoints.manage')),
+            array_values(array_map('intval', (array) config('passkey.algorithms', []))),
+        ));
+    }
 }
