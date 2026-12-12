@@ -76,7 +76,14 @@ export interface Authenticator {
   isSupported(): Promise<boolean>;
   /** Whether `get` with `autofill: true` can work here. */
   supportsAutofill(): Promise<boolean>;
-  create(options: CreationOptionsJSON): Promise<RegistrationResponseJSON>;
+  /**
+   * Creates a passkey. With `automatic: true` the platform may create it without a prompt (WebAuthn
+   * conditional create, `mediation: "conditional"`), only right after the person signed in with a
+   * password the password manager saved.
+   */
+  create(options: CreationOptionsJSON, createOptions?: { automatic?: boolean }): Promise<RegistrationResponseJSON>;
+  /** Whether `create` with `automatic: true` can work here (`getClientCapabilities().conditionalCreate`). Optional. */
+  supportsAutomatic?(): Promise<boolean>;
   get(options: RequestOptionsJSON, getOptions?: GetOptions): Promise<AuthenticationResponseJSON>;
   /**
    * WebAuthn's Signal API (Level 3 §5.1.10), optional. Each resolves with whether the platform took

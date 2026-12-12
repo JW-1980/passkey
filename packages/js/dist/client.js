@@ -214,6 +214,58 @@ export function createPasskeyClient(options) {
             }
             return summary(await call('POST', '/register/verify', body));
         },
+        async registerAutomatically(input = {}) {
+            if (!(await authenticator.isSupported()) || authenticator.supportsAutomatic === undefined || !(await authenticator.supportsAutomatic())) {
+                return { status: 'unsupported' };
+            }
+            const optionsBody = { automatic: true };
+            if (input.user !== undefined) {
+                optionsBody.user = input.user;
+            }
+            if (input.purpose !== undefined) {
+                optionsBody.purpose = input.purpose;
+            }
+            let started;
+            try {
+                started = await call('POST', '/register/options', optionsBody);
+            }
+            catch (error) {
+                // The account does not qualify (already has a passkey, no recent password sign-in): quiet.
+                if (error instanceof PasskeyError && error.status !== undefined && [403, 422].includes(error.status)) {
+                    return { status: 'declined' };
+                }
+                throw error;
+            }
+            const start = ceremonyStart(started);
+            let credential;
+            try {
+                credential = await authenticator.create(start.publicKey, { automatic: true });
+            }
+            catch (error) {
+                // The password manager chose not to create one (or the person had no saved password): quiet.
+                if (error instanceof PasskeyError && ['cancelled', 'unsupported', 'already_registered'].includes(error.code)) {
+                    return { status: 'declined' };
+                }
+                throw error;
+            }
+            const body = { ceremony: start.ceremony, credential };
+            if (input.name !== undefined) {
+                body.name = input.name;
+            }
+            try {
+                return { status: 'created', passkey: summary(await call('POST', '/register/verify', body)) };
+            }
+            catch (error) {
+                // The password manager holds a passkey the server refused: tell it to drop it (Chrome guidance).
+                // Only for a definite refusal (4xx): after a timeout or 5xx the server may have stored it.
+                const rpId = start.publicKey.rp.id;
+                const refused = error instanceof PasskeyError && error.status !== undefined && error.status >= 400 && error.status < 500;
+                if (refused && typeof rpId === 'string') {
+                    await authenticator.signalUnknownCredential?.({ rpId, credentialId: credential.id }).catch(() => false);
+                }
+                throw error;
+            }
+        },
         async signIn(getOptions = {}) {
             await requireSupport();
             const start = ceremonyStart(await call('POST', '/login/options', undefined, true));

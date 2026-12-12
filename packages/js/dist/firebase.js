@@ -89,6 +89,10 @@ export function createFirebasePasskeys(options) {
             requireUser();
             return client.register(input);
         },
+        async registerAutomatically(input = {}) {
+            requireUser();
+            return client.registerAutomatically(input);
+        },
         async list(input = {}) {
             requireUser();
             return client.list(input);

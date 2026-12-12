@@ -10,6 +10,15 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
   the web.dev passkey deployment checklist): `WellKnown::passkeyEndpoints()`, config
   `passkey.endpoints.enroll`/`manage` (`PASSKEY_ENROLL_URL`, `PASSKEY_MANAGE_URL`), route and
   `WellKnownController::passkeyEndpoints`. Served only when one URL is set; only `https` URLs.
+- **Automatic passkeys (WebAuthn conditional create)**, Firebase hub only. JS:
+  `registerAutomatically()` on the client and the Firebase wrapper, `Authenticator.supportsAutomatic()`
+  (`PublicKeyCredential.getClientCapabilities().conditionalCreate`) and `create(options, {automatic})`
+  (SimpleWebAuthn `useAutoRegister`). Hub: `register/options` with `{"automatic": true}` →
+  `FirebasePasskeys::beginAutomaticRegistration()`, proof `{method: "none"}`. Allowed only for an
+  account without a passkey, within 300 s of a Firebase password sign-in, finished by that same
+  sign-in; only that ceremony skips the user-presence check (`conditionalCreateCeremony()`) and asks
+  `userVerification: "preferred"`, as Chrome's guidance requires. Notified as `password-automatic`.
+  Needs `web-auth/webauthn-lib` 5.3.18 or later (the locked version).
 
 ### Fixed
 

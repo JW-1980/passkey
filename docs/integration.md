@@ -335,6 +335,30 @@ sign-in or recovery method remains. After a registration whose summary says `syn
 adding a second passkey or a recovery method. Map `aaguid` to a provider name with a list you keep
 current.
 
+### Automatic passkeys after a password sign-in
+
+Chrome and other password managers can create a passkey **without a prompt** right after the person
+signed in with a password they saved (WebAuthn *conditional create*; [Chrome's
+guide](https://developer.chrome.com/docs/identity/webauthn-conditional-create)). With the Firebase hub:
+
+```ts
+await signInWithEmailAndPassword(auth, email, password);
+const outcome = await passkeys.registerAutomatically();
+if (outcome.status === 'created') showNotice('A passkey was saved. Next time you can sign in with it.');
+// 'declined' and 'unsupported' are the usual, quiet outcomes.
+```
+
+The hub allows it only for an account without a passkey and within five minutes of the password
+sign-in, and mails the holder as for every new passkey. Such a passkey arrives without user presence
+or verification; only this ceremony accepts that, and every sign-in with it still requires user
+verification. Only a Firebase password token of the browser itself qualifies (not a desktop handoff
+token). An account that does not qualify also ends as `declined`. Not available on the session
+(non-Firebase) routes.
+
+Security note: anyone holding a fresh ID token of a password sign-in can add such a passkey without
+knowing the password again. After a suspected account compromise, revoke the sessions **and** remove
+the account's passkeys; a passkey outlives a password change.
+
 ### Passkey endpoints for password managers
 
 Set `PASSKEY_ENROLL_URL` (page that adds a passkey) and/or `PASSKEY_MANAGE_URL` (passkey management

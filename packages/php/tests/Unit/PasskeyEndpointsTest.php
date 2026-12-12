@@ -6,6 +6,7 @@ namespace Jw1980\Passkey\Tests\Unit;
 
 use InvalidArgumentException;
 use Jw1980\Passkey\WellKnown;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class PasskeyEndpointsTest extends TestCase
@@ -37,7 +38,7 @@ final class PasskeyEndpointsTest extends TestCase
         yield 'credentials' => ['https://u:p@app.example/m'];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('badUrls')]
+    #[DataProvider('badUrls')]
     public function test_refuses_a_url_that_is_not_absolute_https(string $url): void
     {
         $this->expectException(InvalidArgumentException::class);

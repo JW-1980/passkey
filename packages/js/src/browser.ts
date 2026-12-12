@@ -94,10 +94,24 @@ export function browserAuthenticator(): Authenticator {
   return {
     isSupported: async () => browserSupportsWebAuthn(),
     supportsAutofill: () => browserSupportsWebAuthnAutofill(),
-    async create(options) {
+    async supportsAutomatic() {
+      // WebAuthn Level 3 client capabilities; absent in older browsers, which then cannot do it.
+      const pkc = (globalThis as { PublicKeyCredential?: { getClientCapabilities?: () => Promise<Record<string, unknown>> } })
+        .PublicKeyCredential;
+      if (typeof pkc?.getClientCapabilities !== 'function') {
+        return false;
+      }
+      try {
+        return (await pkc.getClientCapabilities())?.conditionalCreate === true;
+      } catch {
+        return false;
+      }
+    },
+    async create(options, createOptions = {}) {
       try {
         return (await startRegistration({
           optionsJSON: options as unknown as Parameters<typeof startRegistration>[0]['optionsJSON'],
+          useAutoRegister: createOptions.automatic === true,
         })) as unknown as Awaited<ReturnType<Authenticator['create']>>;
       } catch (error) {
         throw fromBrowserError(error);

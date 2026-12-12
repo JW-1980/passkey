@@ -8,7 +8,7 @@ use Jw1980\Passkey\StoredPasskey;
 
 /**
  * A passkey was added to an account. `proof` says how the person proved themselves first in
- * Firebase mode (`passkey`, `reauthentication`, `reauthentication-mfa`); null on the session routes,
+ * Firebase mode (`passkey`, `reauthentication`, `reauthentication-mfa`, `password-automatic`); null on the session routes,
  * where the application's own middleware decides that.
  */
 final class PasskeyRegistered

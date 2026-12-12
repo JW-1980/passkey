@@ -93,6 +93,15 @@ export interface ListInput {
   purpose?: string;
 }
 
+/** {@link PasskeyClient.registerAutomatically}: the same fields as {@link RegisterInput}, without a proof. */
+export type AutomaticRegisterInput = Pick<RegisterInput, 'name' | 'user' | 'purpose'>;
+
+/** How an automatic passkey ended; only `created` stored anything. */
+export type AutomaticRegisterOutcome =
+  | { status: 'created'; passkey: PasskeySummary }
+  | { status: 'declined' }
+  | { status: 'unsupported' };
+
 export interface PasskeyClient {
   isSupported(): Promise<boolean>;
   supportsAutofill(): Promise<boolean>;
@@ -102,6 +111,15 @@ export interface PasskeyClient {
    * again through `reauthenticate`, before the new passkey is created.
    */
   register(input?: RegisterInput): Promise<PasskeySummary>;
+  /**
+   * Automatic passkey (WebAuthn conditional create): call right after a successful password sign-in.
+   * The browser's password manager may create a passkey without any prompt; the server allows it only
+   * for an account without a passkey, shortly after a password sign-in (the Firebase hub). Quiet by
+   * design: resolves with `unsupported` (the browser cannot do it), `declined` (the account does not qualify, or the password manager did
+   * not create one, which is the usual outcome) or `created` with the new passkey; only a failure the
+   * app should know about rejects. Show the person a short notice after `created`.
+   */
+  registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
   /**
    * Signs in with a passkey. Resolves with the server's own answer to a successful sign-in (what
    * that holds is the app's choice: a redirect, a token, a next step such as a second factor).
@@ -384,6 +402,56 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
         body.proof = proof;
       }
       return summary(await call('POST', '/register/verify', body));
+    },
+
+    async registerAutomatically(input = {}) {
+      if (!(await authenticator.isSupported()) || authenticator.supportsAutomatic === undefined || !(await authenticator.supportsAutomatic())) {
+        return { status: 'unsupported' as const };
+      }
+      const optionsBody: Record<string, unknown> = { automatic: true };
+      if (input.user !== undefined) {
+        optionsBody.user = input.user;
+      }
+      if (input.purpose !== undefined) {
+        optionsBody.purpose = input.purpose;
+      }
+      let started: unknown;
+      try {
+        started = await call('POST', '/register/options', optionsBody);
+      } catch (error) {
+        // The account does not qualify (already has a passkey, no recent password sign-in): quiet.
+        if (error instanceof PasskeyError && error.status !== undefined && [403, 422].includes(error.status)) {
+          return { status: 'declined' as const };
+        }
+        throw error;
+      }
+      const start = ceremonyStart<CreationOptionsJSON>(started);
+      let credential: RegistrationResponseJSON;
+      try {
+        credential = await authenticator.create(start.publicKey, { automatic: true });
+      } catch (error) {
+        // The password manager chose not to create one (or the person had no saved password): quiet.
+        if (error instanceof PasskeyError && ['cancelled', 'unsupported', 'already_registered'].includes(error.code)) {
+          return { status: 'declined' as const };
+        }
+        throw error;
+      }
+      const body: Record<string, unknown> = { ceremony: start.ceremony, credential };
+      if (input.name !== undefined) {
+        body.name = input.name;
+      }
+      try {
+        return { status: 'created' as const, passkey: summary(await call('POST', '/register/verify', body)) };
+      } catch (error) {
+        // The password manager holds a passkey the server refused: tell it to drop it (Chrome guidance).
+        // Only for a definite refusal (4xx): after a timeout or 5xx the server may have stored it.
+        const rpId = start.publicKey.rp.id;
+        const refused = error instanceof PasskeyError && error.status !== undefined && error.status >= 400 && error.status < 500;
+        if (refused && typeof rpId === 'string') {
+          await authenticator.signalUnknownCredential?.({ rpId, credentialId: credential.id }).catch(() => false);
+        }
+        throw error;
+      }
     },
 
     async signIn<T = unknown>(getOptions: GetOptions = {}) {

@@ -2,6 +2,8 @@ export { createPasskeyClient, laravelCsrfHeaders } from './client.js';
 export type {
   AutofillOptions,
   AutofillOutcome,
+  AutomaticRegisterInput,
+  AutomaticRegisterOutcome,
   HandoffRequest,
   ListInput,
   PasskeyClient,
