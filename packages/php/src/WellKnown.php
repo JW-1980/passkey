@@ -115,7 +115,7 @@ final class WellKnown
      * @param  list<int>  $algorithms  COSE identifiers, most preferred first
      * @return array{enroll?: string, manage?: string, capabilities?: array{pubKeyCredParams: list<array{type: string, alg: int}>}}
      *
-     * @throws \InvalidArgumentException for a URL that is not absolute https
+     * @throws InvalidArgumentException for a URL that is not absolute https
      */
     public static function passkeyEndpoints(?string $enroll, ?string $manage, array $algorithms = []): array
     {
@@ -126,7 +126,7 @@ final class WellKnown
             }
             $parts = parse_url($url);
             if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ($parts['host'] ?? '') === '' || isset($parts['user']) || isset($parts['pass'])) {
-                throw new \InvalidArgumentException("passkey endpoint {$key} must be an absolute https URL");
+                throw new InvalidArgumentException("passkey endpoint {$key} must be an absolute https URL");
             }
             $document[$key] = $url;
         }

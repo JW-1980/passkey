@@ -127,6 +127,7 @@ final class FirebasePasskeys
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
         $user = $this->names->user($identity, $name, $displayName);
+
         return $this->beginWithProof($identity, $user, $purpose);
     }
 
