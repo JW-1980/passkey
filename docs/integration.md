@@ -357,7 +357,9 @@ token). An account that does not qualify also ends as `declined`.
 
 On the session routes the same `registerAutomatically()` works when you set
 `PASSKEY_AUTOMATIC_REGISTRATION=true` (`passkey.registration.automatic`) **and** bind the proof;
-otherwise it ends as `declined`:
+otherwise it ends as `declined`. A refusal at `register/verify` (the sign-in is no longer recent
+enough, or the account got another passkey meanwhile) throws a `PasskeyError` from
+`registerAutomatically()`; treat 403 and 422 there as silently as `declined`:
 
 ```php
 $this->app->bind(\Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey::class, FreshPasswordSignIn::class);

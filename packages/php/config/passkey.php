@@ -55,7 +55,8 @@ return [
         | notifier is told before the new passkey is stored. When it fails (mail server down), true
         | (default) refuses the registration with 503 `unavailable` and stores nothing; false
         | stores the passkey and logs the failure (class name only). Without a bound notifier this
-        | setting does nothing: PasskeyRegistered is dispatched after storing.
+        | setting does nothing: PasskeyRegistered is dispatched after storing. An automatic passkey
+        | (below) ignores it: it needs a bound notifier and a failing one always blocks.
         */
         'notifier_failure_blocks' => true,
         /*
@@ -63,6 +64,7 @@ return [
         | (WebAuthn conditional create) right after a password sign-in. Needs an implementation of
         | Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey bound in the container, which
         | says whether the sign-in was recent enough; without one, or with false, the answer is 403.
+        | Also needs a bound PasskeyNotifier (403 without).
         | Only an account without a passkey qualifies. The Firebase hub has its own rule.
         */
         'automatic' => env('PASSKEY_AUTOMATIC_REGISTRATION', false),

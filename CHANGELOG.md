@@ -35,7 +35,9 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 ### Changed
 
 - **Warning, `PasskeyServer::finishRegistration()`**: an automatic ceremony
-  (`beginRegistration(automatic: true)`) is refused without an `$authorize` check.
+  (`beginRegistration(automatic: true)`) is refused without an `$authorize` check. An existing
+  `$authorize` closure that takes only two arguments does not see the third: check it if you do not
+  want to allow automatic passkeys.
 - **Warning, session routes**: `register/options` with `user` or `purpose` now answers `422`
   `invalid_request` (they were ignored).
 - **Parallel automatic registrations** (Firebase hub and session routes) remove their own passkey
