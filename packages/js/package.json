@@ -23,6 +23,10 @@
       "types": "./dist/handoff.d.ts",
       "default": "./dist/handoff.js"
     },
+    "./web-handoff": {
+      "types": "./dist/web-handoff.d.ts",
+      "default": "./dist/web-handoff.js"
+    },
     "./firebase": {
       "types": "./dist/firebase.d.ts",
       "default": "./dist/firebase.js"

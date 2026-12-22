@@ -16,6 +16,7 @@ final class SwitchesTest extends TestCase
 {
     private const KEYS = [
         'passkey.registration.enabled' => true,
+        'passkey.registration.notifier_failure_blocks' => true,
         'passkey.handoff.enabled' => false,
         'passkey.firebase.enabled' => false,
         'passkey.firebase.account_name.email' => true,

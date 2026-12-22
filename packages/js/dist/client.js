@@ -1,4 +1,22 @@
 import { PasskeyError } from './errors.js';
+/** `https://…?code=…&state=<state>` without user info or fragment. */
+function isWebReturn(redirect, state) {
+    let url;
+    try {
+        url = new URL(redirect);
+    }
+    catch {
+        return false;
+    }
+    const states = url.searchParams.getAll('state');
+    return (redirect.startsWith('https://') &&
+        url.username === '' &&
+        url.password === '' &&
+        url.hash === '' &&
+        url.searchParams.getAll('code').length === 1 &&
+        states.length === 1 &&
+        states[0] === state);
+}
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -360,8 +378,12 @@ export function createPasskeyClient(options) {
             const payload = await call('POST', '/handoff/authorize', request);
             const redirect = isRecord(payload) ? payload.redirect : undefined;
             // The server builds the loopback URL itself; anything else is refused here as well, so a
-            // tampered answer can never send the code to another host.
-            if (typeof redirect === 'string' && redirect.startsWith(`http://127.0.0.1:${request.port}/`)) {
+            // tampered answer can never send the code to another host. A web client's address is only
+            // known to the server: there the answer must be `https` and carry this request's `state`.
+            if (typeof redirect === 'string' &&
+                (request.client === undefined
+                    ? redirect.startsWith(`http://127.0.0.1:${request.port}/`)
+                    : isWebReturn(redirect, request.state))) {
                 return redirect;
             }
             throw new PasskeyError('invalid_response', 'The server sent a handoff address this client refuses.');

@@ -6,8 +6,10 @@ namespace Jw1980\Passkey\Tests\Laravel;
 
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 use Jw1980\Passkey\Handoff\HandoffGrant;
 use Jw1980\Passkey\Laravel\Contracts\CompletesHandoff;
+use Jw1980\Passkey\Laravel\PasskeyServiceProvider;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 use Jw1980\Passkey\WellKnown;
@@ -35,6 +37,7 @@ final class ConfiguredAppTest extends TestCase
         $app['config']->set('passkey.apple.app_ids', ['A1B2C3D4E5.nl.example.app']);
         $app['config']->set('passkey.handoff.enabled', true);
         $app['config']->set('passkey.handoff.completer', TestHandoff::class);
+        $app['config']->set('passkey.handoff.clients', ['web' => 'https://web.example/done']);
         $app['config']->set('passkey.endpoints', ['enroll' => 'https://app.example/passkeys/add', 'manage' => 'https://app.example/passkeys']);
         $app['config']->set('passkey.algorithms', [-7, -257]);
     }
@@ -100,6 +103,89 @@ final class ConfiguredAppTest extends TestCase
 
         $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER])
             ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+    }
+
+    public function test_a_web_client_gets_its_code_at_the_configured_address_and_redeems_it_with_its_name(): void
+    {
+        $user = $this->user();
+
+        $redirect = $this->actingAs($user)
+            ->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'client' => 'web', 'state' => self::STATE])
+            ->assertOk()->json('redirect');
+        self::assertStringStartsWith('https://web.example/done?code=', $redirect);
+        parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
+        self::assertSame(self::STATE, $query['state']);
+        $this->signOut();
+
+        $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER, 'client' => 'web'])
+            ->assertOk()->assertJsonPath('token', "desktop-session-of-{$user->id}");
+        $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER, 'client' => 'web'])
+            ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+    }
+
+    public function test_a_code_is_bound_to_the_client_it_was_issued_for(): void
+    {
+        $user = $this->user();
+        $code = function (array $target) use ($user): string {
+            $redirect = $this->actingAs($user)
+                ->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'state' => self::STATE] + $target)
+                ->assertOk()->json('redirect');
+            $this->signOut();
+            parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
+
+            return (string) $query['code'];
+        };
+        $refused = function (array $body): void {
+            $this->postJson('/passkey/handoff/exchange', $body)
+                ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+        };
+
+        $web = $code(['client' => 'web']);
+        $refused(['code' => $web, 'code_verifier' => self::VERIFIER]);
+        $refused(['code' => $web, 'code_verifier' => self::VERIFIER, 'client' => 'web']);
+
+        $loopback = $code(['port' => 51234]);
+        $refused(['code' => $loopback, 'code_verifier' => self::VERIFIER, 'client' => 'web']);
+        $refused(['code' => $loopback, 'code_verifier' => self::VERIFIER]);
+
+        $notText = $code(['client' => 'web']);
+        $refused(['code' => $notText, 'code_verifier' => self::VERIFIER, 'client' => ['web']]);
+    }
+
+    public function test_handoff_authorization_needs_exactly_one_of_port_and_client(): void
+    {
+        $user = $this->user();
+        foreach ([
+            'both' => ['port' => 51234, 'client' => 'web'],
+            'neither' => [],
+            'an unknown client' => ['client' => 'nobody'],
+            'a client that is not text' => ['client' => ['web']],
+            'an address as client' => ['client' => 'https://web.example/done'],
+        ] as $label => $target) {
+            $this->actingAs($user)
+                ->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'state' => self::STATE] + $target)
+                ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
+        }
+        $this->assertDatabaseCount('passkey_challenges', 0);
+    }
+
+    public function test_a_return_address_sent_by_the_caller_is_ignored(): void
+    {
+        $redirect = $this->actingAs($this->user())
+            ->postJson('/passkey/handoff/authorize', [
+                'challenge' => self::CHALLENGE, 'client' => 'web', 'state' => self::STATE,
+                'redirect_uri' => 'https://evil.example/', 'redirect' => 'https://evil.example/',
+            ])->assertOk()->json('redirect');
+
+        self::assertStringStartsWith('https://web.example/done?code=', $redirect);
+    }
+
+    public function test_the_application_does_not_start_with_a_wrong_return_address(): void
+    {
+        config()->set('passkey.handoff.clients', ['web' => 'http://web.example/done']);
+
+        $this->expectException(InvalidArgumentException::class);
+        (new PasskeyServiceProvider($this->app))->boot();
     }
 
     public function test_a_code_is_worthless_without_the_verifier(): void

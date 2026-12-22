@@ -465,6 +465,31 @@ describe('authorizeHandoff', () => {
     const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
     await expect(client.authorizeHandoff(request)).rejects.toMatchObject({ code: 'invalid_response' });
   });
+
+  const web = { challenge: 'c'.repeat(43), client: 'web', state: 's'.repeat(43) };
+
+  it('returns the https address of a web client that carries this state', async () => {
+    const redirect = `https://web.example/done?code=abc&state=${web.state}`;
+    const { fetch, calls } = fakeFetch([json({ redirect })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.authorizeHandoff(web)).resolves.toBe(redirect);
+    expect(calls[0]?.body).toEqual(web);
+  });
+
+  it.each([
+    `http://web.example/done?code=abc&state=${web.state}`,
+    `http://127.0.0.1:51234/callback?code=abc&state=${web.state}`,
+    `https://web.example/done?code=abc&state=${'x'.repeat(43)}`,
+    `https://web.example/done?state=${web.state}`,
+    `https://web.example/done?code=abc&code=def&state=${web.state}`,
+    `https://user@web.example/done?code=abc&state=${web.state}`,
+    `https://web.example/done?code=abc&state=${web.state}#x`,
+    'javascript:alert(1)',
+  ])('refuses to send a web client code to %s', async (redirect) => {
+    const { fetch } = fakeFetch([json({ redirect })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.authorizeHandoff(web)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
 });
 
 describe('purpose (L19)', () => {

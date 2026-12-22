@@ -41,14 +41,23 @@ return [
     | mode; signing in with, renaming and removing the passkeys that exist keeps working. For
     | deployments that must not let a session add a passkey until a stronger proof exists.
     |
-    | This and the other switches of this file (`handoff.enabled`, `firebase.enabled`,
-    | `firebase.account_name.email`, `firebase.account_name.from_request`) take true or false, or
+    | This and the other switches of this file (`registration.notifier_failure_blocks`,
+    | `handoff.enabled`, `firebase.enabled`, `firebase.account_name.email`,
+    | `firebase.account_name.from_request`) take true or false, or
     | from the environment one of true, false, 1, 0, on, off, yes, no (any letter case). Any other
     | value stops the application at start-up with a configuration error, instead of being read
     | as on or off by guess.
     */
     'registration' => [
         'enabled' => env('PASSKEY_REGISTRATION', true),
+        /*
+        | Session mode with a Jw1980\Passkey\Contracts\PasskeyNotifier bound in the container: the
+        | notifier is told before the new passkey is stored. When it fails (mail server down), true
+        | (default) refuses the registration with 503 `unavailable` and stores nothing; false
+        | stores the passkey and logs the failure (class name only). Without a bound notifier this
+        | setting does nothing: PasskeyRegistered is dispatched after storing.
+        */
+        'notifier_failure_blocks' => true,
     ],
 
     /*
@@ -158,6 +167,15 @@ return [
     'handoff' => [
         'enabled' => env('PASSKEY_HANDOFF', false),
         'completer' => null,
+        /*
+        | Web clients on another origin that may sign in through the browser, as client name =>
+        | exact https address the code goes to, for example
+        | ['hub-web' => 'https://web.example/aanmelden/terug']. Name: letters, digits, ".", "_"
+        | and "-". Address: https, without query, fragment or user info; anything else stops the
+        | application at start-up. The page or the client sends only the name; the address is never
+        | taken from a request. Session mode only.
+        */
+        'clients' => [],
         'callback_path' => '/callback',
         'code_ttl' => 60,
         /* The exchange is called by the desktop app itself: no cookie session, no CSRF token. */

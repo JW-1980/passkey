@@ -21,6 +21,8 @@ final class HandoffServerTest extends TestCase
 
     private const STATE = 'c3RhdGUtb2YtNDMtY2hhcmFjdGVycy1iYXNlNjR1cmw';
 
+    private const WEB = 'https://web.example/sign-in/done';
+
     private Fixture $fixture;
 
     private HandoffServer $handoff;
@@ -28,7 +30,12 @@ final class HandoffServerTest extends TestCase
     protected function setUp(): void
     {
         $this->fixture = new Fixture;
-        $this->handoff = new HandoffServer($this->fixture->challenges);
+        $this->handoff = new HandoffServer($this->fixture->challenges, clients: ['web' => self::WEB, 'other' => 'https://other.example:8443/done']);
+    }
+
+    private function webCode(string $client = 'web'): string
+    {
+        return $this->code($this->handoff->authorizeClient('user-1', self::CHALLENGE, $client, self::STATE, ['audience' => 'hub']));
     }
 
     private function code(string $redirect): string
@@ -38,10 +45,10 @@ final class HandoffServerTest extends TestCase
         return (string) $query['code'];
     }
 
-    private function refusedExchange(string $code, string $verifier): void
+    private function refusedExchange(string $code, string $verifier, ?string $client = null): void
     {
         try {
-            $this->handoff->exchange($code, $verifier);
+            $this->handoff->exchange($code, $verifier, $client);
             self::fail('Expected a refusal.');
         } catch (PasskeyException $refusal) {
             self::assertSame(PasskeyException::INVALID_HANDOFF, $refusal->errorCode);
@@ -139,6 +146,130 @@ final class HandoffServerTest extends TestCase
             self::assertSame(PasskeyException::INVALID_REQUEST, $refusal->errorCode);
         }
         self::assertSame(0, (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_challenges')->fetchColumn());
+    }
+
+    public function test_a_client_code_goes_to_the_configured_address_exactly_and_redeems_with_the_client_name(): void
+    {
+        $redirect = $this->handoff->authorizeClient('user-1', self::CHALLENGE, 'web', self::STATE, ['audience' => 'hub']);
+
+        self::assertMatchesRegularExpression('#^https://web\.example/sign-in/done\?code=[A-Za-z0-9_-]{43}&state='.self::STATE.'$#D', $redirect);
+        $grant = $this->handoff->exchange($this->code($redirect), self::VERIFIER, 'web');
+        self::assertSame('user-1', $grant->userId);
+        self::assertSame(['audience' => 'hub'], $grant->context);
+    }
+
+    public function test_a_client_code_redeems_only_once(): void
+    {
+        $code = $this->webCode();
+        $this->handoff->exchange($code, self::VERIFIER, 'web');
+
+        $this->refusedExchange($code, self::VERIFIER, 'web');
+    }
+
+    /** @return array<string, array{string|null}> */
+    public static function otherClients(): array
+    {
+        return [
+            'the loopback app' => [null],
+            'another configured client' => ['other'],
+            'an unknown client' => ['nobody'],
+            'an empty name' => [''],
+            'another letter case' => ['WEB'],
+        ];
+    }
+
+    #[DataProvider('otherClients')]
+    public function test_a_client_code_is_not_redeemable_by_anyone_else_and_is_spent(?string $client): void
+    {
+        $code = $this->webCode();
+
+        $this->refusedExchange($code, self::VERIFIER, $client);
+        $this->refusedExchange($code, self::VERIFIER, 'web');
+    }
+
+    public function test_a_loopback_code_is_not_redeemable_with_a_client_name_and_is_spent(): void
+    {
+        $code = $this->code($this->handoff->authorize('user-1', self::CHALLENGE, 51234, self::STATE));
+
+        $this->refusedExchange($code, self::VERIFIER, 'web');
+        $this->refusedExchange($code, self::VERIFIER);
+    }
+
+    public function test_a_client_code_with_a_wrong_verifier_is_spent(): void
+    {
+        $code = $this->webCode();
+
+        $this->refusedExchange($code, str_repeat('a', 43), 'web');
+        $this->refusedExchange($code, self::VERIFIER, 'web');
+    }
+
+    /** @return array<string, array{string, string, string, string}> */
+    public static function badClientRequests(): array
+    {
+        return [
+            'an unknown client' => ['user-1', self::CHALLENGE, 'nobody', self::STATE],
+            'a client address instead of a name' => ['user-1', self::CHALLENGE, self::WEB, self::STATE],
+            'no account' => ['', self::CHALLENGE, 'web', self::STATE],
+            'a short challenge' => ['user-1', 'short', 'web', self::STATE],
+            'a state that breaks out of the query' => ['user-1', self::CHALLENGE, 'web', substr(self::STATE, 0, 38).'&x=1#'],
+        ];
+    }
+
+    #[DataProvider('badClientRequests')]
+    public function test_a_client_request_that_is_not_valid_gets_no_code(string $userId, string $challenge, string $client, string $state): void
+    {
+        try {
+            $this->handoff->authorizeClient($userId, $challenge, $client, $state);
+            self::fail('Expected a refusal.');
+        } catch (PasskeyException $refusal) {
+            self::assertSame(PasskeyException::INVALID_REQUEST, $refusal->errorCode);
+        }
+        self::assertSame(0, (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_challenges')->fetchColumn());
+    }
+
+    /** @return array<string, array{array<array-key, mixed>}> */
+    public static function badClients(): array
+    {
+        $address = static fn (mixed $value): array => [['web' => $value]];
+
+        return [
+            'http' => $address('http://web.example/done'),
+            'http loopback' => $address('http://127.0.0.1:8000/done'),
+            'another scheme' => $address('javascript:alert(1)'),
+            'upper case scheme' => $address('HTTPS://web.example/done'),
+            'a query' => $address('https://web.example/done?next=x'),
+            'an empty query' => $address('https://web.example/done?'),
+            'a fragment' => $address('https://web.example/done#x'),
+            'an empty fragment' => $address('https://web.example/done#'),
+            'user info' => $address('https://user:pw@web.example/done'),
+            'a user without password' => $address('https://web.example@evil.example/done'),
+            'no host' => $address('https:///done'),
+            'a backslash' => $address('https://web.example\\@evil.example/done'),
+            'a space' => $address('https://web.example/do ne'),
+            'a line break' => $address("https://web.example/done\n"),
+            'not a text' => $address(['https://web.example/done']),
+            'nothing' => $address(null),
+            'a list instead of a map' => [['https://web.example/done']],
+            'a name with other characters' => [['we b' => 'https://web.example/done']],
+            'a name that is too long' => [[str_repeat('a', 65) => 'https://web.example/done']],
+        ];
+    }
+
+    /** @param array<array-key, mixed> $clients */
+    #[DataProvider('badClients')]
+    public function test_a_wrong_client_configuration_is_refused(array $clients): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new HandoffServer($this->fixture->challenges, clients: $clients);
+    }
+
+    public function test_good_client_configurations_are_accepted_as_written(): void
+    {
+        $clients = ['web' => 'https://web.example/done', 'hub-web.2_x' => 'https://[::1]:8443/a/b', 'bare' => 'https://web.example'];
+
+        self::assertSame($clients, HandoffServer::validateClients($clients));
+        self::assertSame([], HandoffServer::validateClients([]));
     }
 
     public function test_the_callback_path_is_configurable_but_cannot_carry_a_host_or_query(): void

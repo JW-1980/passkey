@@ -17,6 +17,26 @@ describe('readHandoffRequest', () => {
     expect(readHandoffRequest(`https://app.example/#/desktop-sign-in?${QUERY}`)).toEqual(EXPECTED);
   });
 
+  it('reads a web client instead of a port', () => {
+    const address = `https://app.example/in?challenge=${CHALLENGE}&client=hub-web&state=${STATE}`;
+    expect(readHandoffRequest(address)).toEqual({ challenge: CHALLENGE, client: 'hub-web', state: STATE });
+    expect(readHandoffRequest(`https://app.example/#/in?challenge=${CHALLENGE}&client=web&state=${STATE}`)).toEqual({
+      challenge: CHALLENGE,
+      client: 'web',
+      state: STATE,
+    });
+  });
+
+  it.each([
+    `https://app.example/in?${QUERY}&client=web`,
+    `https://app.example/in?challenge=${CHALLENGE}&client=web&client=web&state=${STATE}`,
+    `https://app.example/in?challenge=${CHALLENGE}&client=&state=${STATE}`,
+    `https://app.example/in?challenge=${CHALLENGE}&client=https%3A%2F%2Fevil.example&state=${STATE}`,
+    `https://app.example/in?challenge=short&client=web&state=${STATE}`,
+  ])('returns null for %s', (address) => {
+    expect(readHandoffRequest(address)).toBeNull();
+  });
+
   it.each([
     'not a url',
     'https://app.example/in',
@@ -40,6 +60,10 @@ describe('readHandoffRequest', () => {
 });
 
 describe('handoffDeniedUrl', () => {
+  it('has no address for a web client', () => {
+    expect(() => handoffDeniedUrl({ challenge: CHALLENGE, client: 'web', state: STATE })).toThrowError(PasskeyError);
+  });
+
   it('points at the loopback callback of the desktop app', () => {
     expect(handoffDeniedUrl(EXPECTED)).toBe(`http://127.0.0.1:51234/callback?error=denied&state=${STATE}`);
     expect(handoffDeniedUrl(EXPECTED, '/terug')).toBe(`http://127.0.0.1:51234/terug?error=denied&state=${STATE}`);

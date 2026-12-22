@@ -424,6 +424,27 @@ server needs no extra origin. There is no Swift helper in this repository.
 A Tauri application uses `tauri-plugin-passkey` instead, which does all of step 3 (and native
 passkeys on Android): `packages/tauri/README.md`.
 
+### Web client on another origin
+
+Session mode. The web app of another origin signs in on your site and gets the code at an address
+you configure ([`protocol.md`](protocol.md), *Web clients*).
+
+1. Server: besides step 1 above, set `passkey.handoff.clients`, for example
+   `['web' => 'https://web.example/sign-in/done']` (exact `https`, no query or fragment), and allow
+   the web app's origin in CORS for `handoff/exchange`.
+2. Approval page: the same page as for the desktop (`readHandoffRequest` returns `client` instead
+   of `port`); `approve()` of your completer can read the client name from the request.
+3. Web app: `beginWebHandoff('https://app.example/desktop-sign-in', 'web')` and navigate there; on
+   the return address `finishWebHandoff(location)`, then
+   `history.replaceState(null, '', location.pathname)` and post `code`, `code_verifier` and
+   `client` to `handoff/exchange`. The completer must accept the grant only for the service that
+   the client belongs to.
+
+**Telling the holder of a new passkey on the session routes.** Bind a
+`Jw1980\Passkey\Contracts\PasskeyNotifier` in the container: it is told before the passkey is
+stored, and when it throws, nothing is stored (`503`; switch
+`passkey.registration.notifier_failure_blocks`). Hand the mail to a queue inside it.
+
 ---
 
 ## Notes per product

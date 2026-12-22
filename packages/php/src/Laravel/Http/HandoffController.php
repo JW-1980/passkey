@@ -21,7 +21,10 @@ final class HandoffController
         private readonly AuthFactory $auth,
     ) {}
 
-    /** Browser page, signed in: issue a code for the desktop app. */
+    /**
+     * Browser page, signed in: issue a code for the desktop app (`port`, loopback) or for a
+     * configured web client (`client`). Exactly one of the two.
+     */
     public function authorize(Request $request): JsonResponse
     {
         $account = $this->auth->guard(config('passkey.guard'))->user();
@@ -30,27 +33,33 @@ final class HandoffController
         }
         $challenge = $request->input('challenge');
         $port = $request->input('port');
+        $client = $request->input('client');
         $state = $request->input('state');
-        if (! is_string($challenge) || ! is_string($state) || ! is_int($port)) {
+        if (! is_string($challenge) || ! is_string($state) || ($port === null) === ($client === null)
+            || ($port !== null && ! is_int($port)) || ($client !== null && ! is_string($client))) {
             throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
         }
         $context = $this->completer->approve($request, $account);
+        $userId = $this->users->resolve($account)->id;
 
         return new JsonResponse([
-            'redirect' => $this->handoff->authorize($this->users->resolve($account)->id, $challenge, $port, $state, $context),
+            'redirect' => $client === null
+                ? $this->handoff->authorize($userId, $challenge, $port, $state, $context)
+                : $this->handoff->authorizeClient($userId, $challenge, $client, $state, $context),
         ]);
     }
 
-    /** Desktop app: redeem the code. */
+    /** Desktop app or web client (with its `client` name): redeem the code. */
     public function exchange(Request $request): JsonResponse
     {
         $code = $request->input('code');
         $verifier = $request->input('code_verifier');
-        if (! is_string($code) || ! is_string($verifier)) {
+        $client = $request->input('client');
+        if (! is_string($code) || ! is_string($verifier) || ($client !== null && ! is_string($client))) {
             throw PasskeyException::invalidHandoff();
         }
 
-        $response = new JsonResponse($this->completer->complete($request, $this->handoff->exchange($code, $verifier)));
+        $response = new JsonResponse($this->completer->complete($request, $this->handoff->exchange($code, $verifier, $client)));
         $response->headers->set('Cache-Control', 'no-store');
 
         return $response;

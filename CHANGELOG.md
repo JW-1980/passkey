@@ -6,6 +6,22 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ### Added
 
+- **Handoff to a web client** (session mode): `passkey.handoff.clients` (name → exact `https` URI,
+  checked at start-up), `HandoffServer::authorizeClient()`, `HandoffServer::exchange(…, $client)`
+  and `handoff/authorize` with `client` instead of `port`. The return address always comes from the
+  server's configuration; a code is bound to the client it was issued for. JS: new
+  `@jw-1980/passkey/web-handoff` (`beginWebHandoff`, `finishWebHandoff`), `readHandoffRequest`
+  reads `client`, `authorizeHandoff` accepts a client request.
+- **Notice before storing on the session routes**: a `PasskeyNotifier` bound in the container is
+  told before a new passkey is stored (proof `session`); when it fails, `register/verify` answers
+  `503 unavailable` and stores nothing (`passkey.registration.notifier_failure_blocks`, default
+  true). Without a bound notifier nothing changes.
+
+### Changed
+
+- **TypeScript**: `HandoffRequest` is now a union of a desktop request (`port`) and a web client
+  request (`client`); code that reads `.port` of a parsed request must check for it. An address that
+  has both `port` and `client` is no longer a valid request.
 - **`/.well-known/passkey-endpoints`** (W3C draft *A Well-Known URL for Passkey Endpoints*, item of
   the web.dev passkey deployment checklist): `WellKnown::passkeyEndpoints()`, config
   `passkey.endpoints.enroll`/`manage` (`PASSKEY_ENROLL_URL`, `PASSKEY_MANAGE_URL`), route and

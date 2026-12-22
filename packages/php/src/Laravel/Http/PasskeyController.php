@@ -7,12 +7,16 @@ namespace Jw1980\Passkey\Laravel\Http;
 use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
+use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
+use Jw1980\Passkey\Laravel\EventNotifier;
 use Jw1980\Passkey\Laravel\Events\PasskeyAuthenticated;
 use Jw1980\Passkey\Laravel\Events\PasskeyDeleted;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
@@ -22,6 +26,7 @@ use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\StoredPasskey;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class PasskeyController
 {
@@ -31,6 +36,7 @@ final class PasskeyController
         private readonly CompletesLogin $login,
         private readonly AuthFactory $auth,
         private readonly Dispatcher $events,
+        private readonly Container $container,
     ) {}
 
     public function registerOptions(Request $request): JsonResponse
@@ -47,13 +53,21 @@ final class PasskeyController
             if ($name !== null && ! is_string($name)) {
                 throw PasskeyException::invalidRequest('The passkey name must be text.');
             }
+            $ceremony = self::ceremony($request);
+            $credential = self::credential($request);
+            $user = $this->passkeyUser($request);
+            $notifier = $this->boundNotifier();
             $passkey = $this->server->finishRegistration(
-                self::ceremony($request),
-                self::credential($request),
-                $this->passkeyUser($request),
+                $ceremony,
+                $credential,
+                $user,
                 $name,
+                beforeStore: $notifier === null ? null : fn (StoredPasskey $new) => $this->announce($notifier, $user->id, $new),
             );
-            $this->events->dispatch(new PasskeyRegistered($passkey));
+            // The event notifier has dispatched PasskeyRegistered already, before the passkey was stored.
+            if (! $notifier instanceof EventNotifier) {
+                $this->events->dispatch(new PasskeyRegistered($passkey));
+            }
 
             return new JsonResponse(['passkey' => $passkey->toSummary()], 201);
         });
@@ -133,6 +147,41 @@ final class PasskeyController
         } catch (PasskeyException $refusal) {
             $this->events->dispatch(new PasskeyRejected($refusal, $this->userId($request)));
             throw $refusal;
+        }
+    }
+
+    /** The application's notifier when it bound one in the container, else null. */
+    private function boundNotifier(): ?PasskeyNotifier
+    {
+        if (! $this->container->bound(PasskeyNotifier::class)) {
+            return null;
+        }
+        $notifier = $this->container->make(PasskeyNotifier::class);
+        if (! $notifier instanceof PasskeyNotifier) {
+            // Never register unannounced because of a wrong binding.
+            throw FirebaseException::configuration('The container binding of '.PasskeyNotifier::class.' must implement it.');
+        }
+
+        return $notifier;
+    }
+
+    /**
+     * Tells the holder before the passkey is stored (NIST SP 800-63B-4). A notifier that fails
+     * stops the registration with the same `503 unavailable` as the Firebase hub, unless
+     * `passkey.registration.notifier_failure_blocks` is false.
+     */
+    private function announce(PasskeyNotifier $notifier, string $userId, StoredPasskey $passkey): void
+    {
+        try {
+            // `session`: the library does not know how the person proved themselves; the
+            // application's middleware on register/* decided that.
+            $notifier->passkeyAdded($userId, $passkey, 'session');
+        } catch (Throwable $failure) {
+            if (config('passkey.registration.notifier_failure_blocks') !== false) {
+                throw FirebaseException::unavailable('notification', $failure);
+            }
+            // Only the exception class is logged: no address, no account id, no message.
+            error_log('passkey: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is stored');
         }
     }
 

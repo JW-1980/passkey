@@ -18,6 +18,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Server secrets at rest | The challenge table holds only the SHA-256 of ceremony IDs and handoff codes |
 | Passkey table | Public keys only, never returned by a route. Treat the table and the registration traffic as **sensitive now**: since 2 December 2026 it is no longer safe to say that a leaked ES256 public key is harmless (see [December 2026 status](#december-2026-status-of-256-bit-curves)) |
 | Signature algorithms | An ordered allow-list, ES256 and RS256 by default; ES384 and (where verifiable) ML-DSA can be added. The same list drives the options, the registration check and the sign-in verifier; only algorithms the running PHP can verify can be listed |
+| Web client handoff | Code only to the exact `https` address configured for the client's name (never taken from a request; a wrong configuration stops the start-up), bound to the PKCE challenge and the client name, single-use, 60 seconds; the web client checks `state` |
 | Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback with the exact `state`; only callbacks with a wrong `state` count (32, then it gives up), other requests get `404`; connections are read apart from each other (8 at a time, 2 seconds each, 1024 in all) |
 | Desktop handoff: which sign-in is approved | The app and the approval page show the same confirmation code, derived from `state` (`docs/protocol.md`, *Confirmation code*); the app has it on screen before it waits. A page reached through someone else's link shows another code |
 | Desktop handoff: answer page | Every configured text of the page the browser ends on (title, texts per outcome, extra sentence) is HTML-escaped; the page loads nothing and declares `color-scheme: light dark` |
@@ -32,7 +33,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Firebase hub: relying party | Never derived from `APP_URL`: without `PASSKEY_RP_ID` and origins every hub route answers `configuration` (fail closed) |
 | Firebase hub: name in the passkey prompt | A name from the client is refused unless the deployment allows it, and then bounded to 64 letters, digits, spaces and `.,'_()&+@-` (no control or direction characters, no markup). With the e-mail address excluded no source can put an address there; without a name the registration is refused |
 | Firebase hub: Signal API data of the passkey list | `signal.name` and `signal.displayName` (for `signalCurrentUserDetails`) are the texts the server itself would put in the prompt, never a fallback to the e-mail address when the deployment excludes it; with `account_name.from_request` or without a name they are left out. `allAcceptedCredentialIds` always holds every passkey of the account, so a passkey of another purpose is never hidden |
-| Switches are not guessed | `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
+| Switches are not guessed | `passkey.registration.notifier_failure_blocks`, `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
 | Abuse | Laravel routes are rate limited per address (default 30 per minute); at most 10 passkeys per account |
 
 ## What the application must decide
@@ -47,8 +48,16 @@ What the library guarantees, what it leaves to the application, and why.
   passkey to a `PasskeyNotifier` before it is stored; send the security e-mail from there. On the Laravel session
   routes the library only requires a signed-in account: whether a session that was opened with a
   password may add a passkey is the application's rule; enforce it with middleware on `register/*`
-  (for example a recent `SessionLogin::CONFIRMED_AT`), and send the notification from the
-  `PasskeyRegistered` listener.
+  (for example a recent `SessionLogin::CONFIRMED_AT`), and send the notification from a
+  `PasskeyNotifier` bound in the container: it is told before the passkey is stored, and a failing
+  one stores nothing (`passkey.registration.notifier_failure_blocks`). The `PasskeyRegistered`
+  listener works too, but runs after storing.
+- **Web clients of the handoff.** Every address in `passkey.handoff.clients` receives sign-in codes:
+  list only your own origins. The code is in the query of that address, so it reaches that web
+  server's log and history; it is worthless without the verifier and dies after one use or 60
+  seconds. Remove it from the address bar (`history.replaceState`) before loading anything from
+  elsewhere, and serve the page with a strict `Referrer-Policy`. Set CORS on the exchange for
+  exactly those origins.
 - **Whether the account may sign in at all.** The library verifies the passkey; it does not know
   about blocked, unverified or suspended accounts. Check that where the sign-in is completed
   (`CompletesLogin` in Laravel), and on every request for accounts blocked later.
@@ -97,7 +106,9 @@ What the library guarantees, what it leaves to the application, and why.
   and the exact Firebase Auth (not Identity Platform) wording of the overwrite rule: the Firebase
   pages are consistent with it, but no Firebase page states it in the same words.
 - **A failing notifier (P28).** By default a passkey is never stored unannounced: if the
-  `PasskeyNotifier` throws, registration answers `503` and stores nothing. With
+  `PasskeyNotifier` throws, registration answers `503` and stores nothing (on the session routes
+  only for a notifier bound in the container, switch `passkey.registration.notifier_failure_blocks`).
+  With
   `passkey.firebase.notifier_failure_blocks_registration = false` the application accepts that a
   mail outage lets a passkey be added without the holder being told; the failure is logged with
   the exception class only (no address, uid or message). Revocation and removal notices never

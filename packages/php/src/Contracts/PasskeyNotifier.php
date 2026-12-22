@@ -24,8 +24,9 @@ interface PasskeyNotifier
      * @param  string  $proof  How the person proved themselves before adding it: `passkey` (an
      *                         existing passkey of the account), `reauthentication` (a fresh
      *                         sign-in), `password-automatic` (an automatic passkey right after a password
-     *                         sign-in, WebAuthn conditional create) or `reauthentication-mfa` (a fresh sign-in with a second
-     *                         factor).
+     *                         sign-in, WebAuthn conditional create), `reauthentication-mfa` (a fresh sign-in with a second
+     *                         factor) or `session` (the Laravel session routes: the application's own
+     *                         middleware decided).
      */
     public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void;
 
