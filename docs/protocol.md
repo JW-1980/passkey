@@ -66,10 +66,14 @@ does not know how the person proved themselves; the application's middleware dec
 fails, `register/verify` answers `503` `unavailable` and nothing is stored, the ceremony is used up
 and the person starts again; `passkey.registration.notifier_failure_blocks = false` stores the
 passkey anyway and logs the exception class. The `PasskeyRegistered` event still fires after
-storing, so an application with a notifier sends its message from the notifier, not from both.
-When the bound notifier is the library's `EventNotifier`, the event fires once, before storing. A
-binding that is not a `PasskeyNotifier` answers `500` `configuration`. Without a bound notifier
-nothing changes: the event fires after storing.
+storing, so with a notifier **and** a `PasskeyRegistered` listener that both send a message the
+holder is told twice: send from the notifier only. When the bound notifier is the library's
+`EventNotifier`, the event fires once, before storing: a listener does not find the passkey in the
+store yet, and when storing then fails (the authenticator already holds one) the notice has gone out
+for a passkey that does not exist. A notifier that wraps `EventNotifier` instead of being one makes
+the event fire twice. A binding that is not a `PasskeyNotifier` answers `500` `configuration` (the
+detail goes to the server's log). Without a bound notifier nothing changes: the event fires after
+storing.
 
 A deployment can switch registration off; both registration routes then answer
 `registration_disabled` (403) to a signed-in caller, and everything else keeps working.
@@ -210,23 +214,35 @@ entry stops the application at start-up.
 
 1. The web app makes a verifier and a `state`, keeps both in its tab, and navigates to the approval
    page with `?challenge=<S256 challenge>&client=<name>&state=<state>` (`beginWebHandoff`).
-2. The page shows what is asked, and on approval calls `POST handoff/authorize` (signed in) with
+2. The page accepts web clients only when it asks for them
+   (`readHandoffRequest(address, { webClients: true })`; drop-in: `configure({ webClients: true })`),
+   shows the client's name (a web client has no confirmation code), and **only on the person's own
+   click** calls `POST handoff/authorize` (signed in) with
    `{ "challenge": "…", "client": "web", "state": "…" }` →
    `{ "redirect": "https://web.example/sign-in/done?code=<code>&state=<state>" }`, then navigates
    there. The address is the configured one; anything the request sends about an address is
    ignored.
-3. The web app checks `state` (`finishWebHandoff`), takes the code out of the address bar, and
-   calls `POST handoff/exchange` with `{ "code": "…", "code_verifier": "…", "client": "web" }`.
+3. The web app checks `state` with `finishWebHandoff`, which also takes `code` and `state` out of
+   the address bar, and calls `POST handoff/exchange` with
+   `{ "code": "…", "code_verifier": "…", "client": "web" }`.
+
+**Declining.** The page calls `POST handoff/deny` (signed in) with `{ "client": "web", "state": "…" }`
+→ `{ "redirect": "https://web.example/sign-in/done?error=denied&state=<state>" }` and navigates there
+(`denyWebHandoff`). No code is issued. An unknown client or a malformed `state` answers
+`invalid_request`. `finishWebHandoff` returns `null` for it; an app that wants to say "cancelled"
+reads `error` from the address before that call. For the desktop app the page builds the loopback
+address itself (`handoffDeniedUrl`).
 
 `handoff/authorize` takes **exactly one** of `port` and `client`; both, neither or an unknown client
-answer `invalid_request`. `handoff/exchange` binds the code to where it was issued for: a client's
+answer `invalid_request`. The request is checked before the application is asked to approve it;
+`CompletesHandoff::approve()` then gets the client name, and the grant of the exchange names it
+(`HandoffGrant::$client`, null for the desktop app). `handoff/exchange` binds the code to where it was issued for: a client's
 code redeems only with that `client`, a loopback code only without one. Every failure is the same
 `invalid_handoff`, and a well-formed attempt spends the code whatever it gives as `client`. A
 request with a field of the wrong type is refused without reaching the store.
 
 The exchange is a cross-origin request: the application that serves it sets CORS for the web
 client's origin (without cookies). The library sets no CORS headers on the session routes.
-The library does not send a refusal to a web client; `handoffDeniedUrl` is for the desktop app only.
 
 ### Confirmation code
 
@@ -295,9 +311,10 @@ Laravel, in session mode and in Firebase mode); otherwise they answer `404`.
   refusal address on `127.0.0.1`; a page written in Rust (WebAssembly) needs no JavaScript for it.
   It reads desktop requests only, not a `client` request.
 - **Web client.** `@jw-1980/passkey/web-handoff` (`beginWebHandoff`, `finishWebHandoff`) keeps the
-  verifier and `state` in `sessionStorage`. `readHandoffRequest` returns `port` or `client`, and
-  `authorizeHandoff` of a client request accepts only an `https` answer with the same `state` (it
-  cannot know the configured address).
+  verifier and `state` in `sessionStorage`; only a return with one well-formed `state` uses the
+  pending sign-in up. `readHandoffRequest` returns a `client` request only with `webClients: true`,
+  and `authorizeHandoff` and `denyWebHandoff` of a client request accept only an `https` answer with
+  the same `state` (they cannot know the configured address).
 
 ## Association files
 

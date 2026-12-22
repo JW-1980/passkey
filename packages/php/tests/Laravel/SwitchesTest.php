@@ -116,6 +116,7 @@ final class SwitchesTest extends TestCase
         $this->actingAs($this->user())->postJson('/passkey/register/options')->assertOk();
         // … and the handoff routes exist (a bad request, not a missing page).
         self::assertNotSame(404, $this->postJson('/passkey/handoff/exchange', [])->getStatusCode());
+        self::assertNotSame(404, $this->postJson('/passkey/handoff/deny', [])->getStatusCode());
     }
 
     public function test_switches_from_the_environment_switch_off_as_they_read(): void
@@ -125,5 +126,6 @@ final class SwitchesTest extends TestCase
         $this->actingAs($this->user())->postJson('/passkey/register/options')
             ->assertForbidden()->assertJsonPath('error.code', 'registration_disabled');
         $this->postJson('/passkey/handoff/exchange', [])->assertNotFound();
+        $this->postJson('/passkey/handoff/deny', [])->assertNotFound();
     }
 }

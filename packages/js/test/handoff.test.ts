@@ -17,10 +17,22 @@ describe('readHandoffRequest', () => {
     expect(readHandoffRequest(`https://app.example/#/desktop-sign-in?${QUERY}`)).toEqual(EXPECTED);
   });
 
-  it('reads a web client instead of a port', () => {
+  const WEB = { webClients: true };
+
+  it('refuses a web client unless the page asks for web clients', () => {
     const address = `https://app.example/in?challenge=${CHALLENGE}&client=hub-web&state=${STATE}`;
-    expect(readHandoffRequest(address)).toEqual({ challenge: CHALLENGE, client: 'hub-web', state: STATE });
-    expect(readHandoffRequest(`https://app.example/#/in?challenge=${CHALLENGE}&client=web&state=${STATE}`)).toEqual({
+    expect(readHandoffRequest(address)).toBeNull();
+    expect(readHandoffRequest(address, {})).toBeNull();
+    expect(readHandoffRequest(address, { webClients: false })).toBeNull();
+    expect(readHandoffRequest(`https://app.example/#/in?challenge=${CHALLENGE}&client=web&state=${STATE}`)).toBeNull();
+    // The desktop request needs no option and is not changed by it.
+    expect(readHandoffRequest(`https://app.example/in?${QUERY}`, WEB)).toEqual(EXPECTED);
+  });
+
+  it('reads a web client instead of a port when asked to', () => {
+    const address = `https://app.example/in?challenge=${CHALLENGE}&client=hub-web&state=${STATE}`;
+    expect(readHandoffRequest(address, WEB)).toEqual({ challenge: CHALLENGE, client: 'hub-web', state: STATE });
+    expect(readHandoffRequest(`https://app.example/#/in?challenge=${CHALLENGE}&client=web&state=${STATE}`, WEB)).toEqual({
       challenge: CHALLENGE,
       client: 'web',
       state: STATE,
@@ -34,7 +46,7 @@ describe('readHandoffRequest', () => {
     `https://app.example/in?challenge=${CHALLENGE}&client=https%3A%2F%2Fevil.example&state=${STATE}`,
     `https://app.example/in?challenge=short&client=web&state=${STATE}`,
   ])('returns null for %s', (address) => {
-    expect(readHandoffRequest(address)).toBeNull();
+    expect(readHandoffRequest(address, WEB)).toBeNull();
   });
 
   it.each([

@@ -156,6 +156,80 @@ final class HandoffServerTest extends TestCase
         $grant = $this->handoff->exchange($this->code($redirect), self::VERIFIER, 'web');
         self::assertSame('user-1', $grant->userId);
         self::assertSame(['audience' => 'hub'], $grant->context);
+        self::assertSame('web', $grant->client);
+    }
+
+    public function test_a_grant_names_who_the_code_was_issued_for(): void
+    {
+        $loopback = $this->code($this->handoff->authorize('user-1', self::CHALLENGE, 51234, self::STATE));
+        $other = $this->webCode('other');
+
+        self::assertNull($this->handoff->exchange($loopback, self::VERIFIER)->client);
+        self::assertSame('other', $this->handoff->exchange($other, self::VERIFIER, 'other')->client);
+    }
+
+    public function test_a_line_break_after_a_value_is_not_part_of_it(): void
+    {
+        $refused = function (callable $call, string $code = PasskeyException::INVALID_REQUEST): void {
+            try {
+                $call();
+                self::fail('Expected a refusal.');
+            } catch (PasskeyException $refusal) {
+                self::assertSame($code, $refusal->errorCode);
+            }
+        };
+        $refused(fn () => $this->handoff->authorize('user-1', self::CHALLENGE, 51234, self::STATE."\n"));
+        $refused(fn () => $this->handoff->authorize('user-1', self::CHALLENGE."\n", 51234, self::STATE));
+        $refused(fn () => $this->handoff->authorizeClient('user-1', self::CHALLENGE, 'web', self::STATE."\n"));
+        $refused(fn () => $this->handoff->checkRequest(self::CHALLENGE, self::STATE."\n", null, 'web'));
+        $refused(fn () => $this->handoff->denyClient('web', self::STATE."\n"));
+        $refused(fn () => $this->handoff->denyClient("web\n", self::STATE));
+        self::assertSame(0, (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_challenges')->fetchColumn());
+
+        // Refused on its form, before the code is read: the code stays for the right verifier.
+        $code = $this->webCode();
+        $refused(fn () => $this->handoff->exchange($code, self::VERIFIER."\n", 'web'), PasskeyException::INVALID_HANDOFF);
+        $refused(fn () => $this->handoff->exchange($code."\n", self::VERIFIER, 'web'), PasskeyException::INVALID_HANDOFF);
+        self::assertSame('user-1', $this->handoff->exchange($code, self::VERIFIER, 'web')->userId);
+    }
+
+    /** @return array<string, array{int|null, string|null}> */
+    public static function badTargets(): array
+    {
+        return [
+            'neither port nor client' => [null, null],
+            'both' => [51234, 'web'],
+            'a privileged port' => [1023, null],
+            'a port out of range' => [65536, null],
+            'an unknown client' => [null, 'nobody'],
+        ];
+    }
+
+    #[DataProvider('badTargets')]
+    public function test_a_request_is_checked_for_exactly_one_usable_target(?int $port, ?string $client): void
+    {
+        $this->expectException(PasskeyException::class);
+
+        $this->handoff->checkRequest(self::CHALLENGE, self::STATE, $port, $client);
+    }
+
+    public function test_a_refusal_goes_to_the_configured_address_without_a_code(): void
+    {
+        self::assertSame(self::WEB.'?error=denied&state='.self::STATE, $this->handoff->denyClient('web', self::STATE));
+        self::assertSame(0, (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_challenges')->fetchColumn());
+    }
+
+    public function test_a_refusal_for_an_unknown_client_or_a_malformed_state_is_refused(): void
+    {
+        foreach ([['nobody', self::STATE], [self::WEB, self::STATE], ['web', 'short'], ['web', substr(self::STATE, 0, 38).'&x=1#']] as [$client, $state]) {
+            try {
+                $this->handoff->denyClient($client, $state);
+                self::fail('Expected a refusal.');
+            } catch (PasskeyException $refusal) {
+                self::assertSame(PasskeyException::INVALID_REQUEST, $refusal->errorCode);
+                self::assertSame(422, $refusal->httpStatus);
+            }
+        }
     }
 
     public function test_a_client_code_redeems_only_once(): void
@@ -264,6 +338,14 @@ final class HandoffServerTest extends TestCase
         new HandoffServer($this->fixture->challenges, clients: $clients);
     }
 
+    public function test_a_client_name_of_digits_only_is_refused_with_the_reason(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('a name of digits only');
+
+        new HandoffServer($this->fixture->challenges, clients: ['123' => 'https://web.example/done']);
+    }
+
     public function test_good_client_configurations_are_accepted_as_written(): void
     {
         $clients = ['web' => 'https://web.example/done', 'hub-web.2_x' => 'https://[::1]:8443/a/b', 'bare' => 'https://web.example'];
@@ -277,7 +359,7 @@ final class HandoffServerTest extends TestCase
         $custom = new HandoffServer($this->fixture->challenges, '/terug');
         self::assertStringStartsWith('http://127.0.0.1:1024/terug?code=', $custom->authorize('user-1', self::CHALLENGE, 1024, self::STATE));
 
-        foreach (['callback', '/cb?x=1', '/cb#f', '@evil.example/', '/a b'] as $path) {
+        foreach (['callback', '/cb?x=1', '/cb#f', '@evil.example/', '/a b', "/cb\n"] as $path) {
             try {
                 new HandoffServer($this->fixture->challenges, $path);
                 self::fail("'{$path}' must be refused.");

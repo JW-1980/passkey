@@ -39,7 +39,9 @@ final class HandoffController
             || ($port !== null && ! is_int($port)) || ($client !== null && ! is_string($client))) {
             throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
         }
-        $context = $this->completer->approve($request, $account);
+        // Nothing of the application runs for a request that would get no code anyway.
+        $this->handoff->checkRequest($challenge, $state, $port, $client);
+        $context = $this->completer->approve($request, $account, $client);
         $userId = $this->users->resolve($account)->id;
 
         return new JsonResponse([
@@ -47,6 +49,24 @@ final class HandoffController
                 ? $this->handoff->authorize($userId, $challenge, $port, $state, $context)
                 : $this->handoff->authorizeClient($userId, $challenge, $client, $state, $context),
         ]);
+    }
+
+    /**
+     * Browser page, signed in: the person declined the sign-in of a web client. Answers with the
+     * client's configured address that says so; no code is issued.
+     */
+    public function deny(Request $request): JsonResponse
+    {
+        if ($this->auth->guard(config('passkey.guard'))->user() === null) {
+            abort(401);
+        }
+        $client = $request->input('client');
+        $state = $request->input('state');
+        if (! is_string($client) || ! is_string($state)) {
+            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
+        }
+
+        return new JsonResponse(['redirect' => $this->handoff->denyClient($client, $state)]);
     }
 
     /** Desktop app or web client (with its `client` name): redeem the code. */

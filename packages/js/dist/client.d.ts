@@ -163,6 +163,12 @@ export interface PasskeyClient {
      * configured `https` address of a web client.
      */
     authorizeHandoff(request: HandoffRequest): Promise<string>;
+    /**
+     * Browser page of the handoff: the person declined a web client's sign-in. Resolves with the
+     * client's configured address that says so (`?error=denied&state=…`); only the server knows it.
+     * For the desktop app use `handoffDeniedUrl`.
+     */
+    denyWebHandoff(request: HandoffRequest): Promise<string>;
 }
 export declare function createPasskeyClient(options: PasskeyClientOptions): PasskeyClient;
 /**

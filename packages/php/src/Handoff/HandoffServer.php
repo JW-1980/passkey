@@ -30,7 +30,7 @@ use Jw1980\Passkey\PasskeyException;
  */
 final class HandoffServer
 {
-    private const TOKEN = '/^[A-Za-z0-9_-]{43}$/';
+    private const TOKEN = '/^[A-Za-z0-9_-]{43}$/D';
 
     private const CLIENT_NAME = '/^[A-Za-z0-9._-]{1,64}$/D';
 
@@ -45,7 +45,7 @@ final class HandoffServer
         array $clients = [],
     ) {
         $this->clients = self::validateClients($clients);
-        if (preg_match('#^/[A-Za-z0-9/_-]*$#', $callbackPath) !== 1) {
+        if (preg_match('#^/[A-Za-z0-9/_-]*$#D', $callbackPath) !== 1) {
             throw new InvalidArgumentException('The callback path must start with "/" and hold only letters, digits, "/", "_" and "-".');
         }
         if ($codeTtlSeconds < 10 || $codeTtlSeconds > 600) {
@@ -68,7 +68,11 @@ final class HandoffServer
     {
         $valid = [];
         foreach ($clients as $name => $address) {
-            if (! is_string($name) || preg_match(self::CLIENT_NAME, $name) !== 1) {
+            // PHP turns a key of digits only ("123") into a number, as it does the keys of a list.
+            if (is_int($name)) {
+                throw new InvalidArgumentException('passkey.handoff.clients must be keyed by client name; a name of digits only (or a list without names) is not supported. Put at least one letter in the name.');
+            }
+            if (preg_match(self::CLIENT_NAME, $name) !== 1) {
                 throw new InvalidArgumentException('passkey.handoff.clients must map a client name (letters, digits, ".", "_" and "-") to an https address.');
             }
             if (! is_string($address) || preg_match('/^[\x21-\x7E]+$/D', $address) !== 1
@@ -95,10 +99,8 @@ final class HandoffServer
      */
     public function authorize(string $userId, string $challenge, int $port, string $state, array $context = []): string
     {
-        self::requireValidRequest($userId, $challenge, $state);
-        if ($port < 1024 || $port > 65535) {
-            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
-        }
+        self::requireUser($userId);
+        $this->checkRequest($challenge, $state, $port, null);
         $code = $this->issue($userId, $challenge, null, $context);
 
         return "http://127.0.0.1:{$port}{$this->callbackPath}?code={$code}&state={$state}";
@@ -112,14 +114,45 @@ final class HandoffServer
      */
     public function authorizeClient(string $userId, string $challenge, string $client, string $state, array $context = []): string
     {
-        self::requireValidRequest($userId, $challenge, $state);
-        $address = $this->clients[$client] ?? null;
-        if ($address === null) {
-            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
-        }
+        self::requireUser($userId);
+        $this->checkRequest($challenge, $state, null, $client);
         $code = $this->issue($userId, $challenge, $client, $context);
 
-        return "{$address}?code={$code}&state={$state}";
+        return "{$this->clients[$client]}?code={$code}&state={$state}";
+    }
+
+    /**
+     * Refuses a request no code would be issued for: a malformed challenge or state, not exactly
+     * one of `$port` (desktop app) and `$client` (web client), a port outside 1024 to 65535 or an
+     * unknown client. Call it before anything that acts on the request.
+     *
+     * @throws PasskeyException
+     */
+    public function checkRequest(string $challenge, string $state, ?int $port, ?string $client): void
+    {
+        if (preg_match(self::TOKEN, $challenge) !== 1 || preg_match(self::TOKEN, $state) !== 1
+            || ($port === null) === ($client === null)
+            || ($port !== null && ($port < 1024 || $port > 65535))
+            || ($client !== null && ! isset($this->clients[$client]))) {
+            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
+        }
+    }
+
+    /**
+     * The address that tells a web client the person declined: its configured address with
+     * `error=denied` and the request's `state`. No code is issued. For the desktop app the page
+     * builds the loopback address itself.
+     *
+     * @throws PasskeyException for an unknown client or a malformed state
+     */
+    public function denyClient(string $client, string $state): string
+    {
+        $address = $this->clients[$client] ?? null;
+        if ($address === null || preg_match(self::TOKEN, $state) !== 1) {
+            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
+        }
+
+        return "{$address}?error=denied&state={$state}";
     }
 
     /**
@@ -131,7 +164,7 @@ final class HandoffServer
     public function exchange(string $code, string $codeVerifier, ?string $client = null): HandoffGrant
     {
         // RFC 7636 §4.1: 43 to 128 unreserved characters.
-        if (preg_match(self::TOKEN, $code) !== 1 || preg_match('/^[A-Za-z0-9._~-]{43,128}$/', $codeVerifier) !== 1) {
+        if (preg_match(self::TOKEN, $code) !== 1 || preg_match('/^[A-Za-z0-9._~-]{43,128}$/D', $codeVerifier) !== 1) {
             throw PasskeyException::invalidHandoff();
         }
         $payload = $this->codes->pull(self::key($code));
@@ -147,12 +180,12 @@ final class HandoffServer
         /** @var array<string, mixed> $context */
         $context = is_array($state['context'] ?? null) ? $state['context'] : [];
 
-        return new HandoffGrant($state['userId'], $context);
+        return new HandoffGrant($state['userId'], $context, is_string($state['client'] ?? null) ? $state['client'] : null);
     }
 
-    private static function requireValidRequest(string $userId, string $challenge, string $state): void
+    private static function requireUser(string $userId): void
     {
-        if ($userId === '' || preg_match(self::TOKEN, $challenge) !== 1 || preg_match(self::TOKEN, $state) !== 1) {
+        if ($userId === '') {
             throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
         }
     }

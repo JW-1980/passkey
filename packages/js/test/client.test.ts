@@ -492,6 +492,40 @@ describe('authorizeHandoff', () => {
   });
 });
 
+describe('denyWebHandoff', () => {
+  const web = { challenge: 'c'.repeat(43), client: 'web', state: 's'.repeat(43) };
+
+  it('asks for the address that tells the web client, with its name and state only', async () => {
+    const redirect = `https://web.example/done?error=denied&state=${web.state}`;
+    const { fetch, calls } = fakeFetch([json({ redirect })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.denyWebHandoff(web)).resolves.toBe(redirect);
+    expect(calls[0]).toMatchObject({ url: '/passkey/handoff/deny', body: { client: 'web', state: web.state } });
+    expect(calls[0]?.body).not.toHaveProperty('challenge');
+  });
+
+  it.each([
+    `http://web.example/done?error=denied&state=${web.state}`,
+    `https://web.example/done?error=denied&state=${'x'.repeat(43)}`,
+    `https://web.example/done?state=${web.state}`,
+    `https://web.example/done?error=other&state=${web.state}`,
+    `https://web.example/done?error=denied&code=abc&state=${web.state}`,
+    `https://user@web.example/done?error=denied&state=${web.state}`,
+    'javascript:alert(1)',
+  ])('refuses to go to %s', async (redirect) => {
+    const { fetch } = fakeFetch([json({ redirect })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.denyWebHandoff(web)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('asks nothing for the desktop app', async () => {
+    const { fetch, calls } = fakeFetch([]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+    await expect(client.denyWebHandoff({ challenge: 'c', port: 51234, state: web.state })).rejects.toMatchObject({ code: 'unknown' });
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('purpose (L19)', () => {
   it('sends the purpose with the registration options and with a list request, and only when given', async () => {
     const { fetch, calls } = fakeFetch([

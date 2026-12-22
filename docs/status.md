@@ -660,13 +660,13 @@ phpstan/phpstan` on a throw-away copy of `composer.json`), so static analysis di
 
 | Check | Result |
 |---|---|
-| `vendor/bin/phpunit -c phpunit.xml` (Unit, Laravel, Firebase) | 450 tests, 2738 assertions, 0 failures, 3 skipped (ML-DSA; two tests that need the Firebase emulator) |
+| `vendor/bin/phpunit -c phpunit.xml` (Unit, Laravel, Firebase) | 463 tests, 2799 assertions, 0 failures, 3 skipped (ML-DSA; two tests that need the Firebase emulator) |
 | `vendor/bin/pint --test` | passed |
-| `npm test`, `npm run typecheck` in `packages/js` | 272 tests passed; no type errors |
+| `npm test`, `npm run typecheck` in `packages/js` | 292 tests passed; no type errors |
 | `npm run check:dist`, `npm run check:dropin` after rebuilding | both equal a fresh build |
 | `node --test e2e/dropin.e2e.mjs` | 14 of 14 passed (Chromium) |
-| `node --test e2e/passkey.e2e.mjs` with the desktop example built | 9 of 9 passed, including the desktop handoff |
-| The new tests with a protection removed | without the client check in `HandoffServer::exchange` 7 tests fail; without the notice before storing 4 tests fail |
+| `node --test e2e/passkey.e2e.mjs` | 6 of 9 passed, 3 skipped: the three desktop handoff tests need the desktop example, which was not built for this run. They passed (9 of 9) before the review fixes of the same day |
+| The new tests with a protection removed | without the client check in `HandoffServer::exchange` 7 tests fail and without the notice before storing 4 tests fail (before the review fixes). After them: without `/D`, without the check before `approve()`, with the exception message logged: 1, 1 and 2 PHP tests fail; without the `webClients` opt-in and with any `state` using the pending sign-in up: 2 and 9 JavaScript tests fail |
 
 Not run: MySQL and MariaDB, PHPStan, Windows, the Rust crates' tests (unchanged), and the web
 client handoff in a browser across two origins (only unit and HTTP tests of its two halves).
@@ -708,7 +708,6 @@ client handoff in a browser across two origins (only unit and HTTP tests of its 
 | `CredentialStore` gained `countByAlgorithm()`: an application with its own implementation of the interface must add it (no such implementation exists in this repository) | LOW | REPORTED |
 | Removing an algorithm from the list also stops sign-in with existing passkeys of that algorithm; there is no separate "still accepted for sign-in" list | MEDIUM | REPORTED |
 | Passkeys stored before 9 December 2026 have `algorithm` = `NULL`; there is no backfill from the stored COSE key | LOW | REPORTED |
-| A person who declines on the approval page of a web client has no way back with a refusal: the page does not know the client's address and the server has no refusal route for it (`handoffDeniedUrl` is for the desktop app). The web client only notices that nothing comes back | LOW | REPORTED |
 
 ## Merge of the remote branch into the version bump (9 December 2026, Linux)
 

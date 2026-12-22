@@ -117,8 +117,9 @@ final class ConfiguredAppTest extends TestCase
         self::assertSame(self::STATE, $query['state']);
         $this->signOut();
 
+        // The completer is told whom the code is for, when it approves and when it issues.
         $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER, 'client' => 'web'])
-            ->assertOk()->assertJsonPath('token', "desktop-session-of-{$user->id}");
+            ->assertOk()->assertJsonPath('token', "web-session-of-{$user->id}")->assertJsonPath('approvedFor', 'web');
         $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER, 'client' => 'web'])
             ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
     }
@@ -167,6 +168,53 @@ final class ConfiguredAppTest extends TestCase
                 ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
         }
         $this->assertDatabaseCount('passkey_challenges', 0);
+    }
+
+    public function test_the_application_is_not_asked_about_a_request_that_gets_no_code(): void
+    {
+        $user = $this->user();
+        TestHandoff::$approvals = [];
+        foreach ([
+            ['client' => 'nobody'],
+            ['port' => 80],
+            ['port' => 65536],
+            ['port' => 51234, 'challenge' => 'short'],
+        ] as $body) {
+            $this->actingAs($user)
+                ->postJson('/passkey/handoff/authorize', $body + ['challenge' => self::CHALLENGE, 'state' => self::STATE])
+                ->assertStatus(422);
+        }
+        self::assertSame([], TestHandoff::$approvals);
+
+        $this->actingAs($user)->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'client' => 'web', 'state' => self::STATE])->assertOk();
+        $this->actingAs($user)->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'port' => 51234, 'state' => self::STATE])->assertOk();
+        self::assertSame(['web', null], TestHandoff::$approvals);
+    }
+
+    public function test_a_declined_web_client_is_sent_to_its_configured_address_without_a_code(): void
+    {
+        $user = $this->user();
+
+        $this->actingAs($user)
+            ->postJson('/passkey/handoff/deny', ['client' => 'web', 'state' => self::STATE, 'redirect' => 'https://evil.example/'])
+            ->assertOk()->assertExactJson(['redirect' => 'https://web.example/done?error=denied&state='.self::STATE]);
+
+        foreach ([
+            ['client' => 'nobody', 'state' => self::STATE],
+            ['client' => ['web'], 'state' => self::STATE],
+            ['client' => 'web'],
+            ['client' => 'web', 'state' => 'short'],
+            ['state' => self::STATE],
+        ] as $body) {
+            $this->actingAs($user)->postJson('/passkey/handoff/deny', $body)
+                ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
+        }
+        $this->assertDatabaseCount('passkey_challenges', 0);
+    }
+
+    public function test_a_guest_cannot_ask_for_the_refusal_address(): void
+    {
+        $this->postJson('/passkey/handoff/deny', ['client' => 'web', 'state' => self::STATE])->assertUnauthorized();
     }
 
     public function test_a_return_address_sent_by_the_caller_is_ignored(): void
@@ -229,17 +277,25 @@ final class ConfiguredAppTest extends TestCase
 
 final class TestHandoff implements CompletesHandoff
 {
-    public function approve(Request $request, Authenticatable $user): array
+    /** @var list<string|null> The client of every approval that reached the application. */
+    public static array $approvals = [];
+
+    public function approve(Request $request, Authenticatable $user, ?string $client = null): array
     {
         if ($user->name === 'Blocked') {
             throw PasskeyException::invalidPasskey();
         }
+        self::$approvals[] = $client;
 
-        return ['approvedBy' => $user->email];
+        return ['approvedBy' => $user->email] + ($client === null ? [] : ['approvedFor' => $client]);
     }
 
     public function complete(Request $request, HandoffGrant $grant): array
     {
-        return ['token' => "desktop-session-of-{$grant->userId}", 'approvedBy' => $grant->context['approvedBy']];
+        // The kind of session follows from whom the code was issued for.
+        $kind = $grant->client ?? 'desktop';
+
+        return ['token' => "{$kind}-session-of-{$grant->userId}", 'approvedBy' => $grant->context['approvedBy']]
+            + ($grant->client === null ? [] : ['approvedFor' => $grant->context['approvedFor']]);
     }
 }

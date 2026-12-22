@@ -4,12 +4,12 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const CLIENT = /^[A-Za-z0-9._-]{1,64}$/;
 /**
  * Reads a handoff request from the address of the approval page: `challenge`, `state` and exactly
- * one of `port` (desktop app) or `client` (web client), either in the query
+ * one of `port` (desktop app) or, with `webClients`, `client` (web client), either in the query
  * (`/desktop-sign-in?challenge=…`) or behind a hash route (`/#/desktop-sign-in?challenge=…`).
  * Returns `null` when the address holds no valid request; the page must then show an error instead
  * of asking the server for a code.
  */
-export function readHandoffRequest(address) {
+export function readHandoffRequest(address, options = {}) {
     let url;
     try {
         url = new URL(String(address));
@@ -31,6 +31,9 @@ export function readHandoffRequest(address) {
         return null;
     }
     if (client.length === 1) {
+        if (options.webClients !== true) {
+            return null;
+        }
         const name = client[0] ?? '';
         return CLIENT.test(name) ? { challenge: challengeValue, client: name, state: stateValue } : null;
     }

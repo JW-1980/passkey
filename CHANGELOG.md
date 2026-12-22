@@ -10,14 +10,23 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
   checked at start-up), `HandoffServer::authorizeClient()`, `HandoffServer::exchange(…, $client)`
   and `handoff/authorize` with `client` instead of `port`. The return address always comes from the
   server's configuration; a code is bound to the client it was issued for. JS: new
-  `@jw-1980/passkey/web-handoff` (`beginWebHandoff`, `finishWebHandoff`), `readHandoffRequest`
-  reads `client`, `authorizeHandoff` accepts a client request.
+  `@jw-1980/passkey/web-handoff` (`beginWebHandoff`, `finishWebHandoff`, which removes `code` and
+  `state` from the address bar), `readHandoffRequest` reads `client` only with `webClients: true`
+  (drop-in: `configure({ webClients: true })`; no confirmation code for a web client),
+  `authorizeHandoff` accepts a client request. A declined sign-in goes back with `POST handoff/deny`
+  (`denyWebHandoff`).
 - **Notice before storing on the session routes**: a `PasskeyNotifier` bound in the container is
   told before a new passkey is stored (proof `session`); when it fails, `register/verify` answers
   `503 unavailable` and stores nothing (`passkey.registration.notifier_failure_blocks`, default
-  true). Without a bound notifier nothing changes.
+  true). Without a bound notifier nothing changes. A notifier and a `PasskeyRegistered` listener
+  that both send tell the holder twice; with `EventNotifier` the event fires before storing, also
+  when storing then fails ([`docs/protocol.md`](docs/protocol.md), *Notice before storing*).
 
 ### Changed
+
+- **PHP, `CompletesHandoff`**: `approve()` takes a third parameter `?string $client = null`, so
+  every implementation must add it. `HandoffGrant` has `?string $client`: choose the session from it.
+  The request is checked (format, port, known client) before `approve()` runs.
 
 - **TypeScript**: `HandoffRequest` is now a union of a desktop request (`port`) and a web client
   request (`client`); code that reads `.port` of a parsed request must check for it. An address that

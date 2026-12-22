@@ -18,7 +18,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Server secrets at rest | The challenge table holds only the SHA-256 of ceremony IDs and handoff codes |
 | Passkey table | Public keys only, never returned by a route. Treat the table and the registration traffic as **sensitive now**: since 2 December 2026 it is no longer safe to say that a leaked ES256 public key is harmless (see [December 2026 status](#december-2026-status-of-256-bit-curves)) |
 | Signature algorithms | An ordered allow-list, ES256 and RS256 by default; ES384 and (where verifiable) ML-DSA can be added. The same list drives the options, the registration check and the sign-in verifier; only algorithms the running PHP can verify can be listed |
-| Web client handoff | Code only to the exact `https` address configured for the client's name (never taken from a request; a wrong configuration stops the start-up), bound to the PKCE challenge and the client name, single-use, 60 seconds; the web client checks `state` |
+| Web client handoff | Code only to the exact `https` address configured for the client's name (never taken from a request; a wrong configuration stops the start-up), bound to the PKCE challenge and the client name, single-use, 60 seconds; the web client checks `state`; an approval page serves web clients only when it opts in, and the server issues nothing for a declined sign-in |
 | Desktop handoff | Code only to `127.0.0.1`, bound to the app's PKCE challenge, single-use, 60 seconds; `state` checked in constant time by the app; the app's listener ignores anything that is not the exact callback with the exact `state`; only callbacks with a wrong `state` count (32, then it gives up), other requests get `404`; connections are read apart from each other (8 at a time, 2 seconds each, 1024 in all) |
 | Desktop handoff: which sign-in is approved | The app and the approval page show the same confirmation code, derived from `state` (`docs/protocol.md`, *Confirmation code*); the app has it on screen before it waits. A page reached through someone else's link shows another code |
 | Desktop handoff: answer page | Every configured text of the page the browser ends on (title, texts per outcome, extra sentence) is HTML-escaped; the page loads nothing and declares `color-scheme: light dark` |
@@ -52,12 +52,20 @@ What the library guarantees, what it leaves to the application, and why.
   `PasskeyNotifier` bound in the container: it is told before the passkey is stored, and a failing
   one stores nothing (`passkey.registration.notifier_failure_blocks`). The `PasskeyRegistered`
   listener works too, but runs after storing.
+- **Approving a handoff is always a deliberate click.** The library cannot see how the approval page
+  calls `handoff/authorize`: the server checks the signed-in session and the CSRF token, not that a
+  person pressed a button. The page must never call `authorizeHandoff` on load or by itself; it
+  shows what is approved first (the confirmation code of a desktop sign-in, the client's name of a
+  web client) and approves only on the person's own action. Without that, a link alone signs someone
+  else's app or client in as the visitor.
 - **Web clients of the handoff.** Every address in `passkey.handoff.clients` receives sign-in codes:
   list only your own origins. The code is in the query of that address, so it reaches that web
   server's log and history; it is worthless without the verifier and dies after one use or 60
-  seconds. Remove it from the address bar (`history.replaceState`) before loading anything from
+  seconds. `finishWebHandoff` removes it from the address bar; call it before loading anything from
   elsewhere, and serve the page with a strict `Referrer-Policy`. Set CORS on the exchange for
-  exactly those origins.
+  exactly those origins. Switch `webClients` on only on a page that shows the client's name, and let
+  the completer decide per client (`$client` in `approve()`, `HandoffGrant::$client` at the
+  exchange) what session it may get.
 - **Whether the account may sign in at all.** The library verifies the passkey; it does not know
   about blocked, unverified or suspended accounts. Check that where the sign-in is completed
   (`CompletesLogin` in Laravel), and on every request for accounts blocked later.

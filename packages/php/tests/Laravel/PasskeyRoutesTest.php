@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -105,17 +106,38 @@ final class PasskeyRoutesTest extends TestCase
 
     public function test_a_failing_notifier_stores_nothing(): void
     {
-        Event::fake([PasskeyRegistered::class]);
+        Event::fake([PasskeyRegistered::class, PasskeyRejected::class]);
         $notifier = new RecordingNotifier;
         $notifier->fail = true;
         $this->app->instance(PasskeyNotifier::class, $notifier);
 
-        $this->registerAttempt($this->user())
-            ->assertStatus(503)
-            ->assertExactJson(['error' => ['code' => 'unavailable', 'message' => 'The sign-in service is not reachable (notification). Please try again.']]);
+        $written = $this->errorLogOf(function (): void {
+            $this->registerAttempt($this->user())
+                ->assertStatus(503)
+                ->assertExactJson(['error' => ['code' => 'unavailable', 'message' => 'The sign-in service is not reachable (notification). Please try again.']]);
+        });
 
         $this->assertDatabaseCount('passkeys', 0);
         Event::assertNotDispatched(PasskeyRegistered::class);
+        Event::assertDispatched(PasskeyRejected::class, fn (PasskeyRejected $e): bool => $e->refusal->errorCode === 'unavailable' && $e->refusal->getPrevious() === null);
+        self::assertStringContainsString('(RuntimeException); the passkey is not stored', $written);
+        self::assertStringNotContainsString('mail server down', $written);
+    }
+
+    /** What `$action` writes to PHP's error log. */
+    private function errorLogOf(Closure $action): string
+    {
+        $log = (string) tempnam(sys_get_temp_dir(), 'passkey-log');
+        $previous = ini_set('error_log', $log);
+
+        try {
+            $action();
+
+            return (string) file_get_contents($log);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($log);
+        }
     }
 
     public function test_the_application_may_let_a_failing_notifier_pass(): void
@@ -124,19 +146,12 @@ final class PasskeyRoutesTest extends TestCase
         $notifier = new RecordingNotifier;
         $notifier->fail = true;
         $this->app->instance(PasskeyNotifier::class, $notifier);
-        $log = tempnam(sys_get_temp_dir(), 'passkey-log');
-        $previous = ini_set('error_log', (string) $log);
-
-        try {
+        $written = $this->errorLogOf(function (): void {
             $this->registerAttempt($this->user())->assertCreated();
-            $written = (string) file_get_contents((string) $log);
-        } finally {
-            ini_set('error_log', (string) $previous);
-            unlink((string) $log);
-        }
+        });
 
         $this->assertDatabaseCount('passkeys', 1);
-        self::assertStringContainsString('RuntimeException', $written);
+        self::assertStringContainsString('(RuntimeException); the passkey is stored', $written);
         self::assertStringNotContainsString('mail server down', $written);
     }
 
@@ -157,9 +172,14 @@ final class PasskeyRoutesTest extends TestCase
     {
         $this->app->bind(PasskeyNotifier::class, fn () => new \stdClass);
 
-        $this->registerAttempt($this->user())->assertStatus(500)->assertJsonPath('error.code', 'configuration');
+        $written = $this->errorLogOf(function (): void {
+            $this->registerAttempt($this->user())->assertStatus(500)
+                ->assertExactJson(['error' => ['code' => 'configuration', 'message' => 'The sign-in service is not available.']]);
+        });
 
         $this->assertDatabaseCount('passkeys', 0);
+        self::assertStringContainsString('passkey: configuration error: the container binding', $written);
+        self::assertStringNotContainsString('Firebase', $written);
     }
 
     public function test_registration_options_describe_the_signed_in_account_and_this_site(): void

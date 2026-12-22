@@ -13,7 +13,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
-use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
 use Jw1980\Passkey\Laravel\EventNotifier;
@@ -159,7 +158,8 @@ final class PasskeyController
         $notifier = $this->container->make(PasskeyNotifier::class);
         if (! $notifier instanceof PasskeyNotifier) {
             // Never register unannounced because of a wrong binding.
-            throw FirebaseException::configuration('The container binding of '.PasskeyNotifier::class.' must implement it.');
+            error_log('passkey: configuration error: the container binding of '.PasskeyNotifier::class.' must implement it.');
+            throw PasskeyException::configuration();
         }
 
         return $notifier;
@@ -177,11 +177,12 @@ final class PasskeyController
             // application's middleware on register/* decided that.
             $notifier->passkeyAdded($userId, $passkey, 'session');
         } catch (Throwable $failure) {
-            if (config('passkey.registration.notifier_failure_blocks') !== false) {
-                throw FirebaseException::unavailable('notification', $failure);
-            }
+            $blocks = config('passkey.registration.notifier_failure_blocks') !== false;
             // Only the exception class is logged: no address, no account id, no message.
-            error_log('passkey: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is stored');
+            error_log('passkey: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is '.($blocks ? 'not ' : '').'stored');
+            if ($blocks) {
+                throw PasskeyException::unavailable('notification');
+            }
         }
     }
 

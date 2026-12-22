@@ -173,6 +173,12 @@ export interface PasskeyClient {
    * configured `https` address of a web client.
    */
   authorizeHandoff(request: HandoffRequest): Promise<string>;
+  /**
+   * Browser page of the handoff: the person declined a web client's sign-in. Resolves with the
+   * client's configured address that says so (`?error=denied&state=…`); only the server knows it.
+   * For the desktop app use `handoffDeniedUrl`.
+   */
+  denyWebHandoff(request: HandoffRequest): Promise<string>;
 }
 
 interface CeremonyStart<T> {
@@ -182,22 +188,33 @@ interface CeremonyStart<T> {
 
 /** `https://…?code=…&state=<state>` without user info or fragment. */
 function isWebReturn(redirect: string, state: string): boolean {
+  const query = webAnswer(redirect, state);
+  return query !== null && query.getAll('code').length === 1;
+}
+
+/** A refusal for a web client: says `denied` and carries no code. */
+function isWebDenial(redirect: string, state: string): boolean {
+  const query = webAnswer(redirect, state);
+  return query !== null && !query.has('code') && query.getAll('error').join() === 'denied';
+}
+
+/** The query of an `https` address without user info or fragment that carries this `state`, else null. */
+function webAnswer(redirect: string, state: string): URLSearchParams | null {
   let url: URL;
   try {
     url = new URL(redirect);
   } catch {
-    return false;
+    return null;
   }
   const states = url.searchParams.getAll('state');
-  return (
-    redirect.startsWith('https://') &&
+  return redirect.startsWith('https://') &&
     url.username === '' &&
     url.password === '' &&
     url.hash === '' &&
-    url.searchParams.getAll('code').length === 1 &&
     states.length === 1 &&
     states[0] === state
-  );
+    ? url.searchParams
+    : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -597,6 +614,18 @@ export function createPasskeyClient(options: PasskeyClientOptions): PasskeyClien
           ? redirect.startsWith(`http://127.0.0.1:${request.port}/`)
           : isWebReturn(redirect, request.state))
       ) {
+        return redirect;
+      }
+      throw new PasskeyError('invalid_response', 'The server sent a handoff address this client refuses.');
+    },
+
+    async denyWebHandoff(request) {
+      if (typeof request?.client !== 'string') {
+        throw new PasskeyError('unknown', 'Only the sign-in of a web client is refused through the server.');
+      }
+      const payload = await call('POST', '/handoff/deny', { client: request.client, state: request.state });
+      const redirect = isRecord(payload) ? payload.redirect : undefined;
+      if (typeof redirect === 'string' && isWebDenial(redirect, request.state)) {
         return redirect;
       }
       throw new PasskeyError('invalid_response', 'The server sent a handoff address this client refuses.');

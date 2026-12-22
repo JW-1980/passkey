@@ -6,10 +6,9 @@
  *
  * ```ts
  * location.assign(await beginWebHandoff('https://auth.example/sign-in-handoff', 'web'));
- * // … on the configured return address:
+ * // … on the configured return address (the call also takes code and state out of the address bar):
  * const grant = finishWebHandoff(location);
  * if (grant !== null) {
- *   history.replaceState(null, '', location.pathname); // take the code out of the address bar
  *   await post('https://auth.example/passkey/handoff/exchange', {
  *     code: grant.code, code_verifier: grant.codeVerifier, client: 'web',
  *   });
@@ -70,10 +69,16 @@ export async function beginWebHandoff(pageUrl: string | URL, client: string): Pr
 }
 
 /**
- * Reads the return to the client's address. Resolves to `{ code, codeVerifier }` when `location`
- * carries the `state` of the sign-in this tab started, else to `null`: an ordinary page load (no
- * `code` or `state`, which keeps the pending sign-in), a foreign or forged `state`, a malformed
- * code, an `error`, or nothing pending. Any address with a `code` or `state` uses the pending sign-in up.
+ * Reads the return to the client's address. Gives `{ code, codeVerifier }` when `location` carries
+ * the `state` of the sign-in this tab started, else `null`: an ordinary page load (no `code` or
+ * `state`), a foreign or forged `state`, a malformed code, an `error` (the person declined:
+ * `error=denied`), or nothing pending.
+ *
+ * The pending sign-in is used up by an address with one well-formed `state`, whether it matches or
+ * not; any other address keeps it. When the address has a `code` or `state` and is the page's own
+ * (`location.href`), `code`, `state` and `error` are removed from the address bar and the current
+ * history entry, also when the result is `null`. Read them before the call if you need them, and
+ * call this on the return address only.
  */
 export function finishWebHandoff(location: string | URL | Location): WebHandoffGrant | null {
   let url: URL;
@@ -87,12 +92,33 @@ export function finishWebHandoff(location: string | URL | Location): WebHandoffG
   if (code.length === 0 && state.length === 0) {
     return null;
   }
+  forgetInAddressBar(url);
+  if (state.length !== 1 || !TOKEN.test(state[0] ?? '')) {
+    return null;
+  }
   const pending = takePending();
-  if (pending === null || url.searchParams.has('error') || code.length !== 1 || state.length !== 1 || state[0] !== pending.state) {
+  if (pending === null || url.searchParams.has('error') || code.length !== 1 || state[0] !== pending.state) {
     return null;
   }
   const value = code[0] ?? '';
   return TOKEN.test(value) ? { code: value, codeVerifier: pending.verifier } : null;
+}
+
+/** Takes the answer out of the address bar, when `url` is the address the page is showing. */
+function forgetInAddressBar(url: URL): void {
+  const { history, location } = globalThis as { history?: History; location?: Location };
+  if (history === undefined || typeof history.replaceState !== 'function' || location?.href !== url.href) {
+    return;
+  }
+  const clean = new URL(url.href);
+  for (const name of ['code', 'state', 'error']) {
+    clean.searchParams.delete(name);
+  }
+  try {
+    history.replaceState(history.state, '', clean.pathname + clean.search + clean.hash);
+  } catch {
+    // A sandboxed document may refuse; the code is single-use and the sign-in must still finish.
+  }
 }
 
 function parsePage(pageUrl: string | URL): URL {
