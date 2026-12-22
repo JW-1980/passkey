@@ -4,17 +4,25 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Testing\TestResponse;
 use Jw1980\Passkey\AuthenticationResult;
 use Jw1980\Passkey\Base64Url;
+use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
+use Jw1980\Passkey\Laravel\EventNotifier;
 use Jw1980\Passkey\Laravel\Events\PasskeyAuthenticated;
 use Jw1980\Passkey\Laravel\Events\PasskeyDeleted;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Events\PasskeyRejected;
 use Jw1980\Passkey\Laravel\SessionLogin;
+use Jw1980\Passkey\StoredPasskey;
+use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
+use Jw1980\Passkey\Tests\Support\TestUser;
 
 final class PasskeyRoutesTest extends TestCase
 {
@@ -41,6 +49,137 @@ final class PasskeyRoutesTest extends TestCase
         self::assertIsInt(session(SessionLogin::CONFIRMED_AT));
         Event::assertDispatched(PasskeyAuthenticated::class, fn (PasskeyAuthenticated $e): bool => $e->result->userId === (string) $user->id);
         $this->assertDatabaseHas('passkeys', ['user_id' => (string) $user->id, 'counter' => 1]);
+    }
+
+    /** Starts and finishes a registration and returns the answer of `register/verify`. */
+    private function registerAttempt(TestUser $user, ?string $name = 'Laptop'): TestResponse
+    {
+        $device = new SoftPasskey;
+        $options = $this->actingAs($user)->postJson('/passkey/register/options')->assertOk()->json();
+
+        return $this->actingAs($user)->postJson('/passkey/register/verify', array_filter([
+            'ceremony' => $options['ceremony'],
+            'credential' => $device->register($options['publicKey'], self::ORIGIN),
+            'name' => $name,
+        ]));
+    }
+
+    public function test_without_a_bound_notifier_the_event_comes_after_storing_without_proof(): void
+    {
+        $seen = [];
+        Event::listen(PasskeyRegistered::class, function (PasskeyRegistered $e) use (&$seen): void {
+            $seen[] = [DB::table('passkeys')->count(), $e->proof];
+        });
+
+        $this->registerAttempt($this->user())->assertCreated();
+
+        self::assertSame([[1, null]], $seen);
+    }
+
+    public function test_a_bound_notifier_is_told_before_the_passkey_is_stored(): void
+    {
+        $notifier = new RecordingNotifier;
+        $storedWhenTold = null;
+        $this->app->instance(PasskeyNotifier::class, new class($notifier, $storedWhenTold) implements PasskeyNotifier
+        {
+            public function __construct(private readonly RecordingNotifier $inner, private ?int &$stored) {}
+
+            public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
+            {
+                $this->stored = DB::table('passkeys')->count();
+                $this->inner->passkeyAdded($userId, $passkey, $proof);
+            }
+
+            public function passkeyRemoved(string $userId, string $credentialId): void {}
+
+            public function passkeysRevoked(string $userId, int $count): void {}
+        });
+        $user = $this->user();
+
+        $this->registerAttempt($user)->assertCreated();
+
+        self::assertSame(0, $storedWhenTold);
+        self::assertSame(["added:{$user->id}:Laptop"], $notifier->sent);
+        self::assertSame([['added', (string) $user->id, 'session']], $notifier->events);
+        $this->assertDatabaseCount('passkeys', 1);
+    }
+
+    public function test_a_failing_notifier_stores_nothing(): void
+    {
+        Event::fake([PasskeyRegistered::class, PasskeyRejected::class]);
+        $notifier = new RecordingNotifier;
+        $notifier->fail = true;
+        $this->app->instance(PasskeyNotifier::class, $notifier);
+
+        $written = $this->errorLogOf(function (): void {
+            $this->registerAttempt($this->user())
+                ->assertStatus(503)
+                ->assertExactJson(['error' => ['code' => 'unavailable', 'message' => 'The sign-in service is not reachable (notification). Please try again.']]);
+        });
+
+        $this->assertDatabaseCount('passkeys', 0);
+        Event::assertNotDispatched(PasskeyRegistered::class);
+        Event::assertDispatched(PasskeyRejected::class, fn (PasskeyRejected $e): bool => $e->refusal->errorCode === 'unavailable' && $e->refusal->getPrevious() === null);
+        self::assertStringContainsString('(RuntimeException); the passkey is not stored', $written);
+        self::assertStringNotContainsString('mail server down', $written);
+    }
+
+    /** What `$action` writes to PHP's error log. */
+    private function errorLogOf(Closure $action): string
+    {
+        $log = (string) tempnam(sys_get_temp_dir(), 'passkey-log');
+        $previous = ini_set('error_log', $log);
+
+        try {
+            $action();
+
+            return (string) file_get_contents($log);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($log);
+        }
+    }
+
+    public function test_the_application_may_let_a_failing_notifier_pass(): void
+    {
+        config(['passkey.registration.notifier_failure_blocks' => false]);
+        $notifier = new RecordingNotifier;
+        $notifier->fail = true;
+        $this->app->instance(PasskeyNotifier::class, $notifier);
+        $written = $this->errorLogOf(function (): void {
+            $this->registerAttempt($this->user())->assertCreated();
+        });
+
+        $this->assertDatabaseCount('passkeys', 1);
+        self::assertStringContainsString('(RuntimeException); the passkey is stored', $written);
+        self::assertStringNotContainsString('mail server down', $written);
+    }
+
+    public function test_a_bound_event_notifier_announces_exactly_once_before_storing(): void
+    {
+        $this->app->bind(PasskeyNotifier::class, EventNotifier::class);
+        $seen = [];
+        Event::listen(PasskeyRegistered::class, function (PasskeyRegistered $e) use (&$seen): void {
+            $seen[] = [DB::table('passkeys')->count(), $e->proof];
+        });
+
+        $this->registerAttempt($this->user())->assertCreated();
+
+        self::assertSame([[0, 'session']], $seen);
+    }
+
+    public function test_a_wrong_notifier_binding_registers_nothing(): void
+    {
+        $this->app->bind(PasskeyNotifier::class, fn () => new \stdClass);
+
+        $written = $this->errorLogOf(function (): void {
+            $this->registerAttempt($this->user())->assertStatus(500)
+                ->assertExactJson(['error' => ['code' => 'configuration', 'message' => 'The sign-in service is not available.']]);
+        });
+
+        $this->assertDatabaseCount('passkeys', 0);
+        self::assertStringContainsString('passkey: configuration error: the container binding', $written);
+        self::assertStringNotContainsString('Firebase', $written);
     }
 
     public function test_registration_options_describe_the_signed_in_account_and_this_site(): void

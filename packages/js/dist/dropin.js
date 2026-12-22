@@ -112,6 +112,7 @@ export function createDropIn(environment) {
     let baseUrlProblem = NO_BASE_URL;
     let headers = null;
     let credentials = 'same-origin';
+    let webClients = false;
     let client = null;
     try {
         baseUrl = scriptBaseUrl(environment.script, environment.pageUrl());
@@ -147,9 +148,9 @@ export function createDropIn(environment) {
         return client;
     }
     function requestFromPage() {
-        const request = readHandoffRequest(environment.pageUrl());
+        const request = readHandoffRequest(environment.pageUrl(), { webClients });
         if (request === null) {
-            throw configurationError('The page address holds no valid desktop sign-in request.');
+            throw configurationError('The page address holds no valid sign-in handoff request.');
         }
         return request;
     }
@@ -162,10 +163,17 @@ export function createDropIn(environment) {
         rename: async (id, name) => server().rename(id, name),
         remove: async (id) => server().remove(id),
         signalAccount: async () => server().signalAccount(),
-        handoffRequest: () => readHandoffRequest(environment.pageUrl()),
+        handoffRequest: () => readHandoffRequest(environment.pageUrl(), { webClients }),
         authorizeHandoff: async (request) => server().authorizeHandoff(request ?? requestFromPage()),
         denyHandoffUrl: (request, callbackPath) => handoffDeniedUrl(request ?? requestFromPage(), callbackPath),
-        handoffConfirmationCode: async (request) => handoffConfirmationCode((request ?? requestFromPage()).state),
+        denyWebHandoff: async (request) => server().denyWebHandoff(request ?? requestFromPage()),
+        handoffConfirmationCode: async (request) => {
+            const asked = request ?? requestFromPage();
+            if (asked.client !== undefined) {
+                throw configurationError('A web client sign-in has no confirmation code: show the client name (request.client) instead.');
+            }
+            return handoffConfirmationCode(asked.state);
+        },
         isPasskeyError,
         configure(config) {
             if (typeof config !== 'object' || config === null) {
@@ -203,9 +211,13 @@ export function createDropIn(environment) {
                 }
                 nextCredentials = config.credentials;
             }
+            if (config.webClients !== undefined && typeof config.webClients !== 'boolean') {
+                throw configurationError('Passkey.configure: webClients must be true or false.');
+            }
             baseUrl = nextBaseUrl;
             headers = nextHeaders;
             credentials = nextCredentials;
+            webClients = config.webClients ?? webClients;
             client = null;
             return api;
         },

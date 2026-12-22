@@ -21,6 +21,11 @@ export interface DropInConfig {
     headers?: Record<string, string> | HeaderSource | null;
     /** Cookie policy of `fetch`. Default `same-origin`. */
     credentials?: RequestCredentials;
+    /**
+     * The approval page also serves web clients (`client=…` in its address). Off by default. A page
+     * that switches it on shows the client's name (`request.client`) before the person approves.
+     */
+    webClients?: boolean;
 }
 /** What the script tag said. The bundle entry reads it from the real `<script>` element only. */
 export interface DropInScript {
@@ -54,15 +59,24 @@ export interface PasskeyDropIn {
      * Resolves with whether the platform took the signals; never rejects because of a signal.
      */
     signalAccount(): Promise<boolean>;
-    /** The desktop app's request in the page address, or `null` when the address holds no valid one. */
+    /**
+     * The request in the page address, or `null` when the address holds no valid one. A web client's
+     * request counts only after `configure({ webClients: true })`.
+     */
     handoffRequest(): HandoffRequest | null;
-    /** Asks for the single-use code and resolves with the loopback address to navigate to. */
+    /**
+     * Asks for the single-use code and resolves with the address to navigate to: the desktop app's
+     * loopback address or the web client's configured one. Call it only on the person's own click.
+     */
     authorizeHandoff(request?: HandoffRequest): Promise<string>;
     /** The loopback address that tells the desktop app the person declined. */
     denyHandoffUrl(request?: HandoffRequest, callbackPath?: string): string;
+    /** The same for a web client: asks the server for the client's address that says so. */
+    denyWebHandoff(request?: HandoffRequest): Promise<string>;
     /**
      * The confirmation code of the desktop sign-in (for example `6W58-LQ43`), to show next to the
-     * question: the desktop app shows the same code while it waits.
+     * question: the desktop app shows the same code while it waits. A web client has none: the call
+     * rejects, show `request.client` instead.
      */
     handoffConfirmationCode(request?: HandoffRequest): Promise<string>;
     isPasskeyError(value: unknown): value is PasskeyError;

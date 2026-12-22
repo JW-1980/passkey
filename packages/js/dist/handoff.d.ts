@@ -1,12 +1,21 @@
 import type { HandoffRequest } from './client.js';
 export { handoffConfirmationCode } from './handoff-code.js';
+export interface ReadHandoffOptions {
+    /**
+     * Also accept the request of a web client (`client=…`). Off by default: an approval page written
+     * for the desktop app shows a confirmation code, which a web client does not have. A page that
+     * switches this on shows the client's name (`request.client`) and asks before it approves.
+     */
+    webClients?: boolean;
+}
 /**
- * Reads the desktop app's handoff request from the address of the browser page: `challenge`,
- * `port` and `state`, either in the query (`/desktop-sign-in?challenge=…`) or behind a hash route
- * (`/#/desktop-sign-in?challenge=…`). Returns `null` when the address holds no valid request; the
- * page must then show an error instead of asking the server for a code.
+ * Reads a handoff request from the address of the approval page: `challenge`, `state` and exactly
+ * one of `port` (desktop app) or, with `webClients`, `client` (web client), either in the query
+ * (`/desktop-sign-in?challenge=…`) or behind a hash route (`/#/desktop-sign-in?challenge=…`).
+ * Returns `null` when the address holds no valid request; the page must then show an error instead
+ * of asking the server for a code.
  */
-export declare function readHandoffRequest(address: string | URL): HandoffRequest | null;
+export declare function readHandoffRequest(address: string | URL, options?: ReadHandoffOptions): HandoffRequest | null;
 /**
  * The loopback address that tells the desktop app the person declined.
  *

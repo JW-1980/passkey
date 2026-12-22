@@ -1,4 +1,33 @@
 import { PasskeyError } from './errors.js';
+/** `https://…?code=…&state=<state>` without user info or fragment. */
+function isWebReturn(redirect, state) {
+    const query = webAnswer(redirect, state);
+    return query !== null && query.getAll('code').length === 1;
+}
+/** A refusal for a web client: says `denied` and carries no code. */
+function isWebDenial(redirect, state) {
+    const query = webAnswer(redirect, state);
+    return query !== null && !query.has('code') && query.getAll('error').join() === 'denied';
+}
+/** The query of an `https` address without user info or fragment that carries this `state`, else null. */
+function webAnswer(redirect, state) {
+    let url;
+    try {
+        url = new URL(redirect);
+    }
+    catch {
+        return null;
+    }
+    const states = url.searchParams.getAll('state');
+    return redirect.startsWith('https://') &&
+        url.username === '' &&
+        url.password === '' &&
+        url.hash === '' &&
+        states.length === 1 &&
+        states[0] === state
+        ? url.searchParams
+        : null;
+}
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -360,8 +389,23 @@ export function createPasskeyClient(options) {
             const payload = await call('POST', '/handoff/authorize', request);
             const redirect = isRecord(payload) ? payload.redirect : undefined;
             // The server builds the loopback URL itself; anything else is refused here as well, so a
-            // tampered answer can never send the code to another host.
-            if (typeof redirect === 'string' && redirect.startsWith(`http://127.0.0.1:${request.port}/`)) {
+            // tampered answer can never send the code to another host. A web client's address is only
+            // known to the server: there the answer must be `https` and carry this request's `state`.
+            if (typeof redirect === 'string' &&
+                (request.client === undefined
+                    ? redirect.startsWith(`http://127.0.0.1:${request.port}/`)
+                    : isWebReturn(redirect, request.state))) {
+                return redirect;
+            }
+            throw new PasskeyError('invalid_response', 'The server sent a handoff address this client refuses.');
+        },
+        async denyWebHandoff(request) {
+            if (typeof request?.client !== 'string') {
+                throw new PasskeyError('unknown', 'Only the sign-in of a web client is refused through the server.');
+            }
+            const payload = await call('POST', '/handoff/deny', { client: request.client, state: request.state });
+            const redirect = isRecord(payload) ? payload.redirect : undefined;
+            if (typeof redirect === 'string' && isWebDenial(redirect, request.state)) {
                 return redirect;
             }
             throw new PasskeyError('invalid_response', 'The server sent a handoff address this client refuses.');

@@ -653,6 +653,24 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | End to end | `e2e/passkey.e2e.mjs`: headless Chromium with a CDP virtual authenticator against the plain-PHP example, plus the Rust handoff example as the desktop app; 9 tests, run three times | passed |
 | Installing | `composer install` of `jw-1980/passkey` into an empty project through a `path` repository | passed |
 
+## Executed on 22 December 2026, Linux (handoff to a web client, notice before storing on the session routes)
+
+PHP 8.3.6, Node 22, SQLite in memory. PHPStan was left out of the install (`composer remove --dev
+phpstan/phpstan` on a throw-away copy of `composer.json`), so static analysis did **not** run.
+
+| Check | Result |
+|---|---|
+| `vendor/bin/phpunit -c phpunit.xml` (Unit, Laravel, Firebase) | 463 tests, 2799 assertions, 0 failures, 3 skipped (ML-DSA; two tests that need the Firebase emulator) |
+| `vendor/bin/pint --test` | passed |
+| `npm test`, `npm run typecheck` in `packages/js` | 292 tests passed; no type errors |
+| `npm run check:dist`, `npm run check:dropin` after rebuilding | both equal a fresh build |
+| `node --test e2e/dropin.e2e.mjs` | 14 of 14 passed (Chromium) |
+| `node --test e2e/passkey.e2e.mjs` | 6 of 9 passed, 3 skipped: the three desktop handoff tests need the desktop example, which was not built for this run. They passed (9 of 9) before the review fixes of the same day |
+| The new tests with a protection removed | without the client check in `HandoffServer::exchange` 7 tests fail and without the notice before storing 4 tests fail (before the review fixes). After them: without `/D`, without the check before `approve()`, with the exception message logged: 1, 1 and 2 PHP tests fail; without the `webClients` opt-in and with any `state` using the pending sign-in up: 2 and 9 JavaScript tests fail |
+
+Not run: MySQL and MariaDB, PHPStan, Windows, the Rust crates' tests (unchanged), and the web
+client handoff in a browser across two origins (only unit and HTTP tests of its two halves).
+
 ## Never executed
 
 | What | Why it matters | To do |
@@ -660,6 +678,7 @@ Machine: Linux x86-64 (cloud container), PHP 8.3.6, Node 22.23, Rust 1.97, JDK 2
 | **A real authenticator** (Touch ID, Windows Hello, Android, a security key, a password manager) | Every passkey in the tests is software: a CDP virtual authenticator or the test's own ES256 key. RS256 (Windows Hello with a TPM) was never exercised | Register and sign in by hand on each target platform |
 | **Android on a device or emulator** | `PasskeyBridge.create` and `get` compile, and the error mapping is unit-tested, but Credential Manager was never called. The association file and the `android:apk-key-hash` origin were only tested with a software authenticator | Run in an app signed with the listed certificate |
 | **React Native / iOS** | `bridgeAuthenticator` is tested against the documented result and error shapes of `react-native-passkey` 3.6.2, not against the module on a device. There is no iOS code in this repository | Run in a development build on both platforms |
+| **Web client handoff across two origins** | `beginWebHandoff`, the approval page, `finishWebHandoff` and the exchange were tested apart, never together in a browser with CORS | One run with two origins, when the first application uses it |
 | **Desktop handoff by hand, and macOS** | `cargo test` of both Rust crates passed on Linux and on Windows x64 (26 November), but a handoff with the real system browser never ran, and nothing ran on macOS | One handoff by hand with the real browser on Windows; `cargo test` and a handoff on macOS |
 | **ML-DSA passkeys** | The ML-DSA-65 software round trip skips on PHP 8.3 / OpenSSL 3.0, so it is not shown that webauthn-lib 5.3.18 verifies ML-DSA end to end; no real authenticator (1Password) was tried | Run the suite on PHP 8.4+ with OpenSSL 3.5+; then one registration with 1Password |
 | **Browsers other than Chromium** | Firefox and Safari were not run | Manual check, or Playwright with their engines (they have no virtual authenticator over CDP) |

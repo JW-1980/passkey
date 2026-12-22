@@ -22,6 +22,7 @@ Route::prefix((string) config('passkey.routes.prefix'))->middleware('throttle:pa
 
             if (config('passkey.handoff.enabled') === true) {
                 Route::post('handoff/authorize', [HandoffController::class, 'authorize'])->name('passkey.handoff.authorize');
+                Route::post('handoff/deny', [HandoffController::class, 'deny'])->name('passkey.handoff.deny');
             }
         });
     });

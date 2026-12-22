@@ -353,6 +353,30 @@ describe('createDropIn', () => {
     expect(second.calls).toEqual([]);
   });
 
+  it('serves a web client only after configure says so, and shows no confirmation code for it', async () => {
+    const page = `https://app.example/sign-in?challenge=${TOKEN}&client=hub-web&state=${TOKEN}`;
+    const approved = `https://web.example/done?code=xyz&state=${TOKEN}`;
+    const denied = `https://web.example/done?error=denied&state=${TOKEN}`;
+    const { passkey, calls } = dropIn([json({ redirect: approved }), json({ redirect: denied })], { pageUrl: () => page });
+
+    expect(passkey.handoffRequest()).toBeNull();
+    expect((await refusal(() => passkey.authorizeHandoff())).code).toBe('unknown');
+    expect(calls).toEqual([]);
+
+    expect(() => passkey.configure({ webClients: 'yes' as unknown as boolean })).toThrowError(PasskeyError);
+    expect(passkey.handoffRequest()).toBeNull();
+    passkey.configure({ webClients: true });
+    // A later call that does not name the option leaves it on.
+    passkey.configure({ credentials: 'same-origin' });
+
+    expect(passkey.handoffRequest()).toEqual({ challenge: TOKEN, client: 'hub-web', state: TOKEN });
+    expect((await refusal(() => passkey.handoffConfirmationCode())).message).toContain('client name');
+    expect(() => passkey.denyHandoffUrl()).toThrowError(PasskeyError);
+    await expect(passkey.authorizeHandoff()).resolves.toBe(approved);
+    await expect(passkey.denyWebHandoff()).resolves.toBe(denied);
+    expect(calls[1]).toMatchObject({ url: 'https://app.example/passkey/handoff/deny', body: { client: 'hub-web', state: TOKEN } });
+  });
+
   it('refuses a handoff redirect to another host', async () => {
     const page = `https://app.example/desktop-sign-in?challenge=${TOKEN}&port=51234&state=${TOKEN}`;
     const { passkey } = dropIn([json({ redirect: 'http://127.0.0.1:51234.evil.example/callback?code=xyz' })], { pageUrl: () => page });

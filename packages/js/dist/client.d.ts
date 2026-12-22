@@ -13,13 +13,23 @@ export interface PasskeyClientOptions {
     /** Cookie policy of `fetch`. Default `same-origin`. */
     credentials?: RequestCredentials;
 }
-export interface HandoffRequest {
-    /** PKCE S256 challenge of the desktop app. */
+/**
+ * A handoff request from the address of the approval page: from the desktop app (`port`, loopback)
+ * or from a web client the server knows by name (`client`). Exactly one of the two.
+ */
+export type HandoffRequest = {
+    /** PKCE S256 challenge of the app that asks to sign in. */
     challenge: string;
+    state: string;
+} & ({
     /** Loopback port the desktop app listens on. */
     port: number;
-    state: string;
-}
+    client?: never;
+} | {
+    /** Name of a web client of the server's `passkey.handoff.clients`. */
+    client: string;
+    port?: never;
+});
 export interface RegisterInput {
     /** The label of the new passkey in the account's list, such as "Laptop" (1–100 characters). */
     name?: string;
@@ -148,10 +158,17 @@ export interface PasskeyClient {
      */
     signalAccount(): Promise<boolean>;
     /**
-     * Browser page of the desktop handoff: asks the server for a single-use code for the signed-in
-     * account and returns the loopback URL to send the browser to.
+     * Browser page of the handoff: asks the server for a single-use code for the signed-in account
+     * and returns the URL to send the browser to: the desktop app's loopback address, or the
+     * configured `https` address of a web client.
      */
     authorizeHandoff(request: HandoffRequest): Promise<string>;
+    /**
+     * Browser page of the handoff: the person declined a web client's sign-in. Resolves with the
+     * client's configured address that says so (`?error=denied&state=…`); only the server knows it.
+     * For the desktop app use `handoffDeniedUrl`.
+     */
+    denyWebHandoff(request: HandoffRequest): Promise<string>;
 }
 export declare function createPasskeyClient(options: PasskeyClientOptions): PasskeyClient;
 /**

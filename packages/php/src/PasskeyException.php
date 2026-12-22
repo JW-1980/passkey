@@ -36,6 +36,12 @@ final class PasskeyException extends RuntimeException
     /** No name for the passkey prompt is available and the e-mail address may not be used. */
     public const ACCOUNT_NAME_REQUIRED = 'account_name_required';
 
+    /** Something the request depends on failed; nothing was done. */
+    public const UNAVAILABLE = 'unavailable';
+
+    /** The application is set up wrongly. Never caused by a client. */
+    public const CONFIGURATION = 'configuration';
+
     private function __construct(
         public readonly string $errorCode,
         public readonly int $httpStatus,
@@ -103,6 +109,18 @@ final class PasskeyException extends RuntimeException
     public static function accountNameRequired(): self
     {
         return new self(self::ACCOUNT_NAME_REQUIRED, 422, 'A name for the passkey is required.');
+    }
+
+    /** The same answer as the Firebase hub's. It carries no cause: the caller logs what is safe to log. */
+    public static function unavailable(string $what): self
+    {
+        return new self(self::UNAVAILABLE, 503, "The sign-in service is not reachable ({$what}). Please try again.");
+    }
+
+    /** The detail of a configuration error belongs in the server's log, not in the answer. */
+    public static function configuration(): self
+    {
+        return new self(self::CONFIGURATION, 500, 'The sign-in service is not available.');
     }
 
     /** @return array{error: array{code: string, message: string, unknownCredential?: true}} */

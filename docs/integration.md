@@ -216,8 +216,9 @@ section below), `signIn({ autofill? })`, `list()`, `rename(id, name)`, `remove(i
 `callbackPath` defaults to `/callback` and must equal the server's `passkey.handoff.callback_path`
 and the path the desktop app listens on: letters, digits, `/`, `_` and `-` only),
 `handoffConfirmationCode(request?)` (the code to show next to the approve button; the desktop app
-shows the same one, `docs/protocol.md`, *Confirmation code*),
-`isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials? })`, the read-only `baseUrl` and
+shows the same one, `docs/protocol.md`, *Confirmation code*; none for a web client),
+`denyWebHandoff(request?)` (the refusal address of a web client),
+`isPasskeyError(e)`, `configure({ baseUrl?, headers?, credentials?, webClients? })`, the read-only `baseUrl` and
 the `PasskeyError` class. Everything that can fail rejects with a `PasskeyError` with one of the nine
 codes; the script shows no text and touches no element of the page.
 
@@ -409,7 +410,8 @@ server needs no extra origin. There is no Swift helper in this repository.
 
 1. Server: set `passkey.handoff.enabled` and `passkey.handoff.completer` to a class implementing
    `CompletesHandoff`. `approve()` runs when the browser asks for a code (refuse there when the
-   browser session is too weak); `complete()` issues the desktop session at the exchange.
+   browser session is too weak; its `$client` is null for the desktop app); `complete()` issues the
+   session at the exchange.
 2. Web: a page (for example `/desktop-sign-in`) that requires sign-in, shows who is signing in to
    the desktop app and the confirmation code (`handoffConfirmationCode(request.state)`), and calls
    `authorizeHandoff(readHandoffRequest(location.href))` on approval.
@@ -423,6 +425,30 @@ server needs no extra origin. There is no Swift helper in this repository.
 
 A Tauri application uses `tauri-plugin-passkey` instead, which does all of step 3 (and native
 passkeys on Android): `packages/tauri/README.md`.
+
+### Web client on another origin
+
+Session mode. The web app of another origin signs in on your site and gets the code at an address
+you configure ([`protocol.md`](protocol.md), *Web clients*).
+
+1. Server: besides step 1 above, set `passkey.handoff.clients`, for example
+   `['web' => 'https://web.example/sign-in/done']` (exact `https`, no query or fragment), and allow
+   the web app's origin in CORS for `handoff/exchange`.
+2. Approval page: the desktop page can serve both, but only when it asks for web clients
+   (`readHandoffRequest(location.href, { webClients: true })`, or `Passkey.configure({ webClients:
+   true })`). For a request with `client` it shows that name, not a confirmation code, approves only
+   on the person's click (`authorizeHandoff`) and declines with `denyWebHandoff`. Your completer
+   gets the name in `approve()` and must issue a session at the exchange only for the service that
+   `$grant->client` belongs to.
+3. Web app: `beginWebHandoff('https://app.example/desktop-sign-in', 'web')` and navigate there; on
+   the return address `finishWebHandoff(location)` (it takes `code` and `state` out of the address
+   bar, also when it gives `null`), then post `code`, `code_verifier` and `client` to
+   `handoff/exchange`.
+
+**Telling the holder of a new passkey on the session routes.** Bind a
+`Jw1980\Passkey\Contracts\PasskeyNotifier` in the container: it is told before the passkey is
+stored, and when it throws, nothing is stored (`503`; switch
+`passkey.registration.notifier_failure_blocks`). Hand the mail to a queue inside it.
 
 ---
 
