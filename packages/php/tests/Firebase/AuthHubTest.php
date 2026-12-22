@@ -24,11 +24,13 @@ use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
 use Jw1980\Passkey\RelyingParty;
 use Jw1980\Passkey\Storage\PdoRateLimiter;
+use Jw1980\Passkey\StoredPasskey;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
 use Jw1980\Passkey\Tests\Support\Fixture;
 use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class AuthHubTest extends TestCase
@@ -488,6 +490,38 @@ final class AuthHubTest extends TestCase
         self::assertSame(201, $finish($first)->status);
         self::assertNotSame(201, $finish($second)->status, 'the account already has a passkey');
         self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherCreationTimes(): iterable
+    {
+        yield 'the other is older' => ['-1 minute'];
+        yield 'the other is newer' => ['+1 minute'];
+        yield 'the same second' => ['+0 seconds'];
+    }
+
+    #[DataProvider('otherCreationTimes')]
+    public function test_an_automatic_passkey_removes_its_own_when_another_was_stored_meanwhile(string $shift): void
+    {
+        $token = $this->idToken(['auth_time' => $this->now() - 10]);
+        $options = self::json($this->automaticOptions($token));
+        $other = random_bytes(32);
+        $this->notifier->whileTold = function (StoredPasskey $new) use ($other, $shift): void {
+            $this->fixture->credentials->add(new StoredPasskey(
+                $other, $new->userId, $new->userHandle, $new->publicKey, 0, [], $new->aaguid, false, false,
+                'none', 'Other', $new->createdAt->modify($shift), null, $new->algorithm,
+            ));
+        };
+
+        $response = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, 0),
+        ], $token);
+
+        self::assertSame(403, $response->status, $response->body);
+        self::assertSame('second_factor_required', self::json($response)['error']['code']);
+        $left = $this->fixture->server->passkeys('firebase-uid-1');
+        self::assertSame(['Other'], array_map(static fn (StoredPasskey $p): string => $p->name, $left));
     }
 
     public function test_an_automatic_passkey_is_only_for_a_recent_password_sign_in(): void

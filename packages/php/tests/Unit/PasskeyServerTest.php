@@ -55,6 +55,16 @@ final class PasskeyServerTest extends TestCase
         self::assertSame([], $options['excludeCredentials']);
     }
 
+    public function test_an_automatic_ceremony_does_not_finish_without_the_callers_check(): void
+    {
+        $ceremony = $this->server->beginRegistration(Fixture::user(), automatic: true);
+        $credential = (new SoftPasskey)->register($ceremony->publicKey, Fixture::ORIGIN, 0);
+
+        $this->refused(PasskeyException::AUTOMATIC_REGISTRATION_REFUSED, fn () => $this->server->finishRegistration($ceremony->id, $credential, Fixture::user()));
+
+        self::assertSame([], $this->fixture->credentials->forUser('user-1'));
+    }
+
     /**
      * Finishing a registration takes the account from the caller a second time. Only its ID may
      * count there: Firebase mode passes the uid in the place of the two names.

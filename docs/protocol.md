@@ -52,8 +52,12 @@ authenticator stores with the passkey and shows in its picker):
 `displayName` is optional (default: the name). Each is 1 to 64 characters out of letters, digits,
 spaces and `.,'_()&+@-`, without a space at either end; with the e-mail address excluded by the
 deployment also without `@`. Anything else, and a `user` sent to a server that does not take the
-name from the request (the default, and every session-mode server), answers `invalid_request`. The
+name from the request (the default), answers `invalid_request`. The
 name is fixed for the ceremony when it begins; `register/verify` does not take one.
+
+The session routes take neither `user` nor `purpose`: `register/options` with either field, whatever
+its value and also together with `automatic`, answers `422` `invalid_request`. The account and its
+names come from the application's user resolver.
 
 Where the name comes from when the request has none is the server's setting: by default the e-mail
 address of the Firebase ID token (else its name, else the uid). A deployment that excludes the
@@ -64,16 +68,25 @@ e-mail address uses the application's resolver, the token's name or a fixed text
 WebAuthn conditional create, as `registerAutomatically()` of the JavaScript client sends it; the
 answer asks `userVerification: "preferred"` and has no `proof`. It answers `403`
 `automatic_registration_refused` unless `passkey.registration.automatic` is true (default false),
-the application bound `Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey` in the container and
-that gives a proof for this request; an account that already has a passkey answers `422`
+the application bound `Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey` **and** a
+`PasskeyNotifier` in the container, and the former gives a proof for this request; an account that already has a passkey answers `422`
 `invalid_request`, as does an `automatic` that is not a boolean. `false` or no field is an ordinary
 registration. `register/verify` takes no `automatic`: the server remembers what the ceremony is,
 asks the application again, and requires the same proof as at `register/options` and still no
 passkey, before anything is stored (a refusal uses the ceremony up). Only such a ceremony accepts a
 response without user presence or verification; every sign-in with the passkey still requires user
 verification. The notifier gets the proof `password-automatic`, and so does `PasskeyRegistered`.
-Of two automatic registrations finishing at the same time only the first passkey stays (the other
-answers `422`; its holder notice has already gone out).
+When it fails, nothing is stored, also with `notifier_failure_blocks = false`. When the application's
+`AllowsAutomaticPasskey` throws, the answer is that exception's (a `500` for an ordinary one); on
+`register/verify` the ceremony is used up and nothing is stored.
+
+**At the same time.** When another passkey of the account has been stored by the time an automatic
+one is, the automatic one is removed again and answers `422` (its holder notice has already gone
+out), whichever was stored first. Two automatic registrations finishing together can therefore both
+be removed: the account then has none, and the person adds one the ordinary way. This needs each
+request to see what the others committed: when the application wraps `register/verify` in one
+database transaction, neither sees the other's passkey and both can stay. Do not do that, or hold a
+lock per account around the request.
 
 **Notice before storing (session routes).** An application that binds a
 `Jw1980\Passkey\Contracts\PasskeyNotifier` in the Laravel container has it told on `register/verify`,
@@ -82,7 +95,7 @@ does not know how the person proved themselves; the application's middleware dec
 `password-automatic` for an automatic passkey. When it
 fails, `register/verify` answers `503` `unavailable` and nothing is stored, the ceremony is used up
 and the person starts again; `passkey.registration.notifier_failure_blocks = false` stores the
-passkey anyway and logs the exception class. The `PasskeyRegistered` event still fires after
+passkey anyway and logs the exception class (never an automatic passkey). The `PasskeyRegistered` event still fires after
 storing, so with a notifier **and** a `PasskeyRegistered` listener that both send a message the
 holder is told twice: send from the notifier only. When the bound notifier is the library's
 `EventNotifier`, the event fires once, before storing: a listener does not find the passkey in the
@@ -164,6 +177,7 @@ Firebase mode additions (L18, L19):
   `register/options` takes the same field; the passkey then has its own `user.id` at the
   authenticator (an HMAC of the secret, the purpose and the uid), so purposes never replace each
   other. `GET passkeys?purpose=<p>` lists only those. A malformed purpose answers `invalid_request`.
+  Purposes are the hub's: the session routes refuse `purpose` on `register/options`.
 - **Names.** `user.displayName` is empty unless the client or the resolver gives one. A passkey
   without a name is called `Passkey YYYY-MM-DD` (UTC), or the model's name when an
   `AuthenticatorNames` implementation knows the AAGUID.
@@ -267,6 +281,13 @@ A native app that has no return address (no browser redirect, no loopback listen
 own code and hands it to whoever exchanges it. Session mode only. `passkey.handoff.native_clients`
 lists the fixed names (same form as web client names, none of them also in `handoff.clients`; a
 wrong list stops the application at start-up).
+
+With the default `passkey.routes.middleware` (`web`), `handoff/authorize` checks CSRF: a native app
+without the session's token gets `419`. Do not add a CSRF exception for it, which would open the
+route to other sites for a signed-in browser. The application adds a route of its own, behind its
+token guard, that calls `HandoffServer::authorizeNative()`
+([`integration.md`](integration.md), *Native app without a return address*). Only where the signed-in
+routes are a token API (`routes.middleware` `['api']`) does the app call `handoff/authorize`.
 
 1. The app makes a verifier and calls `POST handoff/authorize` (signed in) with
    `{ "challenge": "…", "client": "android-app" }` → `200` `{ "code": "…" }`,

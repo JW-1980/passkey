@@ -11,7 +11,8 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
   `Laravel\Contracts\AllowsAutomaticPasskey`; otherwise `403 automatic_registration_refused`. Only for
   an account without a passkey; checked again at `register/verify`; the notifier and
   `PasskeyRegistered` get `password-automatic`. `PasskeyServer::finishRegistration()` passes a third
-  argument to `$authorize`: whether the ceremony is automatic.
+  argument to `$authorize`: whether the ceremony is automatic. A `PasskeyNotifier` must be bound, and
+  its failure blocks an automatic passkey whatever `notifier_failure_blocks` says.
 - **Handoff to a native client** (session mode): `passkey.handoff.native_clients`,
   `HandoffServer::authorizeNative()` and `exchangeNative()`; `handoff/authorize` with such a `client`
   (no `port`, no `state`) answers `{code}`.
@@ -33,6 +34,12 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ### Changed
 
+- **Warning, `PasskeyServer::finishRegistration()`**: an automatic ceremony
+  (`beginRegistration(automatic: true)`) is refused without an `$authorize` check.
+- **Warning, session routes**: `register/options` with `user` or `purpose` now answers `422`
+  `invalid_request` (they were ignored).
+- **Parallel automatic registrations** (Firebase hub and session routes) remove their own passkey
+  whenever the account has another one, whatever the creation times.
 - **PHP, `CompletesHandoff`**: `approve()` takes a third parameter `?string $client = null`, so
   every implementation must add it. `HandoffGrant` has `?string $client`: choose the session from it.
   The request is checked (format, port, known client) before `approve()` runs.

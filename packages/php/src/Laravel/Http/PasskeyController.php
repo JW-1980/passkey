@@ -42,6 +42,10 @@ final class PasskeyController
     public function registerOptions(Request $request): JsonResponse
     {
         return $this->guarded($request, function () use ($request): JsonResponse {
+            // Both name something only the Firebase hub has; refused rather than silently ignored.
+            if ($request->has('user') || $request->has('purpose')) {
+                throw PasskeyException::invalidRequest('A user name or a purpose is not supported here.');
+            }
             $automatic = $request->input('automatic');
             if ($automatic !== null && ! is_bool($automatic)) {
                 throw PasskeyException::invalidRequest('The automatic field must be true or false.');
@@ -93,14 +97,12 @@ final class PasskeyController
                     $this->announce($notifier, $user->id, $new, $proof);
                 },
             );
-            if ($proof === 'password-automatic') {
-                // Two automatic registrations can both have seen an account without passkeys; only the
-                // first one stays.
-                $all = $this->server->passkeys($user->id);
-                if (count($all) > 1 && $all[0]->id() !== $passkey->id()) {
-                    $this->server->delete($user->id, $passkey->id());
-                    throw self::accountHasPasskey();
-                }
+            // Another registration may have stored a passkey after the last check. An automatic one
+            // then removes its own, whichever was first: the creation times are set before the holder
+            // is told, so their order says nothing about which was stored first.
+            if ($proof === 'password-automatic' && count($this->server->passkeys($user->id)) > 1) {
+                $this->server->delete($user->id, $passkey->id());
+                throw self::accountHasPasskey();
             }
             // The event notifier has dispatched PasskeyRegistered already, before the passkey was stored.
             if (! $notifier instanceof EventNotifier) {
@@ -191,12 +193,14 @@ final class PasskeyController
     /**
      * The digest of the sign-in that allows this account an automatic passkey now. Refuses with
      * `automatic_registration_refused` unless the deployment switched it on, the application bound
-     * {@see AllowsAutomaticPasskey} and that allows it, and with `invalid_request` when the account
-     * already has a passkey.
+     * {@see AllowsAutomaticPasskey} and a {@see PasskeyNotifier} and the former allows it, and with
+     * `invalid_request` when the account already has a passkey.
      */
     private function automaticProof(Request $request, PasskeyUser $user): string
     {
-        if (config('passkey.registration.automatic') !== true || ! $this->container->bound(AllowsAutomaticPasskey::class)) {
+        // A passkey made without a prompt is never added unannounced: no notifier, no automatic one.
+        if (config('passkey.registration.automatic') !== true || ! $this->container->bound(AllowsAutomaticPasskey::class)
+            || $this->boundNotifier() === null) {
             throw PasskeyException::automaticRegistrationRefused();
         }
         $allows = $this->container->make(AllowsAutomaticPasskey::class);
@@ -240,7 +244,8 @@ final class PasskeyController
     /**
      * Tells the holder before the passkey is stored (NIST SP 800-63B-4). A notifier that fails
      * stops the registration with the same `503 unavailable` as the Firebase hub, unless
-     * `passkey.registration.notifier_failure_blocks` is false.
+     * `passkey.registration.notifier_failure_blocks` is false; an automatic passkey is stopped even
+     * then.
      */
     private function announce(PasskeyNotifier $notifier, string $userId, StoredPasskey $passkey, string $proof): void
     {
@@ -250,7 +255,7 @@ final class PasskeyController
             // passkey, allowed by the application's AllowsAutomaticPasskey.
             $notifier->passkeyAdded($userId, $passkey, $proof);
         } catch (Throwable $failure) {
-            $blocks = config('passkey.registration.notifier_failure_blocks') !== false;
+            $blocks = $proof === 'password-automatic' || config('passkey.registration.notifier_failure_blocks') !== false;
             // Only the exception class is logged: no address, no account id, no message.
             error_log('passkey: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is '.($blocks ? 'not ' : '').'stored');
             if ($blocks) {

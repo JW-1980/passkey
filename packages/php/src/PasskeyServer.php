@@ -204,7 +204,8 @@ final class PasskeyServer
      * `$authorize` runs after the ceremony is consumed and before anything is verified or stored. It
      * receives the context given to {@see beginRegistration()}, the start time of the ceremony
      * (Unix seconds) and whether the ceremony is an automatic one (then user presence and user
-     * verification are not checked), and refuses by throwing; the ceremony is then used up.
+     * verification are not checked), and refuses by throwing; the ceremony is then used up. An
+     * automatic ceremony needs it: without `$authorize` it is refused.
      *
      * `$beforeStore` runs after the credential is verified and before it is stored; when it throws,
      * nothing is stored (used to notify the holder first, NIST SP 800-63B-4).
@@ -224,6 +225,10 @@ final class PasskeyServer
             throw PasskeyException::ceremonyExpired();
         }
         $automatic = ($state['automatic'] ?? false) === true;
+        // Without user presence and verification the caller's own proof is all there is.
+        if ($automatic && $authorize === null) {
+            throw PasskeyException::automaticRegistrationRefused();
+        }
         if ($authorize !== null) {
             $context = is_array($state['context'] ?? null) ? $state['context'] : [];
             /** @var array<string, mixed> $context */

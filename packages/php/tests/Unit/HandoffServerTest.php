@@ -100,6 +100,23 @@ final class HandoffServerTest extends TestCase
         $refused(static fn () => $handoff->exchangeNative($issue(), self::VERIFIER, 'nobody'));
     }
 
+    public function test_a_native_exchange_spends_the_code_also_for_an_unknown_name(): void
+    {
+        $configured = new HandoffServer($this->fixture->challenges, nativeClients: ['android']);
+        $removed = new HandoffServer($this->fixture->challenges, nativeClients: ['other']);
+        foreach ([[$configured, 'nobody'], [$removed, 'android']] as [$exchanger, $name]) {
+            $code = $configured->authorizeNative('user-1', self::CHALLENGE, 'android');
+            foreach ([[$exchanger, $name], [$configured, 'android']] as [$server, $client]) {
+                try {
+                    $server->exchangeNative($code, self::VERIFIER, $client);
+                    self::fail("The code redeemed as {$client}.");
+                } catch (PasskeyException $refusal) {
+                    self::assertSame(PasskeyException::INVALID_HANDOFF, $refusal->errorCode);
+                }
+            }
+        }
+    }
+
     public function test_native_codes_are_only_issued_for_configured_names(): void
     {
         $handoff = new HandoffServer($this->fixture->challenges, clients: ['web' => self::WEB], nativeClients: ['android']);

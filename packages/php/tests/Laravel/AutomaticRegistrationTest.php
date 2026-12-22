@@ -20,6 +20,7 @@ use Jw1980\Passkey\StoredPasskey;
 use Jw1980\Passkey\Tests\Support\RecordingNotifier;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 use Jw1980\Passkey\Tests\Support\TestUser;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /** Automatic passkeys (WebAuthn conditional create) on the session routes. */
 final class AutomaticRegistrationTest extends TestCase
@@ -28,6 +29,8 @@ final class AutomaticRegistrationTest extends TestCase
     private ?string $signIn = 'session-1@1000';
 
     private int $asked = 0;
+
+    private RecordingNotifier $notifier;
 
     protected function defineEnvironment($app): void
     {
@@ -38,6 +41,8 @@ final class AutomaticRegistrationTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->notifier = new RecordingNotifier;
+        $this->app->instance(PasskeyNotifier::class, $this->notifier);
         $this->app->instance(AllowsAutomaticPasskey::class, new class(function (): ?string {
             $this->asked++;
 
@@ -78,8 +83,6 @@ final class AutomaticRegistrationTest extends TestCase
 
     public function test_an_automatic_passkey_needs_neither_presence_nor_verification(): void
     {
-        $notifier = new RecordingNotifier;
-        $this->app->instance(PasskeyNotifier::class, $notifier);
         $user = $this->user();
 
         $options = $this->startAutomatic($user)->assertOk()->json();
@@ -89,7 +92,7 @@ final class AutomaticRegistrationTest extends TestCase
         $this->finishAutomatic($user, $options)->assertCreated();
 
         $this->assertDatabaseCount('passkeys', 1);
-        self::assertSame([['added', (string) $user->id, 'password-automatic']], $notifier->events);
+        self::assertSame([['added', (string) $user->id, 'password-automatic']], $this->notifier->events);
         self::assertSame(2, $this->asked);
     }
 
@@ -183,8 +186,6 @@ final class AutomaticRegistrationTest extends TestCase
 
     public function test_a_proof_that_expired_before_verify_stores_nothing(): void
     {
-        $notifier = new RecordingNotifier;
-        $this->app->instance(PasskeyNotifier::class, $notifier);
         $user = $this->user();
         $options = $this->startAutomatic($user)->assertOk()->json();
         $this->signIn = null;
@@ -192,7 +193,7 @@ final class AutomaticRegistrationTest extends TestCase
         self::assertRefused($this->finishAutomatic($user, $options));
 
         $this->assertDatabaseCount('passkeys', 0);
-        self::assertSame([], $notifier->events);
+        self::assertSame([], $this->notifier->events);
         // The ceremony is used up.
         $this->signIn = 'session-1@1000';
         $this->finishAutomatic($user, $options)->assertStatus(400)->assertJsonPath('error.code', 'ceremony_expired');
@@ -229,20 +230,29 @@ final class AutomaticRegistrationTest extends TestCase
         $this->assertDatabaseCount('passkeys', 1);
     }
 
-    public function test_of_two_parallel_registrations_only_the_first_passkey_stays(): void
+    /** @return iterable<string, array{string}> */
+    public static function otherCreationTimes(): iterable
+    {
+        yield 'the other is older' => ['-1 minute'];
+        yield 'the other is newer' => ['+1 minute'];
+        yield 'the same second' => ['+0 seconds'];
+    }
+
+    #[DataProvider('otherCreationTimes')]
+    public function test_of_two_parallel_registrations_the_automatic_one_removes_its_own(string $shift): void
     {
         $user = $this->user();
         // Another request stores its passkey after this one's last check, while the holder is told.
         $store = $this->app->make(CredentialStore::class);
-        $this->app->instance(PasskeyNotifier::class, new class($store) implements PasskeyNotifier
+        $this->app->instance(PasskeyNotifier::class, new class($store, $shift) implements PasskeyNotifier
         {
-            public function __construct(private readonly CredentialStore $store) {}
+            public function __construct(private readonly CredentialStore $store, private readonly string $shift) {}
 
             public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
             {
                 $this->store->add(new StoredPasskey(
                     random_bytes(32), $userId, $passkey->userHandle, $passkey->publicKey, 0, [],
-                    $passkey->aaguid, false, false, 'none', 'Other', $passkey->createdAt->modify('-1 minute'), null, $passkey->algorithm,
+                    $passkey->aaguid, false, false, 'none', 'Other', $passkey->createdAt->modify($this->shift), null, $passkey->algorithm,
                 ));
             }
 
@@ -254,6 +264,74 @@ final class AutomaticRegistrationTest extends TestCase
         $this->finishAutomatic($user, $this->startAutomatic($user)->json())->assertStatus(422);
 
         self::assertSame(['Other'], DB::table('passkeys')->pluck('name')->all());
+    }
+
+    public function test_without_a_notifier_it_is_refused(): void
+    {
+        unset($this->app[PasskeyNotifier::class]);
+
+        self::assertRefused($this->startAutomatic($this->user()));
+        $this->assertDatabaseCount('passkey_challenges', 0);
+    }
+
+    public function test_a_notifier_gone_between_options_and_verify_stores_nothing(): void
+    {
+        $user = $this->user();
+        $options = $this->startAutomatic($user)->assertOk()->json();
+        unset($this->app[PasskeyNotifier::class]);
+
+        self::assertRefused($this->finishAutomatic($user, $options));
+        $this->assertDatabaseCount('passkeys', 0);
+    }
+
+    public function test_a_failing_notice_blocks_an_automatic_passkey_also_when_failures_may_pass(): void
+    {
+        config()->set('passkey.registration.notifier_failure_blocks', false);
+        $this->notifier->fail = true;
+        $user = $this->user();
+        $options = $this->startAutomatic($user)->assertOk()->json();
+
+        $this->errorLogOf(function () use ($user, $options): void {
+            $this->finishAutomatic($user, $options)->assertStatus(503)->assertJsonPath('error.code', 'unavailable');
+        });
+        $this->assertDatabaseCount('passkeys', 0);
+    }
+
+    public function test_an_exception_of_the_application_at_verify_uses_up_the_ceremony_and_stores_nothing(): void
+    {
+        $user = $this->user();
+        $options = $this->startAutomatic($user)->assertOk()->json();
+        $fail = true;
+        $this->app->instance(AllowsAutomaticPasskey::class, new class($fail) implements AllowsAutomaticPasskey
+        {
+            public function __construct(private bool &$fail) {}
+
+            public function automaticPasskeyProof(Request $request, Authenticatable $account): ?string
+            {
+                if ($this->fail) {
+                    throw new \RuntimeException('directory down');
+                }
+
+                return 'session-1@1000';
+            }
+        });
+
+        $this->finishAutomatic($user, $options)->assertStatus(500);
+        $this->assertDatabaseCount('passkeys', 0);
+        $fail = false;
+        $this->finishAutomatic($user, $options)->assertStatus(400)->assertJsonPath('error.code', 'ceremony_expired');
+    }
+
+    public function test_a_user_or_a_purpose_is_refused_on_the_session_routes(): void
+    {
+        $user = $this->user();
+        foreach ([['user' => ['name' => 'ann']], ['user' => null], ['purpose' => 'hub'], ['purpose' => '']] as $extra) {
+            foreach ([[], ['automatic' => true]] as $variant) {
+                $this->actingAs($user)->postJson('/passkey/register/options', $extra + $variant)
+                    ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
+            }
+        }
+        $this->assertDatabaseCount('passkey_challenges', 0);
     }
 
     public function test_an_ordinary_registration_still_requires_user_verification_and_presence(): void

@@ -8,7 +8,7 @@ What the library guarantees, what it leaves to the application, and why.
 |---|---|
 | Signature, challenge, origin, relying-party hash, flags | `web-auth/webauthn-lib` runs the WebAuthn verification steps; nothing of it is reimplemented here |
 | User verification required | The options ask for it and the server refuses a response without the UV flag, at registration and at sign-in. The one exception is the registration of an automatic passkey (below) |
-| Automatic passkey on the session routes | Off by default; needs `passkey.registration.automatic` and the application's `AllowsAutomaticPasskey`, both asked at `register/options` and again at `register/verify`, the same proof at both, only for an account without a passkey. Which ceremony is automatic comes from the server's stored state, not from the request |
+| Automatic passkey on the session routes | Off by default; needs `passkey.registration.automatic` and the application's `AllowsAutomaticPasskey`, and a bound `PasskeyNotifier`, all asked at `register/options` and again at `register/verify`, the same proof at both, only for an account without a passkey; a failing notice always blocks it. Which ceremony is automatic comes from the server's stored state, not from the request |
 | Native client handoff | Code only for a configured name, without any return address, bound to that name and the PKCE challenge, single-use, 60 seconds; never redeemable as a web or loopback code or the reverse |
 | Phishing resistance | Only exact, listed origins are accepted. Subdomains of a listed origin are **not** accepted unless listed |
 | No account enumeration at sign-in | Sign-in is discoverable-only: no username goes to the server, and every failure answers `invalid_passkey` with the same text. The one addition is `unknownCredential: true` when the credential the client sent is not stored (for the Signal API); it says nothing about accounts and only repeats what the client already holds |
@@ -81,7 +81,8 @@ What the library guarantees, what it leaves to the application, and why.
   this browser session of a few minutes ago at most (the Firebase hub uses 300 seconds), not after a
   passkey, handoff or recovery, and whatever else the product demands (a second factor, a verified
   address). Return a value that names that one sign-in. Bind a `PasskeyNotifier` so the holder is
-  told before storing, and keep `notifier_failure_blocks` on. Middleware on `register/*` still runs.
+  told before storing (without one `automatic` is refused). Do not wrap `register/verify` in one
+  database transaction, or parallel registrations are not seen. Middleware on `register/*` still runs.
   Anyone who holds such a session can add a passkey without knowing the password again; after a
   suspected compromise remove the account's passkeys too.
 - **Who is a native client.** The name in `handoff.native_clients` is not a secret and proves

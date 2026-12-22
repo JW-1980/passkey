@@ -168,11 +168,13 @@ final class HandoffServer
      */
     public function exchangeNative(string $code, string $codeVerifier, string $client): HandoffGrant
     {
+        // Redeemed first: the code is spent also when the name is not (or no longer) configured.
+        $grant = $this->redeem('handoff-native', $code, $codeVerifier, $client);
         if (! $this->isNativeClient($client)) {
             throw PasskeyException::invalidHandoff();
         }
 
-        return $this->redeem('handoff-native', $code, $codeVerifier, $client);
+        return $grant;
     }
 
     /**
