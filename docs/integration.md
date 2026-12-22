@@ -353,8 +353,29 @@ The hub allows it only for an account without a passkey and within five minutes 
 sign-in, and mails the holder as for every new passkey. Such a passkey arrives without user presence
 or verification; only this ceremony accepts that, and every sign-in with it still requires user
 verification. Only a Firebase password token of the browser itself qualifies (not a desktop handoff
-token). An account that does not qualify also ends as `declined`. Not available on the session
-(non-Firebase) routes.
+token). An account that does not qualify also ends as `declined`.
+
+On the session routes the same `registerAutomatically()` works when you set
+`PASSKEY_AUTOMATIC_REGISTRATION=true` (`passkey.registration.automatic`) **and** bind the proof;
+otherwise it ends as `declined`:
+
+```php
+$this->app->bind(\Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey::class, FreshPasswordSignIn::class);
+
+final class FreshPasswordSignIn implements AllowsAutomaticPasskey
+{
+    public function automaticPasskeyProof(Request $request, Authenticatable $account): ?string
+    {
+        // Set by your password sign-in only; remove it at a passkey, handoff or recovery sign-in.
+        $at = $request->session()->get('password_signed_in_at');
+
+        return is_int($at) && time() - $at <= 300 ? $request->session()->getId().':'.$at : null;
+    }
+}
+```
+
+The window and the conditions are your rule; the example is not the library's. Bind a
+`PasskeyNotifier` too (below), so the holder is told before the passkey is stored.
 
 Security note: anyone holding a fresh ID token of a password sign-in can add such a passkey without
 knowing the password again. After a suspected account compromise, revoke the sessions **and** remove
@@ -444,6 +465,15 @@ you configure ([`protocol.md`](protocol.md), *Web clients*).
    the return address `finishWebHandoff(location)` (it takes `code` and `state` out of the address
    bar, also when it gives `null`), then post `code`, `code_verifier` and `client` to
    `handoff/exchange`.
+
+### Native app without a return address
+
+Session mode. Set `passkey.handoff.native_clients`, for example `['android-app']`. The app, signed
+in on your own routes (usually a token guard in `passkey.routes.auth_middleware`), posts
+`{challenge, client}` to `handoff/authorize`, gets `{code}`, and hands the code and its verifier to
+the receiver, which posts them with `client` to `handoff/exchange`
+([`protocol.md`](protocol.md), *Native clients*). Check in `approve()` that this request may get a
+code for that name, and in `complete()` issue the session by `$grant->client`.
 
 **Telling the holder of a new passkey on the session routes.** Bind a
 `Jw1980\Passkey\Contracts\PasskeyNotifier` in the container: it is told before the passkey is

@@ -42,7 +42,7 @@ return [
     | deployments that must not let a session add a passkey until a stronger proof exists.
     |
     | This and the other switches of this file (`registration.notifier_failure_blocks`,
-    | `handoff.enabled`, `firebase.enabled`, `firebase.account_name.email`,
+    | `registration.automatic`, `handoff.enabled`, `firebase.enabled`, `firebase.account_name.email`,
     | `firebase.account_name.from_request`) take true or false, or
     | from the environment one of true, false, 1, 0, on, off, yes, no (any letter case). Any other
     | value stops the application at start-up with a configuration error, instead of being read
@@ -58,6 +58,14 @@ return [
         | setting does nothing: PasskeyRegistered is dispatched after storing.
         */
         'notifier_failure_blocks' => true,
+        /*
+        | Session mode: accept `register/options` with `automatic: true`, the automatic passkey
+        | (WebAuthn conditional create) right after a password sign-in. Needs an implementation of
+        | Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey bound in the container, which
+        | says whether the sign-in was recent enough; without one, or with false, the answer is 403.
+        | Only an account without a passkey qualifies. The Firebase hub has its own rule.
+        */
+        'automatic' => env('PASSKEY_AUTOMATIC_REGISTRATION', false),
     ],
 
     /*
@@ -176,6 +184,14 @@ return [
         | taken from a request. Session mode only.
         */
         'clients' => [],
+        /*
+        | Native apps that receive a code without a return address: the app asks for it itself and
+        | hands it on (with its PKCE verifier) to whoever exchanges it, for example
+        | ['android-app']. Fixed names (letters, digits, ".", "_" and "-"), different from those of
+        | `clients`. `handoff/authorize` with such a `client` takes no `state` and answers `{code}`;
+        | the code redeems only with that `client`. Session mode only.
+        */
+        'native_clients' => [],
         'callback_path' => '/callback',
         'code_ttl' => 60,
         /* The exchange is called by the desktop app itself: no cookie session, no CSRF token. */

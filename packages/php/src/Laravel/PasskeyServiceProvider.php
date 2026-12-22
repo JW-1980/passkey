@@ -114,6 +114,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             (string) self::config($app)->get('passkey.handoff.callback_path'),
             (int) self::config($app)->get('passkey.handoff.code_ttl'),
             (array) self::config($app)->get('passkey.handoff.clients'),
+            (array) self::config($app)->get('passkey.handoff.native_clients'),
         ));
 
         $this->registerFirebase();
@@ -137,6 +138,7 @@ final class PasskeyServiceProvider extends ServiceProvider
     private const SWITCHES = [
         'passkey.registration.enabled' => true,
         'passkey.registration.notifier_failure_blocks' => true,
+        'passkey.registration.automatic' => false,
         'passkey.handoff.enabled' => false,
         'passkey.firebase.enabled' => false,
         'passkey.firebase.account_name.email' => true,
@@ -180,7 +182,10 @@ final class PasskeyServiceProvider extends ServiceProvider
 
         // A wrong return address of a handoff client stops the application at start-up, not at the
         // first sign-in (the HandoffServer itself is only built when it is used).
-        HandoffServer::validateClients((array) $config->get('passkey.handoff.clients'));
+        HandoffServer::validateNativeClients(
+            (array) $config->get('passkey.handoff.native_clients'),
+            HandoffServer::validateClients((array) $config->get('passkey.handoff.clients')),
+        );
 
         $this->publishes([__DIR__.'/../../config/passkey.php' => $this->app->configPath('passkey.php')], 'passkey-config');
         $this->publishesMigrations([__DIR__.'/../../database/migrations' => $this->app->databasePath('migrations')], 'passkey-migrations');

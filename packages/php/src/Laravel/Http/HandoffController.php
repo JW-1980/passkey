@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Laravel\Http;
 
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,7 +24,8 @@ final class HandoffController
 
     /**
      * Browser page, signed in: issue a code for the desktop app (`port`, loopback) or for a
-     * configured web client (`client`). Exactly one of the two.
+     * configured web client (`client`). Exactly one of the two. A configured native client
+     * (`handoff.native_clients`) takes no `port` and no `state` and gets the code itself: `{code}`.
      */
     public function authorize(Request $request): JsonResponse
     {
@@ -35,6 +37,9 @@ final class HandoffController
         $port = $request->input('port');
         $client = $request->input('client');
         $state = $request->input('state');
+        if (is_string($client) && $this->handoff->isNativeClient($client)) {
+            return $this->authorizeNative($request, $account, $client);
+        }
         if (! is_string($challenge) || ! is_string($state) || ($port === null) === ($client === null)
             || ($port !== null && ! is_int($port)) || ($client !== null && ! is_string($client))) {
             throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
@@ -45,10 +50,29 @@ final class HandoffController
         $userId = $this->users->resolve($account)->id;
 
         return new JsonResponse([
-            'redirect' => $client === null
-                ? $this->handoff->authorize($userId, $challenge, $port, $state, $context)
-                : $this->handoff->authorizeClient($userId, $challenge, $client, $state, $context),
+            'redirect' => match (true) {
+                $port !== null => $this->handoff->authorize($userId, $challenge, $port, $state, $context),
+                $client !== null => $this->handoff->authorizeClient($userId, $challenge, $client, $state, $context),
+                // Excluded above; not reachable.
+                default => throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.'),
+            },
         ]);
+    }
+
+    private function authorizeNative(Request $request, Authenticatable $account, string $client): JsonResponse
+    {
+        $challenge = $request->input('challenge');
+        if (! is_string($challenge) || $request->input('port') !== null || $request->input('state') !== null) {
+            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
+        }
+        $this->handoff->checkNativeRequest($challenge, $client);
+        $context = $this->completer->approve($request, $account, $client);
+        $response = new JsonResponse([
+            'code' => $this->handoff->authorizeNative($this->users->resolve($account)->id, $challenge, $client, $context),
+        ]);
+        $response->headers->set('Cache-Control', 'no-store');
+
+        return $response;
     }
 
     /**
@@ -69,7 +93,7 @@ final class HandoffController
         return new JsonResponse(['redirect' => $this->handoff->denyClient($client, $state)]);
     }
 
-    /** Desktop app or web client (with its `client` name): redeem the code. */
+    /** Desktop app, or web or native client (with its `client` name): redeem the code. */
     public function exchange(Request $request): JsonResponse
     {
         $code = $request->input('code');
@@ -79,7 +103,10 @@ final class HandoffController
             throw PasskeyException::invalidHandoff();
         }
 
-        $response = new JsonResponse($this->completer->complete($request, $this->handoff->exchange($code, $verifier, $client)));
+        $grant = $client !== null && $this->handoff->isNativeClient($client)
+            ? $this->handoff->exchangeNative($code, $verifier, $client)
+            : $this->handoff->exchange($code, $verifier, $client);
+        $response = new JsonResponse($this->completer->complete($request, $grant));
         $response->headers->set('Cache-Control', 'no-store');
 
         return $response;

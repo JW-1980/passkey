@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
-use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -122,22 +121,6 @@ final class PasskeyRoutesTest extends TestCase
         Event::assertDispatched(PasskeyRejected::class, fn (PasskeyRejected $e): bool => $e->refusal->errorCode === 'unavailable' && $e->refusal->getPrevious() === null);
         self::assertStringContainsString('(RuntimeException); the passkey is not stored', $written);
         self::assertStringNotContainsString('mail server down', $written);
-    }
-
-    /** What `$action` writes to PHP's error log. */
-    private function errorLogOf(Closure $action): string
-    {
-        $log = (string) tempnam(sys_get_temp_dir(), 'passkey-log');
-        $previous = ini_set('error_log', $log);
-
-        try {
-            $action();
-
-            return (string) file_get_contents($log);
-        } finally {
-            ini_set('error_log', (string) $previous);
-            unlink($log);
-        }
     }
 
     public function test_the_application_may_let_a_failing_notifier_pass(): void

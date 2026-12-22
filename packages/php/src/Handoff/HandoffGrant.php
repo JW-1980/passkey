@@ -12,8 +12,9 @@ final class HandoffGrant
 {
     /**
      * @param  array<string, mixed>  $context
-     * @param  string|null  $client  The configured web client the code was issued for; null for the
-     *                               desktop app (loopback). Issue the session for this one only.
+     * @param  string|null  $client  The configured web or native client the code was issued for;
+     *                               null for the desktop app (loopback). Issue the session for this
+     *                               one only.
      */
     public function __construct(
         public readonly string $userId,

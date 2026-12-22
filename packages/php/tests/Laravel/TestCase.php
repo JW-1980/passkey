@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Closure;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
@@ -84,6 +85,22 @@ abstract class TestCase extends Testbench
         ]))->assertCreated();
 
         return $device;
+    }
+
+    /** What `$action` writes to PHP's error log. */
+    protected function errorLogOf(Closure $action): string
+    {
+        $log = (string) tempnam(sys_get_temp_dir(), 'passkey-log');
+        $previous = ini_set('error_log', $log);
+
+        try {
+            $action();
+
+            return (string) file_get_contents($log);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($log);
+        }
     }
 
     protected function signOut(): void

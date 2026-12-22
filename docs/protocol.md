@@ -22,6 +22,7 @@ Every refusal has an HTTP status and this body:
 | `not_found` | 404 | The account has no such passkey |
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
 | `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
+| `automatic_registration_refused` | 403 | Session routes: an automatic passkey is switched off, or the application has no (or no longer the same) proof for it (`register/options` and `register/verify`) |
 | `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
 | `email_not_verified` | 403 | Firebase mode: the account has an e-mail address that Firebase has not verified (`email_verified` is false in the ID token), so no passkey can be added yet (X36; `register/options` and `register/verify`). An account without an address is not affected |
 | `too_many_requests` | 429 | The per-address limit (sign-in routes, `register/*`, `handoff/*`, renaming and deleting) or the per-account limit of the changing routes is used up; `Retry-After: 60` |
@@ -59,10 +60,26 @@ address of the Firebase ID token (else its name, else the uid). A deployment tha
 e-mail address uses the application's resolver, the token's name or a fixed text, and answers
 `account_name_required` when none of them has a name; it never falls back to the address.
 
+**Automatic passkey (session routes).** `register/options` with `{ "automatic": true }` starts a
+WebAuthn conditional create, as `registerAutomatically()` of the JavaScript client sends it; the
+answer asks `userVerification: "preferred"` and has no `proof`. It answers `403`
+`automatic_registration_refused` unless `passkey.registration.automatic` is true (default false),
+the application bound `Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey` in the container and
+that gives a proof for this request; an account that already has a passkey answers `422`
+`invalid_request`, as does an `automatic` that is not a boolean. `false` or no field is an ordinary
+registration. `register/verify` takes no `automatic`: the server remembers what the ceremony is,
+asks the application again, and requires the same proof as at `register/options` and still no
+passkey, before anything is stored (a refusal uses the ceremony up). Only such a ceremony accepts a
+response without user presence or verification; every sign-in with the passkey still requires user
+verification. The notifier gets the proof `password-automatic`, and so does `PasskeyRegistered`.
+Of two automatic registrations finishing at the same time only the first passkey stays (the other
+answers `422`; its holder notice has already gone out).
+
 **Notice before storing (session routes).** An application that binds a
 `Jw1980\Passkey\Contracts\PasskeyNotifier` in the Laravel container has it told on `register/verify`,
 after the credential is verified and **before** it is stored, with the proof `session` (the library
-does not know how the person proved themselves; the application's middleware decides that). When it
+does not know how the person proved themselves; the application's middleware decides that), or
+`password-automatic` for an automatic passkey. When it
 fails, `register/verify` answers `503` `unavailable` and nothing is stored, the ceremony is used up
 and the person starts again; `passkey.registration.notifier_failure_blocks = false` stores the
 passkey anyway and logs the exception class. The `PasskeyRegistered` event still fires after
@@ -233,7 +250,7 @@ entry stops the application at start-up.
 reads `error` from the address before that call. For the desktop app the page builds the loopback
 address itself (`handoffDeniedUrl`).
 
-`handoff/authorize` takes **exactly one** of `port` and `client`; both, neither or an unknown client
+For a web client or a desktop app `handoff/authorize` takes **exactly one** of `port` and `client`; both, neither or an unknown client
 answer `invalid_request`. The request is checked before the application is asked to approve it;
 `CompletesHandoff::approve()` then gets the client name, and the grant of the exchange names it
 (`HandoffGrant::$client`, null for the desktop app). `handoff/exchange` binds the code to where it was issued for: a client's
@@ -243,6 +260,28 @@ request with a field of the wrong type is refused without reaching the store.
 
 The exchange is a cross-origin request: the application that serves it sets CORS for the web
 client's origin (without cookies). The library sets no CORS headers on the session routes.
+
+### Native clients
+
+A native app that has no return address (no browser redirect, no loopback listener) asks for its
+own code and hands it to whoever exchanges it. Session mode only. `passkey.handoff.native_clients`
+lists the fixed names (same form as web client names, none of them also in `handoff.clients`; a
+wrong list stops the application at start-up).
+
+1. The app makes a verifier and calls `POST handoff/authorize` (signed in) with
+   `{ "challenge": "…", "client": "android-app" }` → `200` `{ "code": "…" }`,
+   `Cache-Control: no-store`. `port` and `state` must be absent (`invalid_request`). There is no
+   `handoff/deny` for a native client.
+2. The receiver calls `POST handoff/exchange` with
+   `{ "code": "…", "code_verifier": "…", "client": "android-app" }`.
+
+The code is bound to the name and the PKCE challenge, single-use (also after a failed exchange) and
+lives as long as the others. It does not redeem as a web or loopback code (without `client`, or
+with another name), and a web or loopback code does not redeem as a native one: always
+`invalid_handoff`. `CompletesHandoff` gets the name in `approve()` and in `HandoffGrant::$client`.
+The library does not check that the caller of `handoff/authorize` really is that app: the
+application's authentication on the route and `approve()` decide that. In PHP:
+`HandoffServer::authorizeNative()` and `exchangeNative()`.
 
 ### Confirmation code
 

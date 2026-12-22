@@ -202,15 +202,16 @@ final class PasskeyServer
      * Verifies a registration and stores the passkey.
      *
      * `$authorize` runs after the ceremony is consumed and before anything is verified or stored. It
-     * receives the context given to {@see beginRegistration()} and the start time of the ceremony
-     * (Unix seconds), and refuses by throwing; the ceremony is then used up.
+     * receives the context given to {@see beginRegistration()}, the start time of the ceremony
+     * (Unix seconds) and whether the ceremony is an automatic one (then user presence and user
+     * verification are not checked), and refuses by throwing; the ceremony is then used up.
      *
      * `$beforeStore` runs after the credential is verified and before it is stored; when it throws,
      * nothing is stored (used to notify the holder first, NIST SP 800-63B-4).
      *
      * @param  array<array-key, mixed>  $credential  The client's `RegistrationResponseJSON`.
      * @param  PasskeyUser  $user  The signed-in account; must be the one that started.
-     * @param  (Closure(array<string, mixed>, int): void)|null  $authorize  Optional step-up check (see above).
+     * @param  (Closure(array<string, mixed>, int, bool): void)|null  $authorize  Optional step-up check (see above).
      * @param  (Closure(StoredPasskey): void)|null  $beforeStore  Optional last step before storing (see above).
      */
     public function finishRegistration(string $ceremonyId, array $credential, PasskeyUser $user, ?string $name = null, ?Closure $authorize = null, ?Closure $beforeStore = null): StoredPasskey
@@ -226,7 +227,7 @@ final class PasskeyServer
         if ($authorize !== null) {
             $context = is_array($state['context'] ?? null) ? $state['context'] : [];
             /** @var array<string, mixed> $context */
-            $authorize($context, is_int($state['startedAt'] ?? null) ? $state['startedAt'] : 0);
+            $authorize($context, is_int($state['startedAt'] ?? null) ? $state['startedAt'] : 0, $automatic);
         }
 
         try {
