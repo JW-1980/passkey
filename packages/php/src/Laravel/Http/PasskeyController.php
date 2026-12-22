@@ -13,6 +13,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
+use Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
 use Jw1980\Passkey\Laravel\EventNotifier;
@@ -40,9 +41,26 @@ final class PasskeyController
 
     public function registerOptions(Request $request): JsonResponse
     {
-        return $this->guarded($request, fn (): JsonResponse => new JsonResponse(
-            $this->server->beginRegistration($this->passkeyUser($request))->toArray(),
-        ));
+        return $this->guarded($request, function () use ($request): JsonResponse {
+            // Both name something only the Firebase hub has; refused rather than silently ignored.
+            if ($request->has('user') || $request->has('purpose')) {
+                throw PasskeyException::invalidRequest('A user name or a purpose is not supported here.');
+            }
+            $automatic = $request->input('automatic');
+            if ($automatic !== null && ! is_bool($automatic)) {
+                throw PasskeyException::invalidRequest('The automatic field must be true or false.');
+            }
+            $user = $this->passkeyUser($request);
+            if ($automatic !== true) {
+                return new JsonResponse($this->server->beginRegistration($user)->toArray());
+            }
+            if (! $this->server->registrationEnabled()) {
+                throw PasskeyException::registrationDisabled();
+            }
+            $proof = $this->automaticProof($request, $user);
+
+            return new JsonResponse($this->server->beginRegistration($user, ['automaticProof' => $proof], automatic: true)->toArray());
+        });
     }
 
     public function registerVerify(Request $request): JsonResponse
@@ -56,16 +74,39 @@ final class PasskeyController
             $credential = self::credential($request);
             $user = $this->passkeyUser($request);
             $notifier = $this->boundNotifier();
+            $proof = 'session';
+            // Whether the ceremony is automatic comes from the server's own state, not from this request.
+            $authorize = function (array $context, int $startedAt, bool $automatic) use ($request, $user, &$proof): void {
+                if (! $automatic) {
+                    return;
+                }
+                // Checked again: the switch, the application's proof and the passkeys may have changed.
+                $demanded = $context['automaticProof'] ?? null;
+                if (! is_string($demanded) || ! hash_equals($demanded, $this->automaticProof($request, $user))) {
+                    throw PasskeyException::automaticRegistrationRefused();
+                }
+                $proof = 'password-automatic';
+            };
             $passkey = $this->server->finishRegistration(
                 $ceremony,
                 $credential,
                 $user,
                 $name,
-                beforeStore: $notifier === null ? null : fn (StoredPasskey $new) => $this->announce($notifier, $user->id, $new),
+                $authorize,
+                $notifier === null ? null : function (StoredPasskey $new) use ($notifier, $user, &$proof): void {
+                    $this->announce($notifier, $user->id, $new, $proof);
+                },
             );
+            // Another registration may have stored a passkey after the last check. An automatic one
+            // then removes its own, whichever was first: the creation times are set before the holder
+            // is told, so their order says nothing about which was stored first.
+            if ($proof === 'password-automatic' && count($this->server->passkeys($user->id)) > 1) {
+                $this->server->delete($user->id, $passkey->id());
+                throw self::accountHasPasskey();
+            }
             // The event notifier has dispatched PasskeyRegistered already, before the passkey was stored.
             if (! $notifier instanceof EventNotifier) {
-                $this->events->dispatch(new PasskeyRegistered($passkey));
+                $this->events->dispatch(new PasskeyRegistered($passkey, $proof === 'session' ? null : $proof));
             }
 
             return new JsonResponse(['passkey' => $passkey->toSummary()], 201);
@@ -149,6 +190,41 @@ final class PasskeyController
         }
     }
 
+    /**
+     * The digest of the sign-in that allows this account an automatic passkey now. Refuses with
+     * `automatic_registration_refused` unless the deployment switched it on, the application bound
+     * {@see AllowsAutomaticPasskey} and a {@see PasskeyNotifier} and the former allows it, and with
+     * `invalid_request` when the account already has a passkey.
+     */
+    private function automaticProof(Request $request, PasskeyUser $user): string
+    {
+        // A passkey made without a prompt is never added unannounced: no notifier, no automatic one.
+        if (config('passkey.registration.automatic') !== true || ! $this->container->bound(AllowsAutomaticPasskey::class)
+            || $this->boundNotifier() === null) {
+            throw PasskeyException::automaticRegistrationRefused();
+        }
+        $allows = $this->container->make(AllowsAutomaticPasskey::class);
+        if (! $allows instanceof AllowsAutomaticPasskey) {
+            error_log('passkey: configuration error: the container binding of '.AllowsAutomaticPasskey::class.' must implement it.');
+            throw PasskeyException::configuration();
+        }
+        $account = $this->account($request);
+        $proof = $account === null ? null : $allows->automaticPasskeyProof($request, $account);
+        if ($proof === null || $proof === '') {
+            throw PasskeyException::automaticRegistrationRefused();
+        }
+        if ($this->server->passkeys($user->id) !== []) {
+            throw self::accountHasPasskey();
+        }
+
+        return hash('sha256', $proof);
+    }
+
+    private static function accountHasPasskey(): PasskeyException
+    {
+        return PasskeyException::invalidRequest('An automatic passkey is only offered to an account without passkeys.');
+    }
+
     /** The application's notifier when it bound one in the container, else null. */
     private function boundNotifier(): ?PasskeyNotifier
     {
@@ -168,16 +244,18 @@ final class PasskeyController
     /**
      * Tells the holder before the passkey is stored (NIST SP 800-63B-4). A notifier that fails
      * stops the registration with the same `503 unavailable` as the Firebase hub, unless
-     * `passkey.registration.notifier_failure_blocks` is false.
+     * `passkey.registration.notifier_failure_blocks` is false; an automatic passkey is stopped even
+     * then.
      */
-    private function announce(PasskeyNotifier $notifier, string $userId, StoredPasskey $passkey): void
+    private function announce(PasskeyNotifier $notifier, string $userId, StoredPasskey $passkey, string $proof): void
     {
         try {
             // `session`: the library does not know how the person proved themselves; the
-            // application's middleware on register/* decided that.
-            $notifier->passkeyAdded($userId, $passkey, 'session');
+            // application's middleware on register/* decided that. `password-automatic`: an automatic
+            // passkey, allowed by the application's AllowsAutomaticPasskey.
+            $notifier->passkeyAdded($userId, $passkey, $proof);
         } catch (Throwable $failure) {
-            $blocks = config('passkey.registration.notifier_failure_blocks') !== false;
+            $blocks = $proof === 'password-automatic' || config('passkey.registration.notifier_failure_blocks') !== false;
             // Only the exception class is logged: no address, no account id, no message.
             error_log('passkey: the notice of a new passkey could not be delivered ('.$failure::class.'); the passkey is '.($blocks ? 'not ' : '').'stored');
             if ($blocks) {

@@ -224,10 +224,13 @@ final class FirebasePasskeys
         $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name, $authorize, $beforeStore);
         // Two parallel finishes of one session without a second factor could both have passed the
         // check; only the first passkey of such a session stays.
-        // An automatic passkey is only for an account without any passkey, also with a second factor.
-        if (! $identity->isMultiFactor() || $proven === 'password-automatic') {
+        // An automatic passkey is only for an account without any passkey, also with a second factor:
+        // it removes its own whatever the order, because the creation times are set before the holder
+        // is told and say nothing about which was stored first.
+        $automatic = $proven === 'password-automatic';
+        if (! $identity->isMultiFactor() || $automatic) {
             $all = $this->passkeys->passkeys($identity->uid);
-            if (count($all) > 1 && $all[0]->id() !== $passkey->id()) {
+            if (count($all) > 1 && ($automatic || $all[0]->id() !== $passkey->id())) {
                 $this->passkeys->delete($identity->uid, $passkey->id());
                 throw FirebaseException::secondFactorRequired();
             }

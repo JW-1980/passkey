@@ -69,6 +69,75 @@ final class HandoffServerTest extends TestCase
         self::assertSame(['secondFactor' => true], $grant->context);
     }
 
+    public function test_a_native_client_code_has_no_address_and_is_bound_to_name_and_verifier(): void
+    {
+        $handoff = new HandoffServer($this->fixture->challenges, clients: ['web' => self::WEB], nativeClients: ['android', 'ios']);
+        $issue = static fn (): string => $handoff->authorizeNative('user-1', self::CHALLENGE, 'android', ['audience' => 'hub']);
+        $refused = static function (\Closure $action): void {
+            try {
+                $action();
+                self::fail('Expected a refusal.');
+            } catch (PasskeyException $refusal) {
+                self::assertSame(PasskeyException::INVALID_HANDOFF, $refusal->errorCode);
+            }
+        };
+
+        $code = $issue();
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{43}$/D', $code);
+        $grant = $handoff->exchangeNative($code, self::VERIFIER, 'android');
+        self::assertSame(['user-1', 'android', ['audience' => 'hub']], [$grant->userId, $grant->client, $grant->context]);
+        $refused(static fn () => $handoff->exchangeNative($code, self::VERIFIER, 'android'));
+
+        $refused(static fn () => $handoff->exchangeNative($issue(), self::VERIFIER, 'ios'));
+        $refused(static fn () => $handoff->exchangeNative($issue(), str_repeat('a', 43), 'android'));
+        foreach ([null, 'web', 'android'] as $asWebOrLoopback) {
+            $refused(static fn () => $handoff->exchange($issue(), self::VERIFIER, $asWebOrLoopback));
+        }
+        $loopback = $this->code($handoff->authorize('user-1', self::CHALLENGE, 51234, self::STATE));
+        $refused(static fn () => $handoff->exchangeNative($loopback, self::VERIFIER, 'android'));
+        $web = $this->code($handoff->authorizeClient('user-1', self::CHALLENGE, 'web', self::STATE));
+        $refused(static fn () => $handoff->exchangeNative($web, self::VERIFIER, 'web'));
+        $refused(static fn () => $handoff->exchangeNative($issue(), self::VERIFIER, 'nobody'));
+    }
+
+    public function test_a_native_exchange_spends_the_code_also_for_an_unknown_name(): void
+    {
+        $configured = new HandoffServer($this->fixture->challenges, nativeClients: ['android']);
+        $removed = new HandoffServer($this->fixture->challenges, nativeClients: ['other']);
+        foreach ([[$configured, 'nobody'], [$removed, 'android']] as [$exchanger, $name]) {
+            $code = $configured->authorizeNative('user-1', self::CHALLENGE, 'android');
+            foreach ([[$exchanger, $name], [$configured, 'android']] as [$server, $client]) {
+                try {
+                    $server->exchangeNative($code, self::VERIFIER, $client);
+                    self::fail("The code redeemed as {$client}.");
+                } catch (PasskeyException $refusal) {
+                    self::assertSame(PasskeyException::INVALID_HANDOFF, $refusal->errorCode);
+                }
+            }
+        }
+    }
+
+    public function test_native_codes_are_only_issued_for_configured_names(): void
+    {
+        $handoff = new HandoffServer($this->fixture->challenges, clients: ['web' => self::WEB], nativeClients: ['android']);
+        foreach (['web', 'ios', ''] as $name) {
+            try {
+                $handoff->authorizeNative('user-1', self::CHALLENGE, $name);
+                self::fail("A code for {$name}.");
+            } catch (PasskeyException $refusal) {
+                self::assertSame(PasskeyException::INVALID_REQUEST, $refusal->errorCode);
+            }
+        }
+        foreach ([[['web'], ['web' => self::WEB]], [['a', 'a'], []], [['b c'], []], [['x' => 'android'], []], [[5], []]] as [$names, $web]) {
+            try {
+                new HandoffServer($this->fixture->challenges, clients: $web, nativeClients: $names);
+                self::fail('Expected a configuration error.');
+            } catch (InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
     public function test_every_code_is_different(): void
     {
         $a = $this->code($this->handoff->authorize('user-1', self::CHALLENGE, 51234, self::STATE));

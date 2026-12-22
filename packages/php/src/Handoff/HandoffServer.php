@@ -27,6 +27,10 @@ use Jw1980\Passkey\PasskeyException;
  * - The code is bound to the app's PKCE challenge: without the verifier, which never leaves the
  *   app, an intercepted code is worthless.
  * - The code is single-use (also after a failed exchange) and short-lived.
+ *
+ * A native app named in the configuration (no return address at all) asks for its code itself with
+ * {@see authorizeNative()} and hands it on; it redeems only with {@see exchangeNative()} and that
+ * name, never as a web or a loopback code, and the other way round.
  */
 final class HandoffServer
 {
@@ -37,14 +41,22 @@ final class HandoffServer
     /** @var array<string, string> Client name to the exact `https` address its codes go to. */
     private readonly array $clients;
 
-    /** @param array<array-key, mixed> $clients Client name to exact `https` address (see {@see validateClients()}). */
+    /** @var list<string> */
+    private readonly array $nativeClients;
+
+    /**
+     * @param  array<array-key, mixed>  $clients  Client name to exact `https` address (see {@see validateClients()}).
+     * @param  array<array-key, mixed>  $nativeClients  Names of native apps (see {@see validateNativeClients()}).
+     */
     public function __construct(
         private readonly ChallengeStore $codes,
         private readonly string $callbackPath = '/callback',
         private readonly int $codeTtlSeconds = 60,
         array $clients = [],
+        array $nativeClients = [],
     ) {
         $this->clients = self::validateClients($clients);
+        $this->nativeClients = self::validateNativeClients($nativeClients, $this->clients);
         if (preg_match('#^/[A-Za-z0-9/_-]*$#D', $callbackPath) !== 1) {
             throw new InvalidArgumentException('The callback path must start with "/" and hold only letters, digits, "/", "_" and "-".');
         }
@@ -90,6 +102,82 @@ final class HandoffServer
     }
 
     /**
+     * Checks the list of native client names and gives it back. A name has the form of a web client
+     * name, appears once and is not also a web client. Anything else is a configuration error.
+     *
+     * @param  array<array-key, mixed>  $names
+     * @param  array<string, string>  $webClients  The checked web clients.
+     * @return list<string>
+     *
+     * @throws InvalidArgumentException
+     */
+    public static function validateNativeClients(array $names, array $webClients = []): array
+    {
+        if (! array_is_list($names)) {
+            throw new InvalidArgumentException('passkey.handoff.native_clients must be a list of client names.');
+        }
+        $valid = [];
+        foreach ($names as $name) {
+            if (! is_string($name) || preg_match(self::CLIENT_NAME, $name) !== 1) {
+                throw new InvalidArgumentException('passkey.handoff.native_clients must list client names (letters, digits, ".", "_" and "-").');
+            }
+            if (in_array($name, $valid, true) || isset($webClients[$name])) {
+                throw new InvalidArgumentException("The handoff client '{$name}' is configured twice.");
+            }
+            $valid[] = $name;
+        }
+
+        return $valid;
+    }
+
+    public function isNativeClient(string $client): bool
+    {
+        return in_array($client, $this->nativeClients, true);
+    }
+
+    /**
+     * Issues a code for the signed-in account to a configured native app, which has no return
+     * address: the code itself is the answer, bound to the app's name and PKCE challenge.
+     *
+     * @param  array<string, mixed>  $context  Handed back by {@see exchangeNative()}.
+     */
+    public function authorizeNative(string $userId, string $challenge, string $client, array $context = []): string
+    {
+        self::requireUser($userId);
+        $this->checkNativeRequest($challenge, $client);
+
+        return $this->issue('handoff-native', $userId, $challenge, $client, $context);
+    }
+
+    /**
+     * Refuses a native request no code would be issued for: a malformed challenge or a name that
+     * is not configured. Call it before anything that acts on the request.
+     *
+     * @throws PasskeyException
+     */
+    public function checkNativeRequest(string $challenge, string $client): void
+    {
+        if (preg_match(self::TOKEN, $challenge) !== 1 || ! $this->isNativeClient($client)) {
+            throw PasskeyException::invalidRequest('The sign-in handoff request is not valid.');
+        }
+    }
+
+    /**
+     * Redeems the code of a native app, with the app's name. Same refusal for every failure; the
+     * code is spent either way. A web or loopback code is refused here.
+     */
+    public function exchangeNative(string $code, string $codeVerifier, string $client): HandoffGrant
+    {
+        // Redeemed first: the code is spent also when the name is not (or no longer) configured.
+        $grant = $this->redeem('handoff-native', $code, $codeVerifier, $client);
+        if (! $this->isNativeClient($client)) {
+            throw PasskeyException::invalidHandoff();
+        }
+
+        return $grant;
+    }
+
+    /**
      * Issues a code for the signed-in account and returns the loopback address to send the browser
      * to. Call this only after the person approved on a page that showed what they approve.
      *
@@ -101,7 +189,7 @@ final class HandoffServer
     {
         self::requireUser($userId);
         $this->checkRequest($challenge, $state, $port, null);
-        $code = $this->issue($userId, $challenge, null, $context);
+        $code = $this->issue('handoff', $userId, $challenge, null, $context);
 
         return "http://127.0.0.1:{$port}{$this->callbackPath}?code={$code}&state={$state}";
     }
@@ -116,7 +204,7 @@ final class HandoffServer
     {
         self::requireUser($userId);
         $this->checkRequest($challenge, $state, null, $client);
-        $code = $this->issue($userId, $challenge, $client, $context);
+        $code = $this->issue('handoff', $userId, $challenge, $client, $context);
 
         return "{$this->clients[$client]}?code={$code}&state={$state}";
     }
@@ -163,13 +251,19 @@ final class HandoffServer
      */
     public function exchange(string $code, string $codeVerifier, ?string $client = null): HandoffGrant
     {
+        return $this->redeem('handoff', $code, $codeVerifier, $client);
+    }
+
+    /** @param 'handoff'|'handoff-native' $purpose */
+    private function redeem(string $purpose, string $code, string $codeVerifier, ?string $client): HandoffGrant
+    {
         // RFC 7636 §4.1: 43 to 128 unreserved characters.
         if (preg_match(self::TOKEN, $code) !== 1 || preg_match('/^[A-Za-z0-9._~-]{43,128}$/D', $codeVerifier) !== 1) {
             throw PasskeyException::invalidHandoff();
         }
         $payload = $this->codes->pull(self::key($code));
         $state = $payload === null ? null : json_decode($payload, true);
-        if (! is_array($state) || ($state['purpose'] ?? null) !== 'handoff'
+        if (! is_array($state) || ($state['purpose'] ?? null) !== $purpose
             || ! is_string($state['userId'] ?? null) || ! is_string($state['challenge'] ?? null)) {
             throw PasskeyException::invalidHandoff();
         }
@@ -191,9 +285,9 @@ final class HandoffServer
     }
 
     /** @param array<string, mixed> $context */
-    private function issue(string $userId, string $challenge, ?string $client, array $context): string
+    private function issue(string $purpose, string $userId, string $challenge, ?string $client, array $context): string
     {
-        $payload = ['purpose' => 'handoff', 'userId' => $userId, 'challenge' => $challenge, 'context' => $context];
+        $payload = ['purpose' => $purpose, 'userId' => $userId, 'challenge' => $challenge, 'context' => $context];
         if ($client !== null) {
             $payload['client'] = $client;
         }

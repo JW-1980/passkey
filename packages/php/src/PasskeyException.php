@@ -33,6 +33,9 @@ final class PasskeyException extends RuntimeException
     /** The deployment has switched registering new passkeys off. */
     public const REGISTRATION_DISABLED = 'registration_disabled';
 
+    /** The account may not have an automatic passkey here (switched off, or no proof for it). */
+    public const AUTOMATIC_REGISTRATION_REFUSED = 'automatic_registration_refused';
+
     /** No name for the passkey prompt is available and the e-mail address may not be used. */
     public const ACCOUNT_NAME_REQUIRED = 'account_name_required';
 
@@ -104,6 +107,11 @@ final class PasskeyException extends RuntimeException
     public static function registrationDisabled(): self
     {
         return new self(self::REGISTRATION_DISABLED, 403, 'Adding a passkey is not available.');
+    }
+
+    public static function automaticRegistrationRefused(): self
+    {
+        return new self(self::AUTOMATIC_REGISTRATION_REFUSED, 403, 'A passkey cannot be added automatically.');
     }
 
     public static function accountNameRequired(): self

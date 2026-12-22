@@ -38,6 +38,7 @@ final class ConfiguredAppTest extends TestCase
         $app['config']->set('passkey.handoff.enabled', true);
         $app['config']->set('passkey.handoff.completer', TestHandoff::class);
         $app['config']->set('passkey.handoff.clients', ['web' => 'https://web.example/done']);
+        $app['config']->set('passkey.handoff.native_clients', ['android']);
         $app['config']->set('passkey.endpoints', ['enroll' => 'https://app.example/passkeys/add', 'manage' => 'https://app.example/passkeys']);
         $app['config']->set('passkey.algorithms', [-7, -257]);
     }
@@ -122,6 +123,83 @@ final class ConfiguredAppTest extends TestCase
             ->assertOk()->assertJsonPath('token', "web-session-of-{$user->id}")->assertJsonPath('approvedFor', 'web');
         $this->postJson('/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER, 'client' => 'web'])
             ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+    }
+
+    public function test_a_native_client_gets_the_code_itself_and_redeems_it_once_with_its_name(): void
+    {
+        $user = $this->user();
+        TestHandoff::$approvals = [];
+
+        $response = $this->actingAs($user)
+            ->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'client' => 'android'])
+            ->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $code = (string) $response->json('code');
+        $response->assertExactJson(['code' => $code]);
+        self::assertSame(['android'], TestHandoff::$approvals);
+        $this->signOut();
+
+        $this->postJson('/passkey/handoff/exchange', ['code' => $code, 'code_verifier' => self::VERIFIER, 'client' => 'android'])
+            ->assertOk()->assertJsonPath('token', "android-session-of-{$user->id}")->assertJsonPath('approvedFor', 'android');
+        $this->postJson('/passkey/handoff/exchange', ['code' => $code, 'code_verifier' => self::VERIFIER, 'client' => 'android'])
+            ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+    }
+
+    public function test_a_native_code_is_no_web_or_loopback_code_and_the_reverse(): void
+    {
+        $user = $this->user();
+        $issue = function (array $target) use ($user): string {
+            $answer = $this->actingAs($user)
+                ->postJson('/passkey/handoff/authorize', ['challenge' => self::CHALLENGE] + $target)->assertOk()->json();
+            $this->signOut();
+            if (isset($answer['code'])) {
+                return (string) $answer['code'];
+            }
+            parse_str((string) parse_url($answer['redirect'], PHP_URL_QUERY), $query);
+
+            return (string) $query['code'];
+        };
+        $refused = function (string $code, ?string $client, string $verifier = self::VERIFIER): void {
+            $this->postJson('/passkey/handoff/exchange', array_filter(['code' => $code, 'code_verifier' => $verifier, 'client' => $client]))
+                ->assertStatus(400)->assertJsonPath('error.code', 'invalid_handoff');
+        };
+
+        foreach ([null, 'web', 'nobody'] as $client) {
+            $native = $issue(['client' => 'android']);
+            $refused($native, $client);
+            // Spent by the failed attempt.
+            $refused($native, 'android');
+        }
+        $refused($issue(['client' => 'android']), 'android', str_repeat('a', 43));
+        $refused($issue(['client' => 'web', 'state' => self::STATE]), 'android');
+        $refused($issue(['port' => 51234, 'state' => self::STATE]), 'android');
+    }
+
+    public function test_a_native_client_takes_no_port_and_no_state(): void
+    {
+        $user = $this->user();
+        TestHandoff::$approvals = [];
+        foreach ([
+            ['port' => 51234],
+            ['state' => self::STATE],
+            ['challenge' => 'short'],
+            ['challenge' => ['x']],
+        ] as $extra) {
+            $this->actingAs($user)
+                ->postJson('/passkey/handoff/authorize', $extra + ['challenge' => self::CHALLENGE, 'client' => 'android'])
+                ->assertStatus(422)->assertJsonPath('error.code', 'invalid_request');
+        }
+        $this->actingAs($user)->postJson('/passkey/handoff/deny', ['client' => 'android', 'state' => self::STATE])
+            ->assertStatus(422);
+        self::assertSame([], TestHandoff::$approvals);
+        $this->assertDatabaseCount('passkey_challenges', 0);
+    }
+
+    public function test_a_wrong_native_client_list_stops_the_application(): void
+    {
+        config()->set('passkey.handoff.native_clients', ['web']);
+
+        $this->expectException(InvalidArgumentException::class);
+        (new PasskeyServiceProvider($this->app))->boot();
     }
 
     public function test_a_code_is_bound_to_the_client_it_was_issued_for(): void

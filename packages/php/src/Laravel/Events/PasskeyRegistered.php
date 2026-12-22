@@ -9,9 +9,10 @@ use Jw1980\Passkey\StoredPasskey;
 
 /**
  * A passkey was added to an account. `proof` says how the person proved themselves first in
- * Firebase mode (`passkey`, `reauthentication`, `reauthentication-mfa`, `password-automatic`); null on the session routes,
- * where the application's own middleware decides that (`session` when the bound PasskeyNotifier is
- * the {@see EventNotifier}).
+ * Firebase mode (`passkey`, `reauthentication`, `reauthentication-mfa`, `password-automatic`). On
+ * the session routes, where the application's own middleware decides that, it is `session` when the
+ * bound PasskeyNotifier is the {@see EventNotifier} and null otherwise; an automatic passkey is
+ * `password-automatic` there too.
  */
 final class PasskeyRegistered
 {

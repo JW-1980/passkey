@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Support;
 
+use Closure;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\StoredPasskey;
 use RuntimeException;
@@ -19,8 +20,12 @@ final class RecordingNotifier implements PasskeyNotifier
 
     public bool $fail = false;
 
+    /** Runs when told of a new passkey, before it is recorded: what another request does meanwhile. */
+    public ?Closure $whileTold = null;
+
     public function passkeyAdded(string $userId, StoredPasskey $passkey, string $proof): void
     {
+        ($this->whileTold ?? static function (): void {})($passkey);
         $this->record("added:{$userId}:{$passkey->name}", ['added', $userId, $proof]);
     }
 

@@ -7,7 +7,9 @@ What the library guarantees, what it leaves to the application, and why.
 | Property | How |
 |---|---|
 | Signature, challenge, origin, relying-party hash, flags | `web-auth/webauthn-lib` runs the WebAuthn verification steps; nothing of it is reimplemented here |
-| User verification required | The options ask for it and the server refuses a response without the UV flag, at registration and at sign-in |
+| User verification required | The options ask for it and the server refuses a response without the UV flag, at registration and at sign-in. The one exception is the registration of an automatic passkey (below) |
+| Automatic passkey on the session routes | Off by default; needs `passkey.registration.automatic` and the application's `AllowsAutomaticPasskey`, and a bound `PasskeyNotifier`, all asked at `register/options` and again at `register/verify`, the same proof at both, only for an account without a passkey; a failing notice always blocks it. Which ceremony is automatic comes from the server's stored state, not from the request |
+| Native client handoff | Code only for a configured name, without any return address, bound to that name and the PKCE challenge, single-use, 60 seconds; never redeemable as a web or loopback code or the reverse |
 | Phishing resistance | Only exact, listed origins are accepted. Subdomains of a listed origin are **not** accepted unless listed |
 | No account enumeration at sign-in | Sign-in is discoverable-only: no username goes to the server, and every failure answers `invalid_passkey` with the same text. The one addition is `unknownCredential: true` when the credential the client sent is not stored (for the Signal API); it says nothing about accounts and only repeats what the client already holds |
 | Replay | A ceremony is deleted when it is read; a response for another challenge fails verification. A ceremony lives 300 s by default and at most 600 s (WebAuthn Level 3 §15.1 recommends 300 to 600 s); a longer configuration is refused at construction |
@@ -33,7 +35,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Firebase hub: relying party | Never derived from `APP_URL`: without `PASSKEY_RP_ID` and origins every hub route answers `configuration` (fail closed) |
 | Firebase hub: name in the passkey prompt | A name from the client is refused unless the deployment allows it, and then bounded to 64 letters, digits, spaces and `.,'_()&+@-` (no control or direction characters, no markup). With the e-mail address excluded no source can put an address there; without a name the registration is refused |
 | Firebase hub: Signal API data of the passkey list | `signal.name` and `signal.displayName` (for `signalCurrentUserDetails`) are the texts the server itself would put in the prompt, never a fallback to the e-mail address when the deployment excludes it; with `account_name.from_request` or without a name they are left out. `allAcceptedCredentialIds` always holds every passkey of the account, so a passkey of another purpose is never hidden |
-| Switches are not guessed | `passkey.registration.notifier_failure_blocks`, `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
+| Switches are not guessed | `passkey.registration.automatic`, `passkey.registration.notifier_failure_blocks`, `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
 | Abuse | Laravel routes are rate limited per address (default 30 per minute); at most 10 passkeys per account |
 
 ## What the application must decide
@@ -74,6 +76,18 @@ What the library guarantees, what it leaves to the application, and why.
   `base-uri 'none'` or `'self'`. The script ignores injected markup, but `Passkey.configure` is
   callable by any script in the page; the policy is what keeps injected script out and passkey
   answers in (`docs/integration.md`).
+- **What allows an automatic passkey.** It is stored without user presence or verification, so the
+  sign-in before it is the only proof. `AllowsAutomaticPasskey` must allow only a password sign-in of
+  this browser session of a few minutes ago at most (the Firebase hub uses 300 seconds), not after a
+  passkey, handoff or recovery, and whatever else the product demands (a second factor, a verified
+  address). Return a value that names that one sign-in. Bind a `PasskeyNotifier` so the holder is
+  told before storing (without one `automatic` is refused). Do not wrap `register/verify` in one
+  database transaction, or parallel registrations are not seen. Middleware on `register/*` still runs.
+  Anyone who holds such a session can add a passkey without knowing the password again; after a
+  suspected compromise remove the account's passkeys too.
+- **Who is a native client.** The name in `handoff.native_clients` is not a secret and proves
+  nothing about the caller. The route's authentication and `approve()` decide whether this request
+  may get a code for that name; do not let a browser session do so unless that is intended.
 - **Whether registration is open at all.** `passkey.registration.enabled = false` refuses both
   registration routes with `registration_disabled` until the application has a stronger proof for
   adding a passkey than a signed-in session (or, at the hub, a recent ID token: functional design §8).

@@ -3,6 +3,23 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
+## Executed on 22 December 2026 (automatic passkey on the session routes, native handoff)
+
+Linux, PHP 8.3.6, Node 22; SQLite only. Branch `claude/passkey-lib-l3`.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php` | PHPUnit, all suites: 487 tests, 2996 assertions, 3 skipped (2 of them emulator tests); `--testsuite Unit,Laravel`; `pint --test`; PHPStan level 8 | passed, clean |
+| `packages/php` | Twelve deliberate defects, each restored: the switch ignored; an empty proof accepted; the passkey count ignored; no check at verify; the proof identity ignored; the notifier told `session`; no cleanup of parallel registrations; UV never required; a native code redeemable as web; the code purpose not checked; the native name not bound; the code not spent | each made at least one test fail |
+| `packages/php` after the review fixes | PHPUnit 502 tests, 3069 assertions, 3 skipped; `pint --test`; PHPStan level 8; seven further deliberate defects (parallel cleanup by order, session and hub; no notifier needed; notice failure following the switch; `user`/`purpose` ignored; native exchange refusing before spending; automatic without `$authorize`) | passed, clean; each defect made a test fail |
+| `packages/js` | `npm test` (292), `typecheck`, `check:dist`, `check:dropin` | passed |
+| End to end | `e2e/dropin.e2e.mjs`, 14 tests | passed |
+
+Not executed: a browser run of an automatic passkey or of the native handoff, `e2e/passkey.e2e.mjs`,
+wasm and Firebase e2e, the Firebase emulator, Rust (unchanged), MySQL, MariaDB, Laravel 12,
+Windows, Android. A review of the first commit found B1 to B9, fixed here; the fixes have not been
+reviewed.
+
 ## Version
 
 The first stable tag is **`v0.1.0`** (26 November 2026) on `main`; **`v0.1.1`** (27 November

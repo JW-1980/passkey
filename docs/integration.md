@@ -353,8 +353,50 @@ The hub allows it only for an account without a passkey and within five minutes 
 sign-in, and mails the holder as for every new passkey. Such a passkey arrives without user presence
 or verification; only this ceremony accepts that, and every sign-in with it still requires user
 verification. Only a Firebase password token of the browser itself qualifies (not a desktop handoff
-token). An account that does not qualify also ends as `declined`. Not available on the session
-(non-Firebase) routes.
+token). An account that does not qualify also ends as `declined`.
+
+On the session routes the same `registerAutomatically()` works when you set
+`PASSKEY_AUTOMATIC_REGISTRATION=true` (`passkey.registration.automatic`) **and** bind the proof;
+otherwise it ends as `declined`. A refusal at `register/verify` (the sign-in is no longer recent
+enough, or the account got another passkey meanwhile) throws a `PasskeyError` from
+`registerAutomatically()`; treat 403 and 422 there as silently as `declined`:
+
+```php
+$this->app->bind(\Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey::class, FreshPasswordSignIn::class);
+
+final class FreshPasswordSignIn implements AllowsAutomaticPasskey
+{
+    public function automaticPasskeyProof(Request $request, Authenticatable $account): ?string
+    {
+        if (! $request->hasSession()) {
+            return null;
+        }
+        // Set by your password sign-in only, as ['account' => id, 'at' => time()]; remove it at a
+        // passkey, handoff or recovery sign-in.
+        $signIn = $request->session()->get('password_sign_in');
+        // The sign-in must be one of this account: a session can outlive a change of account.
+        if (! is_array($signIn) || ($signIn['account'] ?? null) !== $account->getAuthIdentifier()
+            || ! is_int($signIn['at'] ?? null) || time() - $signIn['at'] > 300) {
+            return null;
+        }
+
+        return implode(':', [$request->session()->getId(), $account->getAuthIdentifier(), $signIn['at']]);
+    }
+}
+```
+
+The window and the conditions are your rule; the example is not the library's. A
+`PasskeyNotifier` (below) must be bound too: without one `automatic` is refused, and when it fails
+no automatic passkey is stored. Do not wrap `register/verify` in one database transaction
+([`protocol.md`](protocol.md), *At the same time*). If your proof throws, the request fails with
+that exception and on `register/verify` the ceremony is used up.
+
+**A published `config/passkey.php`.** Laravel merges a published configuration only at the top
+level: your `registration` and `handoff` arrays replace the library's whole. A file published
+before this version has no `registration.automatic` or `handoff.native_clients`, so both are off
+and `PASSKEY_AUTOMATIC_REGISTRATION` does nothing until you add
+`'automatic' => env('PASSKEY_AUTOMATIC_REGISTRATION', false)` to `registration` (and
+`'native_clients' => []` to `handoff`).
 
 Security note: anyone holding a fresh ID token of a password sign-in can add such a passkey without
 knowing the password again. After a suspected account compromise, revoke the sessions **and** remove
@@ -444,6 +486,49 @@ you configure ([`protocol.md`](protocol.md), *Web clients*).
    the return address `finishWebHandoff(location)` (it takes `code` and `state` out of the address
    bar, also when it gives `null`), then post `code`, `code_verifier` and `client` to
    `handoff/exchange`.
+
+### Native app without a return address
+
+Session mode. Set `passkey.handoff.enabled`, a completer and `passkey.handoff.native_clients`, for
+example `['android-app']` ([`protocol.md`](protocol.md), *Native clients*).
+
+A native app has no CSRF token, so the library's `handoff/authorize` in the `web` group answers it
+`419`. **Do not add a CSRF exception**: a signed-in browser could then be made to ask for a code by
+another site. Give the app a route of its own behind your token guard:
+
+```php
+// routes/api.php (no session, no CSRF): only the app's token gets in.
+Route::post('app/handoff-code', function (Request $request, HandoffServer $handoff, ResolvesPasskeyUser $users, CompletesHandoff $completer) {
+    $account = $request->user();
+    $challenge = $request->input('challenge');
+    abort_unless($account !== null && is_string($challenge), 422);
+    $handoff->checkNativeRequest($challenge, 'android-app');
+    $context = $completer->approve($request, $account, 'android-app');
+
+    return response()->json(['code' => $handoff->authorizeNative($users->resolve($account)->id, $challenge, 'android-app', $context)])
+        ->header('Cache-Control', 'no-store');
+})->middleware(['auth:sanctum', 'throttle:passkey']);
+```
+
+The receiver posts `{code, code_verifier, client}` to `handoff/exchange` (no cookie, no CSRF), and
+`complete()` issues the session by `$grant->client`.
+
+`approve()` must refuse a browser session for a native name, so that the web approval page can never
+mint such a code:
+
+```php
+public function approve(Request $request, Authenticatable $user, ?string $client = null): array
+{
+    // A native name only for the app's token, never for a browser session.
+    if ($client === 'android-app' && ($request->hasSession() || $request->bearerToken() === null)) {
+        abort(403);
+    }
+
+    return [];
+}
+```
+
+With `auth:sanctum` also check that the token is one you issued to that app (its name or ability).
 
 **Telling the holder of a new passkey on the session routes.** Bind a
 `Jw1980\Passkey\Contracts\PasskeyNotifier` in the container: it is told before the passkey is
