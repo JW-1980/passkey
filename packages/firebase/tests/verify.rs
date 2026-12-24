@@ -204,6 +204,41 @@ async fn a_handoff_keeps_the_browser_sign_in_time() {
     assert!(other.is_recent(600));
 }
 
+/// PK-08: the same vector as the PHP `RecencyVectorTest`.
+#[tokio::test]
+async fn recency_follows_the_shared_vector() {
+    let vector: Value =
+        serde_json::from_str(include_str!("fixtures/recency.json")).expect("vector");
+    let window = vector["window"].as_i64().expect("window");
+    let cases = vector["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 8);
+    for case in cases {
+        let now = now();
+        let at = |name: &str| case[name].as_i64().map(|offset| now + offset);
+        let identity = verifier()
+            .verify(&token(json!({
+                "auth_time": at("auth_time"),
+                "login_method": case["login_method"],
+                "login_auth_time": at("login_auth_time"),
+                "firebase": { "sign_in_provider": case["provider"] },
+            })))
+            .await
+            .expect("valid");
+        assert_eq!(
+            Some(identity.effective_auth_time()),
+            at("effective"),
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            Some(identity.is_recent(window)),
+            case["recent"].as_bool(),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
 #[tokio::test]
 async fn extreme_times_do_not_panic() {
     // Only that it returns (a debug build panics on an overflow); the values are signed nonsense.

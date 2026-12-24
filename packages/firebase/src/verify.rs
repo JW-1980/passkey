@@ -88,14 +88,15 @@ impl FirebaseIdentity {
             }
     }
 
-    /// When the person really signed in: for a handoff the browser's sign-in time
-    /// (`login_auth_time`), so a handoff never makes an old sign-in look recent again.
+    /// When the person really signed in: for a passkey the moment of the assertion and for a
+    /// handoff the browser's sign-in time (`login_auth_time`), so exchanging a custom token never
+    /// makes an old sign-in look recent again. The PHP `effectiveAuthTime()` does the same.
     pub fn effective_auth_time(&self) -> i64 {
         match (
             self.login_method(),
             self.claims.get("login_auth_time").and_then(Value::as_i64),
         ) {
-            (Some("handoff"), Some(original)) => self.auth_time.min(original),
+            (Some("passkey" | "handoff"), Some(original)) => self.auth_time.min(original),
             _ => self.auth_time,
         }
     }
