@@ -111,6 +111,36 @@ final class GoogleKeySourceTest extends TestCase
         self::assertSame(2, $calls);
     }
 
+    public function test_expired_keys_are_refused_an_hour_after_their_expiry(): void
+    {
+        $fail = false;
+        $http = new FakeHttp(function () use (&$fail) {
+            return $fail ? new HttpResponse(503, [], '') : new HttpResponse(200, ['cache-control' => 'max-age=100'], (string) json_encode(['k1' => self::PEM]));
+        });
+        $cache = new MemoryKeyCache;
+        $source = new GoogleKeySource($http, $cache, clock: $this->clock);
+        $source->key('k1');
+        $fail = true;
+        $attempt = function () use ($source): ?string {
+            try {
+                return $source->key('k1');
+            } catch (FirebaseException $failure) {
+                self::assertSame(FirebaseException::UNAVAILABLE, $failure->errorCode);
+
+                return null;
+            }
+        };
+        // One second before the limit: the failed fetch, then the old key within the minute.
+        $this->clock->sleep(100 + 3600 - 2);
+        self::assertNull($attempt());
+        $this->clock->sleep(1);
+        self::assertSame(self::PEM, $attempt());
+        // At the limit: still no new fetch, and the old key is no longer used.
+        $this->clock->sleep(1);
+        self::assertNull($attempt());
+        self::assertCount(2, $http->requests);
+    }
+
     public function test_a_cache_file_writable_by_others_is_ignored(): void
     {
         if (PHP_OS_FAMILY === 'Windows') {
