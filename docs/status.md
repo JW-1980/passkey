@@ -13,7 +13,7 @@ Linux; SQLite only. Branch `claude/beveiligingsaudit-2026-12-23`.
 | `packages/php`, PHP 8.4.28 with OpenSSL 3.5.9 | PHPUnit 536 tests, 3340 assertions, 2 skipped (emulator) | passed |
 | Firebase Auth emulator | `EmulatorTest` (2 tests); `e2e/firebase.e2e.mjs` (4 tests, with the desktop sign-in) | passed; the passkey test of that file already failed on `7d55199` (unverified e-mail), fixed in the test |
 | `packages/js` | `npm test` (294), `typecheck`, `check:dist`, `check:dropin` | passed |
-| `packages/firebase` | `cargo test`, `clippy --all-targets -D warnings`, `fmt --check` (default features) | passed |
+| `packages/firebase` | `cargo test --all-features`, `clippy -D warnings` (all features, and `desktop` without `verify`), `fmt --check` | passed |
 | End to end | `e2e/dropin.e2e.mjs` (14), `e2e/passkey.e2e.mjs` (6, 3 skipped: desktop example not built) | passed |
 
 Not executed: wasm e2e, the other Rust crates (unchanged), the Tauri plugin, Android, MySQL,
