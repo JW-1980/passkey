@@ -237,6 +237,25 @@ final class AlgorithmPolicyTest extends TestCase
         self::assertTrue($policy->manager()->has($identifier));
     }
 
+    /** PK-10: every parameter set of the opt-in list works end to end, and fits the stored columns. */
+    #[DataProvider('mldsa')]
+    public function test_each_ml_dsa_parameter_set_registers_and_signs_in_where_the_runtime_supports_it(int $identifier): void
+    {
+        if (! AlgorithmPolicy::isSupported($identifier)) {
+            self::markTestSkipped('ML-DSA needs web-auth/cose-lib 4.9+, PHP 8.4+ and OpenSSL 3.5+.');
+        }
+        $server = $this->server([$identifier, -7]);
+        $device = $this->fixture->enroll(device: new SoftPasskey(algorithm: $identifier), server: $server);
+        $stored = $this->fixture->credentials->find($device->credentialId);
+        self::assertNotNull($stored);
+        self::assertSame($identifier, $stored->algorithm);
+        // MySQL's TEXT column holds 65535 bytes; the largest key stays far below it.
+        self::assertLessThan(65535, strlen(base64_encode($stored->publicKey)));
+
+        $ceremony = $server->beginAuthentication();
+        self::assertSame('user-1', $server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN))->userId);
+    }
+
     public function test_an_ml_dsa_65_passkey_registers_and_signs_in_where_the_runtime_supports_it(): void
     {
         if (! AlgorithmPolicy::isSupported(AlgorithmPolicy::ML_DSA_65)) {
