@@ -6,13 +6,14 @@
 //! not checked (it needs an admin call to Google).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, DecodingKey};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::{is_demo_project, is_valid_project_id, Error};
 
@@ -23,6 +24,8 @@ pub const GOOGLE_JWKS_URL: &str =
 const SKEW: i64 = 60;
 const MAX_CACHE: Duration = Duration::from_secs(86_400);
 const REFETCH_INTERVAL: Duration = Duration::from_secs(60);
+/// How long after their expiry the last keys may still be used while fetching fails (PK-05).
+const MAX_STALE: Duration = Duration::from_secs(3600);
 
 /// A verified ID token.
 #[derive(Clone, Debug, PartialEq)]
@@ -311,12 +314,14 @@ impl IdTokenVerifier {
                         }
                     }
                     // At most one fetch a minute, also after expiry and while Google fails; in
-                    // between, the last keys stay in use.
+                    // between, the last keys stay in use, but never longer than `MAX_STALE`
+                    // after their expiry.
                     if guard
                         .last_fetch
                         .is_some_and(|t| t.elapsed() < REFETCH_INTERVAL)
                     {
-                        if guard.keys.is_empty() {
+                        let too_old = guard.expires.map_or(true, |e| e.elapsed() >= MAX_STALE);
+                        if guard.keys.is_empty() || too_old {
                             return Err(Error::Unavailable("recent fetch failed".into()));
                         }
                         return Ok(guard.keys.get(kid).cloned());

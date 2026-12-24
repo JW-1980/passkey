@@ -277,6 +277,60 @@ async fn missing_keys_are_unavailable_not_a_refusal() {
     ));
 }
 
+/// Moves the clock of the key cache forward; tokens keep their real times.
+async fn skip(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn expired_keys_are_refused_an_hour_after_their_expiry() {
+    let public = keys().0.to_public_key();
+    let jwks = json!({ "keys": [{
+        "kid": "k1", "kty": "RSA", "alg": "RS256", "use": "sig",
+        "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+        "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+    }]});
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let server = FakeServer::start(move |_| {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Answer::json(503, json!({}));
+        }
+        let mut answer = Answer::json(200, jwks.clone());
+        answer
+            .headers
+            .push(("Cache-Control".into(), "max-age=100".into()));
+        answer
+    });
+    let verifier = IdTokenVerifier::with_keys_url(
+        PROJECT,
+        &format!("http://{}/jwks", server.host()),
+        reqwest::Client::new(),
+    )
+    .expect("verifier");
+    verifier.verify(&token(json!({}))).await.expect("valid");
+
+    // Half a minute before the limit: the fetch fails, and within the next minute the old key
+    // still counts until the limit is reached.
+    skip(100 + 3600 - 30).await;
+    assert!(matches!(
+        verifier.verify(&token(json!({}))).await,
+        Err(Error::Unavailable(_))
+    ));
+    skip(10).await;
+    verifier
+        .verify(&token(json!({})))
+        .await
+        .expect("still within the hour");
+    skip(25).await;
+    assert!(matches!(
+        verifier.verify(&token(json!({}))).await,
+        Err(Error::Unavailable(_))
+    ));
+    assert_eq!(server.requests().len(), 2, "no new fetch within the minute");
+}
+
 #[tokio::test]
 async fn emulator_mode_is_for_demo_projects_and_unsigned_tokens_only() {
     assert!(IdTokenVerifier::for_emulator("shop-test-123").is_err());
