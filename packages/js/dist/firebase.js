@@ -101,9 +101,9 @@ export function createFirebasePasskeys(options) {
             requireUser();
             return client.rename(id, name);
         },
-        async remove(id) {
+        async remove(id, input) {
             requireUser();
-            return client.remove(id);
+            return client.remove(id, input);
         },
         async signalAccount() {
             if (options.auth.currentUser === null) {

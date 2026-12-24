@@ -24,6 +24,7 @@ use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\ApiKeyUserCheck;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
+use Jw1980\Passkey\Firebase\FactorProofVerifier;
 use Jw1980\Passkey\Firebase\FileKeyCache;
 use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
@@ -143,6 +144,7 @@ final class PasskeyServiceProvider extends ServiceProvider
         'passkey.firebase.enabled' => false,
         'passkey.firebase.account_name.email' => true,
         'passkey.firebase.account_name.from_request' => false,
+        'passkey.firebase.first_passkey_after_sign_in' => false,
     ];
 
     /**
@@ -306,6 +308,8 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(AccountNames::class),
             notifierFailureBlocksRegistration: self::config($app)->get('passkey.firebase.notifier_failure_blocks_registration') !== false,
             apiKeyCheck: is_string($webKey = self::config($app)->get('passkey.firebase.web_api_key')) && $webKey !== '' ? new ApiKeyUserCheck($webKey) : null,
+            factorProof: self::factorProof($app),
+            firstPasskeyAfterSignIn: self::config($app)->get('passkey.firebase.first_passkey_after_sign_in') === true,
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
@@ -359,6 +363,28 @@ final class PasskeyServiceProvider extends ServiceProvider
         }
 
         return $notifier;
+    }
+
+    /**
+     * A `FactorProofVerifier` bound in the container wins; otherwise the class in
+     * `passkey.firebase.factor_proof` (default none: only a passkey or Firebase multi-factor counts).
+     */
+    private static function factorProof(Application $app): ?FactorProofVerifier
+    {
+        if ($app->bound(FactorProofVerifier::class)) {
+            $verifier = $app->make(FactorProofVerifier::class);
+        } else {
+            $class = self::config($app)->get('passkey.firebase.factor_proof');
+            if ($class === null || $class === '') {
+                return null;
+            }
+            $verifier = is_string($class) ? $app->make($class) : null;
+        }
+        if (! $verifier instanceof FactorProofVerifier) {
+            throw FirebaseException::configuration('passkey.firebase.factor_proof must name a class implementing '.FactorProofVerifier::class.'.');
+        }
+
+        return $verifier;
     }
 
     private static function projectId(Application $app): string

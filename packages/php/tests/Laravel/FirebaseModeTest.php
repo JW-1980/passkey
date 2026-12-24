@@ -36,6 +36,8 @@ class FirebaseModeTest extends TestCase
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
+        // These tests start from a password sign-in; the closed default has its own test (PK-01).
+        $app['config']->set('passkey.firebase.first_passkey_after_sign_in', true);
         $app['config']->set('passkey.handoff.enabled', $this->handoffEnabled());
         $app['config']->set('passkey.firebase.cors_origins', ['https://shop.example']);
         $app['config']->set('passkey.relying_party.related_origins', ['https://shop.example']);

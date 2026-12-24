@@ -1,4 +1,4 @@
-import { type AutofillOptions, type AutofillOutcome, type AutomaticRegisterInput, type AutomaticRegisterOutcome, type HandoffRequest, type ListInput, type ReconfirmInput, type RegisterInput } from './client.js';
+import { type AutofillOptions, type AutofillOutcome, type AutomaticRegisterInput, type AutomaticRegisterOutcome, type HandoffRequest, type ListInput, type ReconfirmInput, type RemoveInput, type RegisterInput } from './client.js';
 import type { Authenticator, GetOptions, PasskeySummary } from './types.js';
 /** The part of a Firebase `User` this module uses (structural, so the SDK is not bundled here). */
 export interface FirebaseUserLike {
@@ -57,8 +57,12 @@ export interface FirebasePasskeys<C> {
     registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
     list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
-    /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
-    remove(id: string): Promise<void>;
+    /**
+     * Removes a passkey. Needs a recent sign-in **and** a fresh second factor: a passkey
+     * (`reconfirm()` first), Firebase multi-factor, or `factorProof` for the server's own
+     * `FactorProofVerifier`. Otherwise the hub answers `second_factor_required`.
+     */
+    remove(id: string, input?: RemoveInput): Promise<void>;
     /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */
     signalAccount(): Promise<boolean>;
     /** Browser page of the desktop/Android handoff: returns the loopback URL to navigate to. */

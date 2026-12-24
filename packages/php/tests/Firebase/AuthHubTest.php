@@ -10,6 +10,7 @@ use Jw1980\Passkey\Firebase\AccountName;
 use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
+use Jw1980\Passkey\Firebase\FactorProofVerifier;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
@@ -53,9 +54,9 @@ final class AuthHubTest extends TestCase
     private array $toolkit = [];
 
     /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
-    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000): AuthHub
+    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null): AuthHub
     {
-        $this->passkeys = $this->makePasskeys($withNotifier, $names);
+        $this->passkeys = $this->makePasskeys($withNotifier, $names, $firstAfterSignIn, $factor);
         foreach (PdoRateLimiter::statements('sqlite') as $statement) {
             $this->fixture->pdo->exec($statement);
         }
@@ -67,7 +68,11 @@ final class AuthHubTest extends TestCase
 
     private FirebasePasskeys $passkeys;
 
-    private function makePasskeys(bool $withNotifier, ?AccountNames $names = null): FirebasePasskeys
+    /**
+     * `$firstAfterSignIn` is on here so that the tests of everything else can start from a password
+     * sign-in; the closed default and the factor itself are tested with it off (PK-01).
+     */
+    private function makePasskeys(bool $withNotifier, ?AccountNames $names = null, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null): FirebasePasskeys
     {
         // Without queued answers the fake Identity Toolkit knows an active user without MFA.
         $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(function (string $method, string $url) {
@@ -89,6 +94,8 @@ final class AuthHubTest extends TestCase
             $withNotifier ? $this->notifier : null,
             names: $names,
             clock: $this->fixture->clock,
+            factorProof: $factor,
+            firstPasskeyAfterSignIn: $firstAfterSignIn,
         );
     }
 
@@ -666,14 +673,105 @@ final class AuthHubTest extends TestCase
     {
         $first = new SoftPasskey;
         $id = self::json($this->register($first))['passkey']['id'];
-        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken())->status);
+        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->multiFactorToken())->status);
         self::assertSame(['removed', 'firebase-uid-1', $id], $this->notifier->events[1]);
 
         $second = new SoftPasskey;
         $id = self::json($this->register($second))['passkey']['id'];
         $this->notifier->fail = true;
-        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken())->status);
+        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->multiFactorToken())->status);
         self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    private function assertRefused403(string $code, HubResponse $response): void
+    {
+        self::assertSame(403, $response->status, $response->body);
+        self::assertSame($code, self::json($response)['error']['code']);
+    }
+
+    /** PK-01: the password alone cannot take the passkey away and put another one in its place. */
+    public function test_a_password_session_can_neither_remove_a_passkey_nor_fill_an_empty_account(): void
+    {
+        $this->hub = $this->makeHub(firstAfterSignIn: false);
+        $totp = ['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']];
+        $first = new SoftPasskey;
+        $id = self::json($this->register($first, claims: $totp))['passkey']['id'];
+
+        $this->assertRefused403('second_factor_required', $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken()));
+        // A proof nothing verifies changes nothing.
+        $this->assertRefused403('second_factor_required', $this->call('DELETE', "/passkey/passkeys/{$id}", ['proof' => ['code' => '123456']], $this->idToken()));
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+
+        // A re-confirmation with the passkey (a custom token) or Firebase MFA does count.
+        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->multiFactorToken())->status);
+        // The list is empty now: a password session still cannot add one, not even start.
+        $this->assertRefused403('second_factor_required', $this->call('POST', '/passkey/register/options', [], $this->idToken()));
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_a_stale_second_factor_does_not_remove_a_passkey(): void
+    {
+        $id = self::json($this->register(new SoftPasskey))['passkey']['id'];
+        $stale = $this->idToken(['auth_time' => $this->now() - 601, 'firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
+        $this->assertRefused403('reauthentication_required', $this->call('DELETE', "/passkey/passkeys/{$id}", null, $stale));
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_the_applications_own_factor_is_accepted_for_the_action_and_passkey_it_was_given_for(): void
+    {
+        $factor = new class implements FactorProofVerifier
+        {
+            /** @var list<array{string, string, ?string}> */
+            public array $calls = [];
+
+            public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+            {
+                $this->calls[] = [$identity->uid, $action, $credentialId];
+
+                return ($proof['code'] ?? null) === 'for-'.$action;
+            }
+        };
+        $this->hub = $this->makeHub(firstAfterSignIn: false, factor: $factor);
+        $device = new SoftPasskey;
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $this->idToken()));
+        $finish = fn (array $options, string $code): HubResponse => $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => $device->register($options['publicKey'], Fixture::ORIGIN),
+            'proof' => $this->proof($options) + ['code' => $code],
+        ], $this->idToken());
+        // The proof for removing does not add.
+        $this->assertRefused403('second_factor_required', $finish($options, 'for-delete'));
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+        self::assertSame([], $this->notifier->events, 'nothing is announced for a refused passkey');
+
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $this->idToken()));
+        $registered = $finish($options, 'for-register');
+        self::assertSame(201, $registered->status, $registered->body);
+        $id = self::json($registered)['passkey']['id'];
+
+        // A wrong ID never reaches the verifier: a single-use proof is not spent on it.
+        self::assertSame(404, $this->call('DELETE', '/passkey/passkeys/AAAA', ['proof' => ['code' => 'for-delete']], $this->idToken())->status);
+        self::assertCount(2, $factor->calls);
+        $this->assertRefused403('second_factor_required', $this->call('DELETE', "/passkey/passkeys/{$id}", ['proof' => ['code' => 'for-register']], $this->idToken()));
+        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", ['proof' => ['code' => 'for-delete']], $this->idToken())->status);
+        self::assertSame(['firebase-uid-1', 'delete', $id], $factor->calls[3]);
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    public function test_a_verifier_that_cannot_decide_changes_nothing(): void
+    {
+        $factor = new class implements FactorProofVerifier
+        {
+            public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+            {
+                throw new \RuntimeException('authenticator service down');
+            }
+        };
+        $id = self::json($this->register(new SoftPasskey))['passkey']['id'];
+        $this->hub = $this->makeHub(factor: $factor);
+        $response = $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken());
+        self::assertSame(503, $response->status, $response->body);
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
     }
 
     public function test_the_passkey_prompt_shows_the_email_and_never_the_uid(): void
@@ -951,7 +1049,8 @@ final class AuthHubTest extends TestCase
 
         $stale = $this->idToken(['auth_time' => $this->now() - 3600]);
         self::assertSame(403, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $stale)->status, 'delete needs a recent sign-in');
-        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken())->status);
+        $this->assertRefused403('second_factor_required', $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken()));
+        self::assertSame(204, $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->multiFactorToken())->status);
         self::assertSame(401, $this->signIn($device)->status, 'a deleted passkey no longer signs in');
     }
 
@@ -1109,6 +1208,7 @@ final class AuthHubTest extends TestCase
             $this->notifier,
             clock: $this->fixture->clock,
             notifierFailureBlocksRegistration: false,
+            firstPasskeyAfterSignIn: true,
         );
         foreach (PdoRateLimiter::statements('sqlite') as $statement) {
             $this->fixture->pdo->exec($statement);

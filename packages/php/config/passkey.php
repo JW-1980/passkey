@@ -235,6 +235,19 @@ return [
         */
         'check_user_exists' => true,
         /*
+        | Deleting a passkey, and adding one to an account that has none, need a fresh second
+        | factor: a passkey sign-in or re-confirmation, or Firebase multi-factor authentication.
+        | `factor_proof` names a class implementing
+        | Jw1980\Passkey\Firebase\FactorProofVerifier that accepts another factor of the
+        | application (its own authenticator app); a binding in the container wins. Default none.
+        |
+        | `first_passkey_after_sign_in` (default false) lets an account without any passkey add its
+        | first one after a fresh Firebase sign-in of any method, also a password. Then whoever
+        | knows the password of such an account can add a passkey to it. Deleting is not affected.
+        */
+        'factor_proof' => null,
+        'first_passkey_after_sign_in' => env('PASSKEY_FIREBASE_FIRST_AFTER_SIGN_IN', false),
+        /*
         | When the notice of a new passkey cannot be delivered (mail server down): true (default)
         | refuses the registration with 503 and stores nothing, so no passkey ever exists unannounced
         | (NIST SP 800-63B-4). false stores the passkey anyway and logs the failure (class name only,

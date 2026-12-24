@@ -7,6 +7,7 @@ import {
   type HandoffRequest,
   type ListInput,
   type ReconfirmInput,
+  type RemoveInput,
   type RegisterInput,
 } from './client.js';
 import { PasskeyError } from './errors.js';
@@ -72,8 +73,12 @@ export interface FirebasePasskeys<C> {
   registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
   list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
-  /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
-  remove(id: string): Promise<void>;
+  /**
+   * Removes a passkey. Needs a recent sign-in **and** a fresh second factor: a passkey
+   * (`reconfirm()` first), Firebase multi-factor, or `factorProof` for the server's own
+   * `FactorProofVerifier`. Otherwise the hub answers `second_factor_required`.
+   */
+  remove(id: string, input?: RemoveInput): Promise<void>;
   /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */
   signalAccount(): Promise<boolean>;
   /** Browser page of the desktop/Android handoff: returns the loopback URL to navigate to. */
@@ -197,9 +202,9 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
       return client.rename(id, name);
     },
 
-    async remove(id) {
+    async remove(id, input) {
       requireUser();
-      return client.remove(id);
+      return client.remove(id, input);
     },
 
     async signalAccount() {

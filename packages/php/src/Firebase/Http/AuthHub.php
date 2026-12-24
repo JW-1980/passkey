@@ -224,7 +224,12 @@ final class AuthHub
                 if ($limited = $this->accountLimited($identity, 'passkeys')) {
                     return $limited;
                 }
-                $this->passkeys->delete($identity, $match[1]);
+                // Optional `proof` for the application's FactorProofVerifier (PK-01).
+                $proof = self::body($request)['proof'] ?? [];
+                if (! is_array($proof)) {
+                    throw PasskeyException::invalidRequest('The proof must be an object.');
+                }
+                $this->passkeys->delete($identity, $match[1], $proof);
 
                 return new HubResponse(204, ['Cache-Control' => 'no-store'], '');
             }
