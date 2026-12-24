@@ -2,7 +2,8 @@
 //!
 //! Same rules as the PHP `IdTokenVerifier`: RS256 with a current Google key; `iss` =
 //! `https://securetoken.google.com/<project>`; `aud` = `<project>`; `exp` in the future; `iat` and
-//! `auth_time` not in the future; `sub` 1–128 characters; 60 seconds of clock skew. Revocation is
+//! `auth_time` not in the future; `sub` 1–128 characters; 60 seconds of clock skew. A token of an
+//! Identity Platform tenant is refused unless the verifier is made for that tenant. Revocation is
 //! not checked (it needs an admin call to Google).
 
 use std::collections::HashMap;
@@ -127,6 +128,7 @@ struct Cache {
 /// Verifies Firebase ID tokens of one project.
 pub struct IdTokenVerifier {
     project_id: String,
+    tenant_id: Option<String>,
     keys: Keys,
 }
 
@@ -157,6 +159,7 @@ impl IdTokenVerifier {
         check(project_id)?;
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Google {
                 url: url.to_owned(),
                 http,
@@ -176,6 +179,7 @@ impl IdTokenVerifier {
         }
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Static(map),
         })
     }
@@ -190,8 +194,17 @@ impl IdTokenVerifier {
         }
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Emulator,
         })
+    }
+
+    /// Accepts only tokens of this Identity Platform tenant. Without it a token with a tenant is
+    /// refused (PK-11).
+    #[must_use]
+    pub fn with_tenant(mut self, tenant_id: &str) -> Self {
+        self.tenant_id = Some(tenant_id.to_owned());
+        self
     }
 
     /// Verifies a token. Every refusal is [`Error::InvalidToken`]; missing keys are
@@ -280,6 +293,11 @@ impl IdTokenVerifier {
             .filter(|p| !p.is_empty())
             .ok_or(Error::InvalidToken("no sign_in_provider"))?
             .to_owned();
+        // `with_tenant("")` matches no token: a token never carries an empty tenant.
+        let tenant = firebase.and_then(|f| f.get("tenant"));
+        if tenant.map(Value::as_str) != self.tenant_id.as_deref().map(Some) {
+            return Err(Error::InvalidToken("wrong tenant"));
+        }
         let second_factor = firebase
             .and_then(|f| f.get("sign_in_second_factor"))
             .and_then(Value::as_str)

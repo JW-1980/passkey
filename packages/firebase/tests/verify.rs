@@ -240,6 +240,23 @@ async fn recency_follows_the_shared_vector() {
 }
 
 #[tokio::test]
+async fn a_tenant_token_counts_only_for_the_configured_tenant() {
+    let tenant = |name: Option<&str>| {
+        let mut firebase = json!({ "sign_in_provider": "password" });
+        if let Some(name) = name {
+            firebase["tenant"] = json!(name);
+        }
+        token(json!({ "firebase": firebase }))
+    };
+    assert!(verifier().verify(&tenant(None)).await.is_ok());
+    assert!(verifier().verify(&tenant(Some("shop-a"))).await.is_err());
+    let scoped = verifier().with_tenant("shop-a");
+    assert!(scoped.verify(&tenant(Some("shop-a"))).await.is_ok());
+    assert!(scoped.verify(&tenant(Some("shop-b"))).await.is_err());
+    assert!(scoped.verify(&tenant(None)).await.is_err());
+}
+
+#[tokio::test]
 async fn extreme_times_do_not_panic() {
     // Only that it returns (a debug build panics on an overflow); the values are signed nonsense.
     for claims in [
