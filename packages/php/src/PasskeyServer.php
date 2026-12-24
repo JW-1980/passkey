@@ -26,6 +26,7 @@ use Webauthn\AuthenticatorAttestationResponse;
 use Webauthn\AuthenticatorAttestationResponseValidator;
 use Webauthn\AuthenticatorSelectionCriteria;
 use Webauthn\CeremonyStep\CeremonyStepManagerFactory;
+use Webauthn\CollectedClientData;
 use Webauthn\CredentialRecord;
 use Webauthn\Denormalizer\WebauthnSerializerFactory;
 use Webauthn\PublicKeyCredential;
@@ -243,6 +244,7 @@ final class PasskeyServer
             if (! $response instanceof AuthenticatorAttestationResponse) {
                 throw new InvalidArgumentException('Not a registration response.');
             }
+            $this->requireAllowedFrame($response->clientDataJSON);
             $options = PublicKeyCredentialCreationOptions::create(
                 PublicKeyCredentialRpEntity::create($this->relyingParty->name, $this->relyingParty->id),
                 PublicKeyCredentialUserEntity::create((string) $state['name'], $handle, (string) $state['displayName']),
@@ -399,6 +401,7 @@ final class PasskeyServer
             if (! $response instanceof AuthenticatorAssertionResponse) {
                 throw new InvalidArgumentException('Not a sign-in response.');
             }
+            $this->requireAllowedFrame($response->clientDataJSON);
             $stored = $this->credentials->find($public->rawId);
             $unknown = $stored === null;
             if ($stored === null || ($expectedUser !== null && ! hash_equals($stored->userId, $expectedUser))) {
@@ -661,12 +664,26 @@ final class PasskeyServer
         return new AttestationStatementSupportManager([new NoneAttestationStatementSupport]);
     }
 
+    /**
+     * The library accepts `crossOrigin: true` without a `topOrigin` (older browsers send it so):
+     * refused unless the relying party names pages that may embed it (PK-07).
+     */
+    private function requireAllowedFrame(CollectedClientData $clientData): void
+    {
+        if ($clientData->crossOrigin && $this->relyingParty->embeddingOrigins === []) {
+            throw new InvalidArgumentException('A cross-origin ceremony is not allowed here.');
+        }
+    }
+
     private function steps(): CeremonyStepManagerFactory
     {
         $factory = new CeremonyStepManagerFactory;
         $factory->setAllowedOrigins($this->relyingParty->allowedOrigins());
         $factory->setAlgorithmManager($this->algorithms->manager());
         $factory->setAttestationStatementSupportManager($this->attestations());
+        if ($this->relyingParty->embeddingOrigins !== []) {
+            $factory->enableTopOriginValidator(new AllowedTopOrigins($this->relyingParty->embeddingOrigins));
+        }
 
         return $factory;
     }

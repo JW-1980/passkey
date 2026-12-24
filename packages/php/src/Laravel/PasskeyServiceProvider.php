@@ -91,6 +91,7 @@ final class PasskeyServiceProvider extends ServiceProvider
                 (string) ($config['name'] ?? self::config($app)->get('app.name')),
                 $origins,
                 array_values(array_map('strval', (array) ($config['related_origins'] ?? []))),
+                array_values(array_map('strval', (array) ($config['embedding_origins'] ?? []))),
             );
         });
 

@@ -22,6 +22,11 @@ return [
         'origins' => $list(env('PASSKEY_ORIGINS')),
         /* https origins on other domains that may use these passkeys (served at /.well-known/webauthn). */
         'related_origins' => $list(env('PASSKEY_RELATED_ORIGINS')),
+        /*
+        | https origins of pages that may show a passkey prompt of this site in a cross-origin
+        | frame. Empty (default): every cross-origin ceremony is refused.
+        */
+        'embedding_origins' => $list(env('PASSKEY_EMBEDDING_ORIGINS')),
     ],
 
     /*

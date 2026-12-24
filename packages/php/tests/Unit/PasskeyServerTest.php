@@ -39,6 +39,52 @@ final class PasskeyServerTest extends TestCase
         self::fail("Expected the refusal '{$code}'.");
     }
 
+    /** @param list<string> $embedding */
+    private function embeddingServer(array $embedding): PasskeyServer
+    {
+        return new PasskeyServer(
+            new RelyingParty('app.example', 'Example App', [Fixture::ORIGIN], [], $embedding),
+            $this->fixture->credentials,
+            $this->fixture->challenges,
+            Fixture::SECRET,
+            clock: $this->fixture->clock,
+        );
+    }
+
+    private function signInFrom(PasskeyServer $server, SoftPasskey $device): void
+    {
+        $ceremony = $server->beginAuthentication();
+        $server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN));
+    }
+
+    /** PK-07: a ceremony inside another site's frame is refused unless embedding was configured. */
+    public function test_a_cross_origin_ceremony_is_refused_without_configured_embedding(): void
+    {
+        $framed = new SoftPasskey;
+        $framed->clientDataExtra = ['crossOrigin' => true];
+        $this->refused(PasskeyException::INVALID_REGISTRATION, fn () => $this->fixture->enroll('user-1', device: $framed));
+        self::assertSame([], $this->fixture->server->passkeys('user-1'));
+
+        $device = $this->fixture->enroll('user-1');
+        foreach ([['crossOrigin' => true], ['crossOrigin' => true, 'topOrigin' => 'https://shop.example']] as $extra) {
+            $device->clientDataExtra = $extra;
+            $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->signInFrom($this->fixture->server, $device));
+        }
+    }
+
+    public function test_configured_embedding_allows_only_the_named_top_pages(): void
+    {
+        $server = $this->embeddingServer(['https://shop.example']);
+        $device = $this->fixture->enroll('user-1');
+        $device->clientDataExtra = ['crossOrigin' => true, 'topOrigin' => 'https://shop.example'];
+        $this->signInFrom($server, $device);
+        // An older browser names no top page.
+        $device->clientDataExtra = ['crossOrigin' => true];
+        $this->signInFrom($server, $device);
+        $device->clientDataExtra = ['crossOrigin' => true, 'topOrigin' => 'https://evil.example'];
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->signInFrom($server, $device));
+    }
+
     public function test_registration_options_fix_the_policy(): void
     {
         $options = $this->server->beginRegistration(Fixture::user())->publicKey;
