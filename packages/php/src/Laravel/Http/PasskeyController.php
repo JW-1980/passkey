@@ -15,12 +15,14 @@ use Illuminate\Http\Response as HttpResponse;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
+use Jw1980\Passkey\Laravel\Contracts\ConfirmsStepUp;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
 use Jw1980\Passkey\Laravel\EventNotifier;
 use Jw1980\Passkey\Laravel\Events\PasskeyAuthenticated;
 use Jw1980\Passkey\Laravel\Events\PasskeyDeleted;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Events\PasskeyRejected;
+use Jw1980\Passkey\Laravel\SessionStepUp;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
 use Jw1980\Passkey\PasskeyUser;
@@ -52,6 +54,11 @@ final class PasskeyController
             }
             $user = $this->passkeyUser($request);
             if ($automatic !== true) {
+                if (! $this->server->registrationEnabled()) {
+                    throw PasskeyException::registrationDisabled();
+                }
+                $this->requireStepUp($request, ConfirmsStepUp::REGISTER);
+
                 return new JsonResponse($this->server->beginRegistration($user)->toArray());
             }
             if (! $this->server->registrationEnabled()) {
@@ -78,6 +85,8 @@ final class PasskeyController
             // Whether the ceremony is automatic comes from the server's own state, not from this request.
             $authorize = function (array $context, int $startedAt, bool $automatic) use ($request, $user, &$proof): void {
                 if (! $automatic) {
+                    $this->requireStepUp($request, ConfirmsStepUp::REGISTER);
+
                     return;
                 }
                 // Checked again: the switch, the application's proof and the passkeys may have changed.
@@ -167,11 +176,51 @@ final class PasskeyController
     {
         return $this->guarded($request, function () use ($request, $passkey): Response {
             $userId = $this->passkeyUser($request)->id;
+            $this->requireStepUp($request, ConfirmsStepUp::DELETE);
             $this->server->delete($userId, $passkey);
-            $this->events->dispatch(new PasskeyDeleted($userId, $passkey));
+            $this->notifyRemoved($userId, $passkey);
 
             return new HttpResponse(status: 204);
         });
+    }
+
+    /**
+     * PK-04: adding and removing need a fresh confirmation unless `passkey.step_up.enabled` is false.
+     *
+     * @param  ConfirmsStepUp::REGISTER|ConfirmsStepUp::DELETE  $action
+     */
+    private function requireStepUp(Request $request, string $action): void
+    {
+        if (config('passkey.step_up.enabled') === false) {
+            return;
+        }
+        $stepUp = $this->container->make($this->container->bound(ConfirmsStepUp::class) ? ConfirmsStepUp::class : SessionStepUp::class);
+        if (! $stepUp instanceof ConfirmsStepUp) {
+            error_log('passkey: configuration error: the container binding of '.ConfirmsStepUp::class.' must implement it.');
+            throw PasskeyException::configuration();
+        }
+        $account = $this->account($request);
+        if ($account === null || ! $stepUp->confirmed($request, $account, $action)) {
+            throw PasskeyException::reauthenticationRequired();
+        }
+    }
+
+    /**
+     * Tells the holder that a passkey is gone and dispatches {@see PasskeyDeleted} once. The removal
+     * has happened: a failure is only logged.
+     */
+    private function notifyRemoved(string $userId, string $credentialId): void
+    {
+        $notifier = $this->boundNotifier();
+        try {
+            $notifier?->passkeyRemoved($userId, $credentialId);
+        } catch (Throwable $failure) {
+            error_log('passkey: the notice of a removed passkey could not be delivered ('.$failure::class.')');
+        }
+        // The event notifier has dispatched it already.
+        if (! $notifier instanceof EventNotifier) {
+            $this->events->dispatch(new PasskeyDeleted($userId, $credentialId));
+        }
     }
 
     /**

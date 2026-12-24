@@ -60,6 +60,20 @@ export interface RegisterInput {
      * `passkey`), and its session must have used a second factor (`second_factor_required`).
      */
     reauthenticate?: () => Promise<string>;
+    /**
+     * The application's own second factor (for example its authenticator app), added to the `proof` of
+     * `register/verify`. The Firebase hub hands it to the server's `FactorProofVerifier`, which is
+     * needed to add a passkey to an account without one unless the sign-in used a passkey or Firebase
+     * multi-factor.
+     */
+    factorProof?: Record<string, unknown>;
+}
+export interface RemoveInput {
+    /**
+     * The application's own second factor for the server's `FactorProofVerifier`, sent as `proof`.
+     * Without it the Firebase hub needs a passkey sign-in (`reconfirm()`) or Firebase multi-factor.
+     */
+    factorProof?: Record<string, unknown>;
 }
 export interface ReconfirmInput extends GetOptions {
     /** Only passkeys of this purpose may answer (L19). */
@@ -150,7 +164,7 @@ export interface PasskeyClient {
     list(input?: ListInput): Promise<PasskeySummary[]>;
     rename(id: string, name: string): Promise<PasskeySummary>;
     /** Removes a passkey, then tells the passkey provider which passkeys remain (where supported). */
-    remove(id: string): Promise<void>;
+    remove(id: string, input?: RemoveInput): Promise<void>;
     /**
      * Tells the passkey provider the account's current passkeys and name (WebAuthn Signal API). Call
      * it after the account's name or e-mail address changed. Never rejects because of the signal

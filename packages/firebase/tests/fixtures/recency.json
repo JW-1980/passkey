@@ -1,0 +1,14 @@
+{
+  "note": "Shared by the PHP and Rust verifiers (PK-08). Offsets are seconds relative to now; window is the recency window.",
+  "window": 600,
+  "cases": [
+    {"name": "password sign-in", "provider": "password", "auth_time": -30, "effective": -30, "recent": true},
+    {"name": "old password sign-in", "provider": "password", "auth_time": -900, "effective": -900, "recent": false},
+    {"name": "passkey exchanged late", "provider": "custom", "login_method": "passkey", "auth_time": -5, "login_auth_time": -700, "effective": -700, "recent": false},
+    {"name": "passkey just used", "provider": "custom", "login_method": "passkey", "auth_time": -5, "login_auth_time": -10, "effective": -10, "recent": true},
+    {"name": "handoff of an old sign-in", "provider": "custom", "login_method": "handoff", "auth_time": -5, "login_auth_time": -700, "effective": -700, "recent": false},
+    {"name": "a later claim never makes it newer", "provider": "custom", "login_method": "passkey", "auth_time": -700, "login_auth_time": -10, "effective": -700, "recent": false},
+    {"name": "claims outside a custom sign-in mean nothing", "provider": "password", "login_method": "passkey", "auth_time": -5, "login_auth_time": -700, "effective": -5, "recent": true},
+    {"name": "an unknown method is not read", "provider": "custom", "login_method": "other", "auth_time": -5, "login_auth_time": -700, "effective": -5, "recent": true}
+  ]
+}

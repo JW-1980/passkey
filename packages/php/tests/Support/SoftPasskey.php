@@ -44,6 +44,9 @@ final class SoftPasskey
 
     public readonly string $credentialId;
 
+    /** Members that replace or add to `clientDataJSON`, such as `crossOrigin` and `topOrigin`. */
+    public array $clientDataExtra = [];
+
     public int $counter = 0;
 
     /** The 16 raw bytes of the AAGUID sent at registration (all zeros: unknown provider). */
@@ -55,12 +58,12 @@ final class SoftPasskey
     private OpenSSLAsymmetricKey|AkpKey $key;
 
     /** @param int $algorithm COSE identifier: -7 ES256, -35 ES384, -257 RS256, -48/-49/-50 ML-DSA */
-    public function __construct(?string $credentialId = null, public readonly int $algorithm = -7)
+    public function __construct(?string $credentialId = null, public readonly int $algorithm = -7, int $rsaBits = 2048)
     {
         $this->key = match ($algorithm) {
             -7 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']),
             -35 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'secp384r1']),
-            -257 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]),
+            -257 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => $rsaBits]),
             -48, -49, -50 => self::mldsa($algorithm)->keyPairFromSeed(random_bytes(32)),
             default => throw new InvalidArgumentException("No software authenticator for algorithm {$algorithm}."),
         } ?: throw new InvalidArgumentException('OpenSSL could not create a key.');
@@ -84,7 +87,7 @@ final class SoftPasskey
     public function register(array $options, string $origin, int $flags = self::UP | self::UV, ?string $type = null): array
     {
         $this->userHandle = Base64Url::decode($options['user']['id']);
-        $clientData = self::clientData($type ?? 'webauthn.create', $options['challenge'], $origin);
+        $clientData = $this->clientData($type ?? 'webauthn.create', $options['challenge'], $origin);
         $authData = hash('sha256', $options['rp']['id'], true).chr($flags | self::ATTESTED).pack('N', $this->counter)
             .$this->aaguid.pack('n', strlen($this->credentialId)).$this->credentialId.$this->coseKey();
         $attestation = (string) MapObject::create()
@@ -119,7 +122,7 @@ final class SoftPasskey
         ?string $type = null,
     ): array {
         $this->counter++;
-        $clientData = self::clientData($type ?? 'webauthn.get', $options['challenge'], $origin);
+        $clientData = $this->clientData($type ?? 'webauthn.get', $options['challenge'], $origin);
         $authData = hash('sha256', $rpId ?? $options['rpId'], true).chr($flags).pack('N', $this->counter);
         $signature = $this->sign($authData.hash('sha256', $clientData, true));
 
@@ -138,10 +141,10 @@ final class SoftPasskey
         ];
     }
 
-    private static function clientData(string $type, string $challenge, string $origin): string
+    private function clientData(string $type, string $challenge, string $origin): string
     {
         return json_encode(
-            ['type' => $type, 'challenge' => $challenge, 'origin' => $origin, 'crossOrigin' => false],
+            $this->clientDataExtra + ['type' => $type, 'challenge' => $challenge, 'origin' => $origin, 'crossOrigin' => false],
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES,
         );
     }

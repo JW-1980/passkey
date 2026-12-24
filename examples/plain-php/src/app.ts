@@ -36,6 +36,19 @@ function explain(error: unknown): string {
   }
 }
 
+/** Adding and removing need a fresh confirmation: ask for the passkey once, then try again. */
+async function confirmed<T>(action: () => Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (!isPasskeyError(error) || error.serverCode !== 'reauthentication_required') {
+      throw error;
+    }
+    await client.signIn();
+    return action();
+  }
+}
+
 async function render(): Promise<void> {
   const { account } = await api('GET', '/api/me');
   const handoff = location.pathname === '/desktop-sign-in' ? readHandoffRequest(location.href) : null;
@@ -63,7 +76,11 @@ async function render(): Promise<void> {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Remove';
-    remove.addEventListener('click', () => void client.remove(passkey.id).then(render));
+    remove.addEventListener('click', () => {
+      void confirmed(() => client.remove(passkey.id))
+        .catch((error: unknown) => status(explain(error)))
+        .finally(() => void render());
+    });
     item.append(remove);
     list.append(item);
   }
@@ -76,8 +93,7 @@ $('demo').addEventListener('submit', (event) => {
 $('sign-out').addEventListener('click', () => void api('POST', '/api/sign-out').then(render));
 $('add').addEventListener('click', () => {
   status('');
-  client
-    .register({ name: `Passkey ${new Date().toISOString().slice(0, 10)}` })
+  confirmed(() => client.register({ name: `Passkey ${new Date().toISOString().slice(0, 10)}` }))
     .then(() => status('Passkey added.'))
     .catch((error: unknown) => status(explain(error)))
     .finally(() => void render());

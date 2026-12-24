@@ -2,17 +2,19 @@
 //!
 //! Same rules as the PHP `IdTokenVerifier`: RS256 with a current Google key; `iss` =
 //! `https://securetoken.google.com/<project>`; `aud` = `<project>`; `exp` in the future; `iat` and
-//! `auth_time` not in the future; `sub` 1–128 characters; 60 seconds of clock skew. Revocation is
+//! `auth_time` not in the future; `sub` 1–128 characters; 60 seconds of clock skew. A token of an
+//! Identity Platform tenant is refused unless the verifier is made for that tenant. Revocation is
 //! not checked (it needs an admin call to Google).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, DecodingKey};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::{is_demo_project, is_valid_project_id, Error};
 
@@ -23,6 +25,8 @@ pub const GOOGLE_JWKS_URL: &str =
 const SKEW: i64 = 60;
 const MAX_CACHE: Duration = Duration::from_secs(86_400);
 const REFETCH_INTERVAL: Duration = Duration::from_secs(60);
+/// How long after their expiry the last keys may still be used while fetching fails (PK-05).
+const MAX_STALE: Duration = Duration::from_secs(3600);
 
 /// A verified ID token.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,14 +89,15 @@ impl FirebaseIdentity {
             }
     }
 
-    /// When the person really signed in: for a handoff the browser's sign-in time
-    /// (`login_auth_time`), so a handoff never makes an old sign-in look recent again.
+    /// When the person really signed in: for a passkey the moment of the assertion and for a
+    /// handoff the browser's sign-in time (`login_auth_time`), so exchanging a custom token never
+    /// makes an old sign-in look recent again. The PHP `effectiveAuthTime()` does the same.
     pub fn effective_auth_time(&self) -> i64 {
         match (
             self.login_method(),
             self.claims.get("login_auth_time").and_then(Value::as_i64),
         ) {
-            (Some("handoff"), Some(original)) => self.auth_time.min(original),
+            (Some("passkey" | "handoff"), Some(original)) => self.auth_time.min(original),
             _ => self.auth_time,
         }
     }
@@ -123,6 +128,7 @@ struct Cache {
 /// Verifies Firebase ID tokens of one project.
 pub struct IdTokenVerifier {
     project_id: String,
+    tenant_id: Option<String>,
     keys: Keys,
 }
 
@@ -153,6 +159,7 @@ impl IdTokenVerifier {
         check(project_id)?;
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Google {
                 url: url.to_owned(),
                 http,
@@ -172,6 +179,7 @@ impl IdTokenVerifier {
         }
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Static(map),
         })
     }
@@ -186,8 +194,17 @@ impl IdTokenVerifier {
         }
         Ok(Self {
             project_id: project_id.to_owned(),
+            tenant_id: None,
             keys: Keys::Emulator,
         })
+    }
+
+    /// Accepts only tokens of this Identity Platform tenant. Without it a token with a tenant is
+    /// refused (PK-11).
+    #[must_use]
+    pub fn with_tenant(mut self, tenant_id: &str) -> Self {
+        self.tenant_id = Some(tenant_id.to_owned());
+        self
     }
 
     /// Verifies a token. Every refusal is [`Error::InvalidToken`]; missing keys are
@@ -276,6 +293,11 @@ impl IdTokenVerifier {
             .filter(|p| !p.is_empty())
             .ok_or(Error::InvalidToken("no sign_in_provider"))?
             .to_owned();
+        // `with_tenant("")` matches no token: a token never carries an empty tenant.
+        let tenant = firebase.and_then(|f| f.get("tenant"));
+        if tenant.map(Value::as_str) != self.tenant_id.as_deref().map(Some) {
+            return Err(Error::InvalidToken("wrong tenant"));
+        }
         let second_factor = firebase
             .and_then(|f| f.get("sign_in_second_factor"))
             .and_then(Value::as_str)
@@ -311,12 +333,14 @@ impl IdTokenVerifier {
                         }
                     }
                     // At most one fetch a minute, also after expiry and while Google fails; in
-                    // between, the last keys stay in use.
+                    // between, the last keys stay in use, but never longer than `MAX_STALE`
+                    // after their expiry.
                     if guard
                         .last_fetch
                         .is_some_and(|t| t.elapsed() < REFETCH_INTERVAL)
                     {
-                        if guard.keys.is_empty() {
+                        let too_old = guard.expires.map_or(true, |e| e.elapsed() >= MAX_STALE);
+                        if guard.keys.is_empty() || too_old {
                             return Err(Error::Unavailable("recent fetch failed".into()));
                         }
                         return Ok(guard.keys.get(kid).cloned());

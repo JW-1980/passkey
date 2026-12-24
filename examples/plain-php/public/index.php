@@ -57,7 +57,12 @@ if ($method === 'GET' && preg_match('#^/wasm/(app\.js|pkg/[a-z_]+\.(?:js|wasm))$
 // --- Setup -------------------------------------------------------------------------------------
 
 $origin = getenv('PASSKEY_EXAMPLE_ORIGIN') ?: 'http://localhost:8080';
-$database = getenv('PASSKEY_EXAMPLE_DB') ?: sys_get_temp_dir().'/passkey-example.sqlite';
+// Database and secret stay out of the shared temporary directory and out of the web root.
+$database = getenv('PASSKEY_EXAMPLE_DB') ?: __DIR__.'/../var/example.sqlite';
+if (! is_dir(dirname($database))) {
+    mkdir(dirname($database), 0700, true);
+}
+umask(0077);
 $secretFile = $database.'.secret';
 if (! is_file($secretFile)) {
     file_put_contents($secretFile, bin2hex(random_bytes(32)));
@@ -116,6 +121,20 @@ function account(PDO $pdo): ?PasskeyUser
     $row = $statement->fetch(PDO::FETCH_ASSOC);
 
     return is_array($row) ? new PasskeyUser((string) $row['id'], $row['name'], $row['name']) : null;
+}
+
+/**
+ * Adding and removing passkeys needs a fresh proof, not just the session (PK-04): a passkey sign-in
+ * of this account in the last ten minutes, or for an account without a passkey the sign-up itself.
+ * In a real application the latter is the password confirmation.
+ */
+function steppedUp(PasskeyServer $passkeys, PasskeyUser $user): PasskeyUser
+{
+    $fresh = static fn (string $key): bool => isset($_SESSION[$key]) && time() - (int) $_SESSION[$key] <= 600;
+    if ($fresh('passkey_confirmed_at') || ($passkeys->passkeys($user->id) === [] && $fresh('signed_up_at'))) {
+        return $user;
+    }
+    respond(['error' => ['code' => 'reauthentication_required', 'message' => 'Please confirm it is you by signing in again.']], 403);
 }
 
 function signedIn(PDO $pdo): PasskeyUser
@@ -229,23 +248,25 @@ try {
             $pdo->prepare('INSERT INTO accounts (name) VALUES (?)')->execute([$name]);
             session_regenerate_id(true);
             $_SESSION['account'] = (int) $pdo->lastInsertId();
+            unset($_SESSION['passkey_confirmed_at']);
+            $_SESSION['signed_up_at'] = time();
             respond(['ok' => true], 201);
         })(),
 
         'POST /api/sign-out' => (function (): void {
-            unset($_SESSION['account']);
+            unset($_SESSION['account'], $_SESSION['signed_up_at'], $_SESSION['passkey_confirmed_at']);
             session_regenerate_id(true);
             respond(['ok' => true]);
         })(),
 
-        'POST /passkey/register/options' => respond($passkeys->beginRegistration(signedIn($pdo))->toArray()),
+        'POST /passkey/register/options' => respond($passkeys->beginRegistration(steppedUp($passkeys, signedIn($pdo)))->toArray()),
 
         'POST /passkey/register/verify' => (function () use ($passkeys, $pdo): void {
             $input = body();
             $passkey = $passkeys->finishRegistration(
                 (string) ($input['ceremony'] ?? ''),
                 is_array($input['credential'] ?? null) ? $input['credential'] : [],
-                signedIn($pdo),
+                steppedUp($passkeys, signedIn($pdo)),
                 isset($input['name']) ? (string) $input['name'] : null,
             );
             respond(['passkey' => $passkey->toSummary()], 201);
@@ -261,6 +282,8 @@ try {
             );
             session_regenerate_id(true);
             $_SESSION['account'] = (int) $result->userId;
+            unset($_SESSION['signed_up_at']);
+            $_SESSION['passkey_confirmed_at'] = time();
             respond(['ok' => true]);
         })(),
 
@@ -287,7 +310,10 @@ try {
                     respond(['passkey' => $passkeys->rename(signedIn($pdo)->id, $match[1], (string) (body()['name'] ?? ''))->toSummary()]);
                 }
                 if ($method === 'DELETE') {
-                    $passkeys->delete(signedIn($pdo)->id, $match[1]);
+                    $user = steppedUp($passkeys, signedIn($pdo));
+                    $passkeys->delete($user->id, $match[1]);
+                    // A real application mails the holder here, through a channel apart from this request.
+                    error_log('passkey removed for account '.$user->id);
                     respond(null, 204);
                 }
             }

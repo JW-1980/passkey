@@ -101,9 +101,9 @@ export function createFirebasePasskeys(options) {
             requireUser();
             return client.rename(id, name);
         },
-        async remove(id) {
+        async remove(id, input) {
             requireUser();
-            return client.remove(id);
+            return client.remove(id, input);
         },
         async signalAccount() {
             if (options.auth.currentUser === null) {
@@ -117,11 +117,31 @@ export function createFirebasePasskeys(options) {
         },
     };
 }
+/** The ID token travels only over https, or plain http to this computer itself (PK-12). */
+function assertProtected(url) {
+    const page = globalThis.location?.href;
+    let target;
+    try {
+        target = new URL(url, page);
+    }
+    catch (cause) {
+        if (!/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
+            return; // Relative, and no page to resolve it against: `fetch` itself refuses it.
+        }
+        throw new PasskeyError('unknown', 'The session address is not a URL.', { cause });
+    }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname);
+    if (target.protocol !== 'https:' && !(target.protocol === 'http:' && local)) {
+        throw new PasskeyError('unknown', 'The ID token is only sent over https.');
+    }
+}
 /**
  * Exchanges the signed-in user's ID token for the application's own session (step F6 of the
- * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer.
+ * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer. Only over
+ * https (or http to this computer), and a redirect is never followed.
  */
 export async function exchangeIdToken(url, user, init = {}) {
+    assertProtected(url);
     const doFetch = init.fetch ?? globalThis.fetch;
     let response;
     try {
@@ -129,6 +149,7 @@ export async function exchangeIdToken(url, user, init = {}) {
             method: 'POST',
             credentials: init.credentials ?? 'same-origin',
             cache: 'no-store',
+            redirect: 'error',
             headers: { Accept: 'application/json', ...init.headers, Authorization: `Bearer ${await user.getIdToken()}` },
         });
     }

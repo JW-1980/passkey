@@ -87,10 +87,26 @@ async function signUp(page) {
   return { email, uid: /^Signed in as (\S+) /.exec(text)[1], text };
 }
 
+// The hub wants a verified address before a passkey; the emulator's admin call stands in for the
+// verification mail. The next sign-in carries the claim.
+async function verifyEmailAndSignInAgain(page, uid) {
+  const answer = await fetch(`http://${EMULATOR}/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner' },
+    body: JSON.stringify({ localId: uid, emailVerified: true }),
+  });
+  assert.equal(answer.status, 200);
+  await page.click('#sign-out');
+  await waitForStatus(page, /^Signed out$/);
+  await page.click('#sign-in');
+  await waitForStatus(page, /^Signed in as /);
+}
+
 test('a Firebase user adds a passkey and signs in with it as the same Firebase user', { skip }, async () => {
   const { context, page, cdp, authenticatorId } = await visitor();
   const { uid, text } = await signUp(page);
   assert.match(text, / with password$/, 'the property session knows the method');
+  await verifyEmailAndSignInAgain(page, uid);
 
   await page.click('#add-passkey');
   await page.waitForSelector('#passkeys li');

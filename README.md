@@ -39,6 +39,10 @@ let session = firebase_login::desktop::sign_in(&hub, &firebase, "https://login.e
     |url| open_in_system_browser(url)).await?;   // any method in the browser → Firebase session in the app
 ```
 
+A first passkey and every removal need a multi-factor session or a factor proof of your own
+(`passkey.firebase.factor_proof`), and the session routes ask a step-up; see the upgrade notes in
+[`CHANGELOG.md`](CHANGELOG.md).
+
 A complete example against the Firebase Auth emulator: [`examples/firebase-hub`](examples/firebase-hub).
 
 ## Passkeys without Firebase

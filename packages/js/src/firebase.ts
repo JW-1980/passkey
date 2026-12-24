@@ -7,6 +7,7 @@ import {
   type HandoffRequest,
   type ListInput,
   type ReconfirmInput,
+  type RemoveInput,
   type RegisterInput,
 } from './client.js';
 import { PasskeyError } from './errors.js';
@@ -72,8 +73,12 @@ export interface FirebasePasskeys<C> {
   registerAutomatically(input?: AutomaticRegisterInput): Promise<AutomaticRegisterOutcome>;
   list(input?: ListInput): Promise<PasskeySummary[]>;
   rename(id: string, name: string): Promise<PasskeySummary>;
-  /** Removes a passkey. Needs a recent sign-in, like {@link register}. */
-  remove(id: string): Promise<void>;
+  /**
+   * Removes a passkey. Needs a recent sign-in **and** a fresh second factor: a passkey
+   * (`reconfirm()` first), Firebase multi-factor, or `factorProof` for the server's own
+   * `FactorProofVerifier`. Otherwise the hub answers `second_factor_required`.
+   */
+  remove(id: string, input?: RemoveInput): Promise<void>;
   /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */
   signalAccount(): Promise<boolean>;
   /** Browser page of the desktop/Android handoff: returns the loopback URL to navigate to. */
@@ -197,9 +202,9 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
       return client.rename(id, name);
     },
 
-    async remove(id) {
+    async remove(id, input) {
       requireUser();
-      return client.remove(id);
+      return client.remove(id, input);
     },
 
     async signalAccount() {
@@ -216,15 +221,35 @@ export function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: F
   };
 }
 
+/** The ID token travels only over https, or plain http to this computer itself (PK-12). */
+function assertProtected(url: string): void {
+  const page = (globalThis as { location?: { href?: string } }).location?.href;
+  let target: URL;
+  try {
+    target = new URL(url, page);
+  } catch (cause) {
+    if (!/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
+      return; // Relative, and no page to resolve it against: `fetch` itself refuses it.
+    }
+    throw new PasskeyError('unknown', 'The session address is not a URL.', { cause });
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname);
+  if (target.protocol !== 'https:' && !(target.protocol === 'http:' && local)) {
+    throw new PasskeyError('unknown', 'The ID token is only sent over https.');
+  }
+}
+
 /**
  * Exchanges the signed-in user's ID token for the application's own session (step F6 of the
- * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer.
+ * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer. Only over
+ * https (or http to this computer), and a redirect is never followed.
  */
 export async function exchangeIdToken<T = unknown>(
   url: string,
   user: FirebaseUserLike,
   init: { fetch?: typeof fetch; headers?: Record<string, string>; credentials?: RequestCredentials } = {},
 ): Promise<T> {
+  assertProtected(url);
   const doFetch = init.fetch ?? globalThis.fetch;
   let response: Response;
   try {
@@ -232,6 +257,7 @@ export async function exchangeIdToken<T = unknown>(
       method: 'POST',
       credentials: init.credentials ?? 'same-origin',
       cache: 'no-store',
+      redirect: 'error',
       headers: { Accept: 'application/json', ...init.headers, Authorization: `Bearer ${await user.getIdToken()}` },
     });
   } catch (cause) {

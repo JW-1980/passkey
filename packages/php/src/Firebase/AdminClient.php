@@ -44,7 +44,7 @@ final class AdminClient
      * For the Firebase Auth emulator (`host:port`), which accepts the fixed bearer `owner` for admin
      * calls. Only for `demo-` projects.
      */
-    public static function forEmulator(string $projectId, string $emulatorHost, HttpClient $http = new CurlHttpClient): self
+    public static function forEmulator(string $projectId, string $emulatorHost, HttpClient $http = new CurlHttpClient(allowHttp: true)): self
     {
         if (! ProjectId::isDemo($projectId)) {
             throw new InvalidArgumentException('The emulator admin client is only allowed for a "demo-" project.');

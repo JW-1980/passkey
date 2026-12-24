@@ -4,6 +4,42 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ## Unreleased
 
+### Security (breaking) — audit of 23 December 2026, PK-01 to PK-12
+
+Read this before upgrading. Each change closes by default; the setting that opens it again is named.
+
+- **PK-01 Factor proof at the Firebase hub.** Removing a passkey, and adding the first one, need a
+  multi-factor session (a passkey, or Firebase MFA) or a proof your application checks: implement
+  `Firebase\FactorProofVerifier` (`passkey.firebase.factor_proof`, or bind it) and send it as
+  `proof` (JS: `register({factorProof})`, `remove(id, {factorProof})`). Refusal:
+  `second_factor_required`. `passkey.firebase.first_passkey_after_sign_in`
+  (`PASSKEY_FIREBASE_FIRST_AFTER_SIGN_IN`) allows the **first** passkey after a recent sign-in alone.
+- **PK-02 Automatic passkeys at the hub are off** unless `passkey.registration.automatic` is true,
+  and then still need MFA or a factor proof unless `passkey.firebase.automatic_without_proof`
+  (`PASSKEY_FIREBASE_AUTOMATIC_WITHOUT_PROOF`) is true. Refusal: `automatic_registration_refused`.
+- **PK-04 Session routes ask a step-up** for adding and removing a passkey
+  (`reauthentication_required`): a passkey confirmation or password confirmation of the last 600
+  seconds. An application with its own sign-in (`passkey.login`) or token API binds
+  `Laravel\Contracts\ConfirmsStepUp`. Off with `passkey.step_up.enabled=false` (`PASSKEY_STEP_UP`).
+  Removal now also tells the bound `PasskeyNotifier`.
+- **PK-06** RSA passkeys under 2048 bits are refused, at registration and at sign-in.
+  `web-auth/cose-lib` `^4.9` is now a direct requirement.
+- **PK-07** A `crossOrigin: true` ceremony is refused unless the embedding page's origin is listed in
+  `passkey.relying_party.embedding_origins` (`PASSKEY_EMBEDDING_ORIGINS`).
+- **PK-11** An ID token with `firebase.tenant` is refused unless that tenant is configured
+  (`passkey.firebase.tenant_id`, `PASSKEY_FIREBASE_TENANT_ID`; Rust `with_tenant`). The auth hub does
+  not support tenants and refuses to be built for one.
+- **PK-12** `CurlHttpClient` refuses plain `http` (pass `allowHttp: true` for an emulator) and uses
+  TLS 1.2 or newer. `exchangeIdToken` only sends over `https` (or to this computer) and follows no
+  redirect. The key cache file is private before it is written.
+
+Also: **PK-03** every refusal at the hub is reported (`AuthHub(onRejected:)`, event
+`PasskeyHubRejected`; refusals by your own middleware in front of the hub are not). **PK-05**
+expired Google keys are used for at most one hour (PHP and Rust). **PK-08** Rust counts a passkey
+sign-in's age from the assertion, as PHP does. **PK-09** rate limits per account on the list and
+sign-in routes. **PK-10** ML-DSA-44/65/87 stay opt-in; now shown end to end on PHP 8.4 with OpenSSL
+3.5.
+
 ### Added
 
 - **Automatic passkeys on the session routes**: `register/options` accepts `{"automatic": true}`

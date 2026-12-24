@@ -9,6 +9,7 @@ use Cose\Algorithm\Signature\ECDSA\ES256;
 use Cose\Algorithm\Signature\ECDSA\ES384;
 use Cose\Algorithm\Signature\RSA\RS256;
 use Cose\Algorithm\Signature\Signature;
+use Cose\Key\RsaKeyValidator;
 use InvalidArgumentException;
 use Throwable;
 
@@ -156,7 +157,9 @@ final class AlgorithmPolicy
             );
         }
         try {
-            $algorithm = $class::create();
+            // RFC 8230 §6.1: RSA keys of 2048 bits or more. An explicit validator makes cose-lib
+            // refuse a smaller key; its default only warns (PK-06).
+            $algorithm = $class === RS256::class ? RS256::create(RsaKeyValidator::create()) : $class::create();
         } catch (Throwable $failure) {
             throw new InvalidArgumentException("The passkey algorithm {$name} ({$identifier}) cannot be used here: ".$failure->getMessage(), 0, $failure);
         }

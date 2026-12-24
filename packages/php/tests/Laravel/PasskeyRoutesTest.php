@@ -291,6 +291,37 @@ final class PasskeyRoutesTest extends TestCase
         Event::assertDispatched(PasskeyDeleted::class, fn (PasskeyDeleted $e): bool => $e->userId === (string) $ada->id && $e->passkeyId === $adasId);
     }
 
+    /** PK-09: a sign-in counts for the account that owns the answering passkey. */
+    public function test_sign_in_attempts_are_limited_per_account_across_addresses(): void
+    {
+        $device = $this->enroll($this->user());
+        $this->signOut();
+        config(['passkey.rate_limit_account' => 2]);
+        $attempt = function (string $ip) use ($device): int {
+            $options = $this->withServerVariables(['REMOTE_ADDR' => $ip])->postJson('/passkey/login/options')->assertOk()->json();
+            $status = $this->withServerVariables(['REMOTE_ADDR' => $ip])->postJson('/passkey/login/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => $device->assert($options['publicKey'], self::ORIGIN),
+            ])->status();
+            $this->signOut();
+
+            return $status;
+        };
+        self::assertSame(200, $attempt('203.0.113.1'));
+        self::assertSame(200, $attempt('203.0.113.2'));
+        self::assertSame(429, $attempt('203.0.113.3'));
+    }
+
+    public function test_reading_is_limited_per_account_too(): void
+    {
+        $user = $this->user();
+        config(['passkey.rate_limit' => 2]);
+        foreach (['203.0.113.1', '203.0.113.2'] as $ip) {
+            $this->actingAs($user)->withServerVariables(['REMOTE_ADDR' => $ip])->getJson('/passkey/passkeys')->assertOk();
+        }
+        $this->actingAs($user)->withServerVariables(['REMOTE_ADDR' => '203.0.113.3'])->getJson('/passkey/passkeys')->assertStatus(429);
+    }
+
     public function test_the_routes_are_rate_limited_per_address(): void
     {
         config(['passkey.rate_limit' => 2]);

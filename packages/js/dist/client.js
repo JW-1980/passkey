@@ -239,7 +239,8 @@ export function createPasskeyClient(options) {
                 body.name = input.name;
             }
             if (proof !== undefined) {
-                body.proof = proof;
+                // The library's own fields win: the application's factor never replaces them.
+                body.proof = { ...input.factorProof, ...proof };
             }
             return summary(await call('POST', '/register/verify', body));
         },
@@ -380,8 +381,8 @@ export function createPasskeyClient(options) {
         async rename(id, name) {
             return summary(await call('PATCH', `/passkeys/${encodeURIComponent(id)}`, { name }));
         },
-        async remove(id) {
-            await call('DELETE', `/passkeys/${encodeURIComponent(id)}`);
+        async remove(id, input = {}) {
+            await call('DELETE', `/passkeys/${encodeURIComponent(id)}`, input.factorProof === undefined ? undefined : { proof: input.factorProof });
             await refreshSignals();
         },
         signalAccount: () => refreshSignals(),

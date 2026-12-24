@@ -40,6 +40,17 @@ use Throwable;
  *   verified and before it is stored; if that fails, nothing is stored, so a passkey never counts
  *   unannounced; removed passkeys are reported too;
  * - after an account recovery the integrating app calls {@see revokeAfterRecovery()}.
+ *
+ * **A fresh second factor (PK-01).** Deleting a passkey, and adding one to an account that has none,
+ * need a fresh second factor: a passkey sign-in or re-confirmation, Firebase multi-factor
+ * authentication, or a proof the application's {@see FactorProofVerifier} accepts. A password
+ * sign-in alone cannot remove a passkey and put another one in its place. `$firstPasskeyAfterSignIn`
+ * (default false) lets an account without a passkey add its first one after a fresh sign-in of any
+ * method; deleting always needs the factor.
+ *
+ * **Automatic passkeys (PK-02)** are off (`$automaticRegistration`). Switched on they still need a
+ * factor beside the password (Firebase multi-factor or the {@see FactorProofVerifier}), unless
+ * `$automaticWithoutProof` says that the recent password sign-in is proof enough.
  * Whether a failing notifier stops the registration is a setting ({@see __construct()}, `notifier_failure_blocks_registration`, default yes).
  * Registration therefore needs an admin client and a notifier; without them it refuses.
  */
@@ -62,7 +73,15 @@ final class FirebasePasskeys
         ?ClockInterface $clock = null,
         private readonly ?ApiKeyUserCheck $apiKeyCheck = null,
         private readonly bool $notifierFailureBlocksRegistration = true,
+        private readonly ?FactorProofVerifier $factorProof = null,
+        private readonly bool $firstPasskeyAfterSignIn = false,
+        private readonly bool $automaticRegistration = false,
+        private readonly bool $automaticWithoutProof = false,
     ) {
+        // Custom tokens and the admin calls of the hub are for the project's users, not a tenant's.
+        if ($verifier->tenantId() !== null) {
+            throw FirebaseException::configuration('The passkey hub does not support Identity Platform tenants; verify tenant tokens with the middleware only.');
+        }
         $this->clock = $clock ?? new NativeClock;
         $this->names = $names ?? new AccountNames;
         if ($recentSignInSeconds < 60 || $recentSignInSeconds > 3600) {
@@ -126,6 +145,11 @@ final class FirebasePasskeys
         $this->requireRegistration();
         $this->requireRecent($identity);
         $this->requireBindingAllowed($identity);
+        // Refused at the start when nothing the person can still send would ever count (PK-01).
+        if (! $identity->isMultiFactor() && ! $this->firstPasskeyAfterSignIn && $this->factorProof === null
+            && $this->passkeys->passkeys($identity->uid) === []) {
+            throw FirebaseException::secondFactorRequired();
+        }
         $user = $this->names->user($identity, $name, $displayName);
 
         return $this->beginWithProof($identity, $user, $purpose);
@@ -136,6 +160,8 @@ final class FirebasePasskeys
      * browser makes it without a prompt. Allowed only for an account without any passkey, and only within
      * {@see self::AUTOMATIC_WINDOW_SECONDS} of a Firebase password sign-in; that sign-in is the proof, so the
      * answer's `proof` is `{method: "none"}`. The holder is told by mail as for every new passkey.
+     * Off unless the deployment switched it on, and then only with a second factor beside the password
+     * unless it chose to do without (see the class comment).
      *
      * @throws FirebaseException `reauthentication_required` when the sign-in was not a recent password sign-in
      * @throws PasskeyException `invalid_request` when the account already has a passkey
@@ -143,6 +169,7 @@ final class FirebasePasskeys
     public function beginAutomaticRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null, ?string $purpose = null): Ceremony
     {
         $this->requireRegistration();
+        $this->requireAutomaticEnabled($identity);
         $this->requireRecentPassword($identity);
         $this->requireBindingAllowed($identity);
         if ($this->passkeys->passkeys($identity->uid) !== []) {
@@ -152,6 +179,18 @@ final class FirebasePasskeys
 
         return $this->passkeys->beginRegistration($user, ['proof' => 'password', 'authTime' => $identity->effectiveAuthTime()], $purpose, true)
             ->withProof(['method' => 'none']);
+    }
+
+    /**
+     * Refused before anything else when the switch is off, or when no proof beside the password can
+     * ever come (the verifier is asked only at the finish, so that a single-use proof is not spent).
+     */
+    private function requireAutomaticEnabled(FirebaseIdentity $identity): void
+    {
+        if (! $this->automaticRegistration
+            || (! $this->automaticWithoutProof && $identity->secondFactor === null && $this->factorProof === null)) {
+            throw PasskeyException::automaticRegistrationRefused();
+        }
     }
 
     /** How long after a password sign-in an automatic passkey may be made (Chrome: right after the sign-in). */
@@ -206,9 +245,15 @@ final class FirebasePasskeys
         // The holder is told before the passkey is stored: if the notice cannot be handed over,
         // nothing is stored, so no passkey ever signs in unannounced. (If storing then fails, the
         // holder got a notice for a passkey that does not exist; that errs on the safe side.)
-        $beforeStore = function (StoredPasskey $passkey) use ($identity, &$proven): void {
+        $beforeStore = function (StoredPasskey $passkey) use ($identity, $proof, &$proven): void {
             // Checked again: a factor may have been added between begin and finish.
             $notifier = $this->requireBindingAllowed($identity);
+            if ($proven !== 'password-automatic') {
+                $this->requireFactorForFirstPasskey($identity, $proven, $proof);
+            } elseif (! $this->automaticWithoutProof && $identity->secondFactor === null
+                && ! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
+                throw PasskeyException::automaticRegistrationRefused();
+            }
             try {
                 $notifier->passkeyAdded($identity->uid, $passkey, $proven);
             } catch (Throwable $failure) {
@@ -277,6 +322,7 @@ final class FirebasePasskeys
 
         if ($demanded === 'password') {
             // Automatic passkey: the request itself must still come from that same recent password sign-in.
+            $this->requireAutomaticEnabled($identity);
             $this->requireRecentPassword($identity);
             if ($identity->effectiveAuthTime() !== ($context['authTime'] ?? null)) {
                 throw FirebaseException::reauthenticationRequired();
@@ -304,6 +350,17 @@ final class FirebasePasskeys
         }
 
         return $count;
+    }
+
+    /**
+     * The uid a presented sign-in answer belongs to, or null; see
+     * {@see PasskeyServer::accountOfCredential()}. For the hub's limit per account.
+     *
+     * @param  array<array-key, mixed>  $credential
+     */
+    public function accountOfCredential(array $credential): ?string
+    {
+        return $this->passkeys->accountOfCredential($credential);
     }
 
     /**
@@ -392,11 +449,63 @@ final class FirebasePasskeys
         return $this->passkeys->rename($identity->uid, $id, $name);
     }
 
-    public function delete(FirebaseIdentity $identity, string $id): void
+    /**
+     * Removes one of the account's passkeys. Needs a recent sign-in **and** a fresh second factor
+     * (PK-01): a passkey sign-in or re-confirmation, Firebase multi-factor authentication, or a
+     * `$proof` the {@see FactorProofVerifier} accepts.
+     *
+     * @param  array<array-key, mixed>  $proof  handed to the verifier
+     *
+     * @throws FirebaseException `second_factor_required` without such a factor
+     * @throws PasskeyException `not_found` for a passkey that is not the account's
+     */
+    public function delete(FirebaseIdentity $identity, string $id, array $proof = []): void
     {
         $this->requireRecent($identity);
+        // Only an existing passkey of this account: a single-use proof is not spent on a wrong ID.
+        $own = array_filter($this->passkeys->passkeys($identity->uid), static fn (StoredPasskey $p): bool => $p->id() === $id);
+        if ($own === []) {
+            throw PasskeyException::notFound();
+        }
+        if (! $identity->isMultiFactor() && ! $this->factorAccepted($identity, FactorProofVerifier::DELETE, $id, $proof)) {
+            throw FirebaseException::secondFactorRequired();
+        }
         $this->passkeys->delete($identity->uid, $id);
         $this->notifyRemoved($identity->uid, $id);
+    }
+
+    /**
+     * An account without a passkey is what a password alone must not be able to fill again (PK-01).
+     *
+     * @param  array<array-key, mixed>  $proof
+     */
+    private function requireFactorForFirstPasskey(FirebaseIdentity $identity, string $proven, array $proof): void
+    {
+        if ($this->firstPasskeyAfterSignIn || $identity->isMultiFactor() || $proven === 'reauthentication-mfa'
+            || $this->passkeys->passkeys($identity->uid) !== []) {
+            return;
+        }
+        if (! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
+            throw FirebaseException::secondFactorRequired();
+        }
+    }
+
+    /**
+     * @param  FactorProofVerifier::REGISTER|FactorProofVerifier::DELETE  $action
+     * @param  array<array-key, mixed>  $proof
+     */
+    private function factorAccepted(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+    {
+        if ($this->factorProof === null) {
+            return false;
+        }
+        try {
+            return $this->factorProof->verify($identity, $action, $credentialId, $proof);
+        } catch (FirebaseException|PasskeyException $refusal) {
+            throw $refusal;
+        } catch (Throwable $failure) {
+            throw FirebaseException::unavailable('factor proof', $failure);
+        }
     }
 
     private function notifyRemoved(string $uid, string $id): void

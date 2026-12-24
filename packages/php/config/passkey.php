@@ -22,6 +22,11 @@ return [
         'origins' => $list(env('PASSKEY_ORIGINS')),
         /* https origins on other domains that may use these passkeys (served at /.well-known/webauthn). */
         'related_origins' => $list(env('PASSKEY_RELATED_ORIGINS')),
+        /*
+        | https origins of pages that may show a passkey prompt of this site in a cross-origin
+        | frame. Empty (default): every cross-origin ceremony is refused.
+        */
+        'embedding_origins' => $list(env('PASSKEY_EMBEDDING_ORIGINS')),
     ],
 
     /*
@@ -65,7 +70,11 @@ return [
         | Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey bound in the container, which
         | says whether the sign-in was recent enough; without one, or with false, the answer is 403.
         | Also needs a bound PasskeyNotifier (403 without).
-        | Only an account without a passkey qualifies. The Firebase hub has its own rule.
+        | Only an account without a passkey qualifies.
+        |
+        | The same switch turns automatic passkeys on at the Firebase hub (default off). There a
+        | factor beside the password is needed too: Firebase multi-factor or the
+        | `firebase.factor_proof` verifier, unless `firebase.automatic_without_proof` is true.
         */
         'automatic' => env('PASSKEY_AUTOMATIC_REGISTRATION', false),
     ],
@@ -111,6 +120,18 @@ return [
         | itself, or publishes the script (`vendor:publish --tag=passkey-assets`) and serves that copy.
         */
         'client_script' => true,
+    ],
+
+    /*
+    | The session routes add or remove a passkey only right after the person has confirmed who they
+    | are (PK-04): with a passkey of the account, or for an account without one also with Laravel's
+    | password confirmation. Otherwise they answer `reauthentication_required`. An application binds
+    | Jw1980\Passkey\Laravel\Contracts\ConfirmsStepUp for its own rule. `enabled` false switches the
+    | check off: then whoever holds the session can replace the passkeys.
+    */
+    'step_up' => [
+        'enabled' => env('PASSKEY_STEP_UP', true),
+        'seconds' => 600,
     ],
 
     /* Requests per minute per address on every passkey route. */
@@ -219,6 +240,11 @@ return [
         'credentials' => env('FIREBASE_CREDENTIALS'),
         'emulator_host' => env('FIREBASE_AUTH_EMULATOR_HOST'),
         /*
+        | Identity Platform tenant whose ID tokens the middleware accepts. Empty (default): a token
+        | with a tenant is refused. The auth hub does not support tenants.
+        */
+        'tenant_id' => env('PASSKEY_FIREBASE_TENANT_ID'),
+        /*
         | The project's Web API key (Firebase console, project settings). Without a service account
         | it lets the middleware `firebase:active` ask Firebase whether the token's user is still
         | active (accounts:lookup). Not a secret, but restrict it to the Identity Toolkit API.
@@ -234,6 +260,24 @@ return [
         | `notifier` below); without one, registration refuses (NIST SP 800-63B-4).
         */
         'check_user_exists' => true,
+        /*
+        | Deleting a passkey, and adding one to an account that has none, need a fresh second
+        | factor: a passkey sign-in or re-confirmation, or Firebase multi-factor authentication.
+        | `factor_proof` names a class implementing
+        | Jw1980\Passkey\Firebase\FactorProofVerifier that accepts another factor of the
+        | application (its own authenticator app); a binding in the container wins. Default none.
+        |
+        | `first_passkey_after_sign_in` (default false) lets an account without any passkey add its
+        | first one after a fresh Firebase sign-in of any method, also a password. Then whoever
+        | knows the password of such an account can add a passkey to it. Deleting is not affected.
+        */
+        'factor_proof' => null,
+        'first_passkey_after_sign_in' => env('PASSKEY_FIREBASE_FIRST_AFTER_SIGN_IN', false),
+        /*
+        | With `registration.automatic`: true lets the recent password sign-in be the only proof of
+        | an automatic passkey (default false: a second factor or the verifier is needed too).
+        */
+        'automatic_without_proof' => env('PASSKEY_FIREBASE_AUTOMATIC_WITHOUT_PROOF', false),
         /*
         | When the notice of a new passkey cannot be delivered (mail server down): true (default)
         | refuses the registration with 503 and stores nothing, so no passkey ever exists unannounced

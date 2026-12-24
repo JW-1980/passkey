@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Firebase\Http;
 
+use Closure;
 use InvalidArgumentException;
 use JsonException;
 use Jw1980\Passkey\Firebase\FirebaseException;
@@ -29,6 +30,7 @@ final class AuthHub
     private readonly array $allowedOrigins;
 
     /**
+     * @param  (Closure(HubRejection): void)|null  $onRejected  Told about every refused request on a hub route (PK-03).
      * @param  list<string>  $allowedOrigins  Web origins (`https://host[:port]`) whose pages may call the hub.
      * @param  array<string, mixed>  $wellKnown  Path (`/.well-known/…`) → JSON document to serve.
      * @param  bool  $handoff  Serve the desktop handoff routes; when false they answer 404 like an unknown route.
@@ -42,6 +44,7 @@ final class AuthHub
         private readonly array $wellKnown = [],
         private readonly bool $handoff = true,
         private readonly int $limitPerAccountPerMinute = 10,
+        private readonly ?Closure $onRejected = null,
     ) {
         if ($limitPerAccountPerMinute < 1) {
             throw new InvalidArgumentException('The per-account limit must be at least 1 per minute.');
@@ -81,6 +84,8 @@ final class AuthHub
         $cors = [];
         if ($origin !== null) {
             if (! in_array($origin, $this->allowedOrigins, true)) {
+                $this->rejected($request, $route, 'origin_not_allowed', 403, 'origin not on the list', null);
+
                 return HubResponse::json(['error' => ['code' => 'origin_not_allowed', 'message' => 'This site may not use the sign-in service.']], 403);
             }
             $cors = ['Access-Control-Allow-Origin' => $origin, 'Vary' => 'Origin'];
@@ -93,24 +98,36 @@ final class AuthHub
             ], '');
         }
 
+        $uid = null;
         try {
-            $limitedRoute = in_array($route, self::LIMITED, true)
-                ? $route
-                : (in_array($request->method, ['PATCH', 'DELETE'], true) && str_starts_with($route, 'passkeys/') ? 'passkeys:'.$request->method : null);
+            $limitedRoute = match (true) {
+                in_array($route, self::LIMITED, true) => $route,
+                $route === 'passkeys' && $request->method === 'GET' => 'passkeys:GET',
+                str_starts_with($route, 'passkeys/') && in_array($request->method, ['PATCH', 'DELETE'], true) => 'passkeys:'.$request->method,
+                default => null,
+            };
             if ($this->limiter !== null && $limitedRoute !== null
                 && ! $this->limiter->attempt('hub:'.$limitedRoute.':'.$request->clientIp, $this->limitPerMinute, 60)) {
+                $this->rejected($request, $route, 'too_many_requests', 429, 'limit per address', null);
+
                 return HubResponse::json(['error' => ['code' => 'too_many_requests', 'message' => 'Too many attempts. Please wait a minute.']], 429, $cors + ['Retry-After' => '60']);
             }
-            $response = $this->route($request, $route);
+            $response = $this->route($request, $route, $uid);
+            if ($response->status === 429) {
+                $this->rejected($request, $route, 'too_many_requests', 429, 'limit per account', $uid);
+            }
         } catch (PasskeyException $refusal) {
+            $this->rejected($request, $route, $refusal->errorCode, $refusal->httpStatus, HubRejection::reason($refusal), $uid);
             $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus);
         } catch (FirebaseException $refusal) {
+            $this->rejected($request, $route, $refusal->errorCode, $refusal->httpStatus, HubRejection::reason($refusal), $uid);
             if ($refusal->errorCode === FirebaseException::CONFIGURATION) {
                 error_log('passkey hub: configuration error: '.$refusal->getMessage());
             }
             $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus,
                 $refusal->httpStatus === 401 ? ['WWW-Authenticate' => 'Bearer'] : []);
         } catch (Throwable $failure) {
+            $this->rejected($request, $route, 'server', 500, $failure::class, $uid);
             error_log('passkey hub: '.$failure::class.': '.$failure->getMessage());
             $response = HubResponse::json(['error' => ['code' => 'server', 'message' => 'Something went wrong. Please try again.']], 500);
         }
@@ -118,7 +135,22 @@ final class AuthHub
         return $response->withHeaders($cors);
     }
 
-    private function route(HubRequest $request, string $route): HubResponse
+    /** A callback that fails never changes the answer of the refused request. */
+    private function rejected(HubRequest $request, string $route, string $code, int $status, string $reason, ?string $uid): void
+    {
+        if ($this->onRejected === null) {
+            return;
+        }
+        $route = str_starts_with($route, 'passkeys/') ? 'passkeys/{id}' : substr($route, 0, 64);
+        try {
+            ($this->onRejected)(new HubRejection($route, substr($request->method, 0, 8), $code, $status, $reason, $uid, $request->clientIp));
+        } catch (Throwable $failure) {
+            error_log('passkey hub: the rejection callback failed: '.$failure::class);
+        }
+    }
+
+    /** @param-out string|null $uid  the verified account, once there is one */
+    private function route(HubRequest $request, string $route, ?string &$uid): HubResponse
     {
         $method = $request->method;
         if ($method === 'POST') {
@@ -128,6 +160,10 @@ final class AuthHub
                     // and a wrong one is refused instead of falling back to a discoverable sign-in.
                     $body = self::body($request);
                     $identity = $request->header('authorization') === null ? null : $this->identity($request);
+                    $uid = $identity?->uid;
+                    if ($identity !== null && ($limited = $this->accountLimited($identity->uid, 'login-options'))) {
+                        return $limited;
+                    }
                     $purpose = self::purpose($body);
                     if ($purpose !== null && $identity === null) {
                         throw PasskeyException::invalidRequest('A purpose needs a signed-in account.');
@@ -136,14 +172,22 @@ final class AuthHub
                     return HubResponse::json($this->passkeys->beginSignIn($identity, $purpose)->toArray());
                 case 'login/verify':
                     $body = self::body($request);
+                    $ceremony = self::string($body, 'ceremony');
+                    $credential = self::object($body, 'credential');
+                    // Also per account, so that attempts on one account cannot spread over addresses.
+                    if ($this->limiter !== null && ($owner = $this->passkeys->accountOfCredential($credential)) !== null
+                        && ($limited = $this->accountLimited($owner, 'login'))) {
+                        return $limited;
+                    }
 
-                    $grant = $this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'));
+                    $grant = $this->passkeys->finishSignIn($ceremony, $credential);
 
                     // `signal` is additive: input for the browser's signalAllAcceptedCredentials.
                     return HubResponse::json($grant->toArray() + ['signal' => $this->passkeys->signals($grant->uid)]);
                 case 'register/options':
                     $identity = $this->identity($request);
-                    if ($limited = $this->accountLimited($identity, 'register')) {
+                    $uid = $identity->uid;
+                    if ($limited = $this->accountLimited($identity->uid, 'register')) {
                         return $limited;
                     }
                     [$accountName, $displayName] = self::accountName(self::body($request));
@@ -156,7 +200,8 @@ final class AuthHub
                     return HubResponse::json($start($identity, $accountName, $displayName, self::purpose(self::body($request)))->toArray());
                 case 'register/verify':
                     $identity = $this->identity($request);
-                    if ($limited = $this->accountLimited($identity, 'register')) {
+                    $uid = $identity->uid;
+                    if ($limited = $this->accountLimited($identity->uid, 'register')) {
                         return $limited;
                     }
                     $body = self::body($request);
@@ -176,7 +221,8 @@ final class AuthHub
                         break;
                     }
                     $identity = $this->identity($request);
-                    if ($limited = $this->accountLimited($identity, 'handoff')) {
+                    $uid = $identity->uid;
+                    if ($limited = $this->accountLimited($identity->uid, 'handoff')) {
                         return $limited;
                     }
                     $body = self::body($request);
@@ -198,6 +244,11 @@ final class AuthHub
         }
         if ($route === 'passkeys' && $method === 'GET') {
             $identity = $this->identity($request);
+            $uid = $identity->uid;
+            // Reads follow every change of the list (signals), so they have the higher limit.
+            if ($limited = $this->accountLimited($identity->uid, 'list', $this->limitPerMinute)) {
+                return $limited;
+            }
 
             $purpose = $request->query['purpose'] ?? null;
             if ($purpose !== null && preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $purpose) !== 1) {
@@ -212,7 +263,8 @@ final class AuthHub
         if (preg_match('#^passkeys/([A-Za-z0-9_-]{1,1400})$#', $route, $match) === 1) {
             if ($method === 'PATCH') {
                 $identity = $this->identity($request);
-                if ($limited = $this->accountLimited($identity, 'passkeys')) {
+                $uid = $identity->uid;
+                if ($limited = $this->accountLimited($identity->uid, 'passkeys')) {
                     return $limited;
                 }
                 $passkey = $this->passkeys->rename($identity, $match[1], self::string(self::body($request), 'name'));
@@ -221,10 +273,16 @@ final class AuthHub
             }
             if ($method === 'DELETE') {
                 $identity = $this->identity($request);
-                if ($limited = $this->accountLimited($identity, 'passkeys')) {
+                $uid = $identity->uid;
+                if ($limited = $this->accountLimited($identity->uid, 'passkeys')) {
                     return $limited;
                 }
-                $this->passkeys->delete($identity, $match[1]);
+                // Optional `proof` for the application's FactorProofVerifier (PK-01).
+                $proof = self::body($request)['proof'] ?? [];
+                if (! is_array($proof)) {
+                    throw PasskeyException::invalidRequest('The proof must be an object.');
+                }
+                $this->passkeys->delete($identity, $match[1], $proof);
 
                 return new HubResponse(204, ['Cache-Control' => 'no-store'], '');
             }
@@ -233,10 +291,10 @@ final class AuthHub
         return self::unknownRoute();
     }
 
-    /** The per-account limit of the mutating routes, next to the per-IP one: one uid cannot spread over addresses. */
-    private function accountLimited(FirebaseIdentity $identity, string $group): ?HubResponse
+    /** The per-account limit, next to the per-IP one: one uid cannot spread over addresses. */
+    private function accountLimited(string $uid, string $group, ?int $limit = null): ?HubResponse
     {
-        if ($this->limiter === null || $this->limiter->attempt('hub-uid:'.$group.':'.$identity->uid, $this->limitPerAccountPerMinute, 60)) {
+        if ($this->limiter === null || $this->limiter->attempt('hub-uid:'.$group.':'.$uid, $limit ?? $this->limitPerAccountPerMinute, 60)) {
             return null;
         }
 

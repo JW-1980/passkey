@@ -409,6 +409,15 @@ describe('management', () => {
     ]);
   });
 
+  it('sends the own factor of the application with a removal', async () => {
+    const { fetch, calls } = fakeFetch([new Response(null, { status: 204 })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await client.remove('abc', { factorProof: { code: '123456' } });
+
+    expect(calls[0]?.body).toEqual({ proof: { code: '123456' } });
+  });
+
   it('refuses a list with an unreadable entry', async () => {
     const { fetch } = fakeFetch([json({ passkeys: [SUMMARY, { id: 'x' }] })]);
     await expect(createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch }).list()).rejects.toMatchObject({

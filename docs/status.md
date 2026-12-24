@@ -3,6 +3,22 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
+## Executed on 24 December 2026 (audit fixes PK-01 to PK-12)
+
+Linux; SQLite only. Branch `claude/beveiligingsaudit-2026-12-23`.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php`, PHP 8.3.6 | PHPUnit 536 tests, 3319 assertions, 6 skipped (emulator, ML-DSA); `pint --test`; PHPStan level 8 | passed, clean |
+| `packages/php`, PHP 8.4.28 with OpenSSL 3.5.9 | PHPUnit 536 tests, 3340 assertions, 2 skipped (emulator) | passed |
+| Firebase Auth emulator | `EmulatorTest` (2 tests); `e2e/firebase.e2e.mjs` (4 tests, with the desktop sign-in) | passed; the passkey test of that file already failed on `7d55199` (unverified e-mail), fixed in the test |
+| `packages/js` | `npm test` (294), `typecheck`, `check:dist`, `check:dropin` | passed |
+| `packages/firebase` | `cargo test --all-features`, `clippy -D warnings` (all features, and `desktop` without `verify`), `fmt --check` | passed |
+| End to end | `e2e/dropin.e2e.mjs` (14), `e2e/passkey.e2e.mjs` (6, 3 skipped: desktop example not built) | passed |
+
+Not executed: wasm e2e, the other Rust crates (unchanged), the Tauri plugin, Android, MySQL,
+MariaDB, Laravel 12, Windows, a real authenticator.
+
 ## Executed on 22 December 2026 (automatic passkey on the session routes, native handoff)
 
 Linux, PHP 8.3.6, Node 22; SQLite only. Branch `claude/passkey-lib-l3`.
