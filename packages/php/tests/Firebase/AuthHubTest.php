@@ -54,9 +54,9 @@ final class AuthHubTest extends TestCase
     private array $toolkit = [];
 
     /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
-    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null): AuthHub
+    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null, bool $automatic = true, bool $automaticWithoutProof = true): AuthHub
     {
-        $this->passkeys = $this->makePasskeys($withNotifier, $names, $firstAfterSignIn, $factor);
+        $this->passkeys = $this->makePasskeys($withNotifier, $names, $firstAfterSignIn, $factor, $automatic, $automaticWithoutProof);
         foreach (PdoRateLimiter::statements('sqlite') as $statement) {
             $this->fixture->pdo->exec($statement);
         }
@@ -72,7 +72,7 @@ final class AuthHubTest extends TestCase
      * `$firstAfterSignIn` is on here so that the tests of everything else can start from a password
      * sign-in; the closed default and the factor itself are tested with it off (PK-01).
      */
-    private function makePasskeys(bool $withNotifier, ?AccountNames $names = null, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null): FirebasePasskeys
+    private function makePasskeys(bool $withNotifier, ?AccountNames $names = null, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null, bool $automatic = true, bool $automaticWithoutProof = true): FirebasePasskeys
     {
         // Without queued answers the fake Identity Toolkit knows an active user without MFA.
         $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), new FakeHttp(function (string $method, string $url) {
@@ -96,6 +96,8 @@ final class AuthHubTest extends TestCase
             clock: $this->fixture->clock,
             factorProof: $factor,
             firstPasskeyAfterSignIn: $firstAfterSignIn,
+            automaticRegistration: $automatic,
+            automaticWithoutProof: $automaticWithoutProof,
         );
     }
 
@@ -567,6 +569,64 @@ final class AuthHubTest extends TestCase
         self::assertSame(403, $response->status, 'the five minutes are over');
         self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
         self::assertSame([], $this->notifier->events);
+    }
+
+    private function startAutomatic(string $token): HubResponse
+    {
+        return $this->call('POST', '/passkey/register/options', ['automatic' => true], $token);
+    }
+
+    /** PK-02: off by default, and switched on still not on the strength of a password alone. */
+    public function test_automatic_passkeys_are_off_by_default_and_need_a_factor_when_switched_on(): void
+    {
+        $this->hub = $this->makeHub(automatic: false, automaticWithoutProof: false);
+        $this->assertRefused403('automatic_registration_refused', $this->startAutomatic($this->idToken()));
+
+        $this->hub = $this->makeHub(automaticWithoutProof: false);
+        $this->assertRefused403('automatic_registration_refused', $this->startAutomatic($this->idToken()));
+
+        // Firebase multi-factor beside the password is such a factor.
+        $mfa = $this->idToken(['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
+        $options = self::json($this->startAutomatic($mfa));
+        $response = $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, 0),
+        ], $mfa);
+        self::assertSame(201, $response->status, $response->body);
+    }
+
+    public function test_an_automatic_passkey_is_refused_at_the_finish_without_an_accepted_factor(): void
+    {
+        $factor = new class implements FactorProofVerifier
+        {
+            public bool $accept = false;
+
+            public int $asked = 0;
+
+            public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+            {
+                $this->asked++;
+
+                return $this->accept;
+            }
+        };
+        $this->hub = $this->makeHub(automaticWithoutProof: false, factor: $factor);
+        $token = $this->idToken();
+        $finish = function () use ($token): HubResponse {
+            $options = self::json($this->startAutomatic($token));
+
+            return $this->call('POST', '/passkey/register/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN, 0),
+            ], $token);
+        };
+        $this->assertRefused403('automatic_registration_refused', $finish());
+        self::assertSame([], $this->fixture->server->passkeys('firebase-uid-1'));
+        self::assertSame([], $this->notifier->events);
+        self::assertSame(1, $factor->asked, 'the verifier is not asked at the start');
+
+        $factor->accept = true;
+        self::assertSame(201, $finish()->status);
     }
 
     public function test_an_ordinary_registration_still_requires_presence_and_verification(): void

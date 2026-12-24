@@ -65,7 +65,11 @@ return [
         | Jw1980\Passkey\Laravel\Contracts\AllowsAutomaticPasskey bound in the container, which
         | says whether the sign-in was recent enough; without one, or with false, the answer is 403.
         | Also needs a bound PasskeyNotifier (403 without).
-        | Only an account without a passkey qualifies. The Firebase hub has its own rule.
+        | Only an account without a passkey qualifies.
+        |
+        | The same switch turns automatic passkeys on at the Firebase hub (default off). There a
+        | factor beside the password is needed too: Firebase multi-factor or the
+        | `firebase.factor_proof` verifier, unless `firebase.automatic_without_proof` is true.
         */
         'automatic' => env('PASSKEY_AUTOMATIC_REGISTRATION', false),
     ],
@@ -247,6 +251,11 @@ return [
         */
         'factor_proof' => null,
         'first_passkey_after_sign_in' => env('PASSKEY_FIREBASE_FIRST_AFTER_SIGN_IN', false),
+        /*
+        | With `registration.automatic`: true lets the recent password sign-in be the only proof of
+        | an automatic passkey (default false: a second factor or the verifier is needed too).
+        */
+        'automatic_without_proof' => env('PASSKEY_FIREBASE_AUTOMATIC_WITHOUT_PROOF', false),
         /*
         | When the notice of a new passkey cannot be delivered (mail server down): true (default)
         | refuses the registration with 503 and stores nothing, so no passkey ever exists unannounced

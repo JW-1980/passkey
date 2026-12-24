@@ -47,6 +47,10 @@ use Throwable;
  * sign-in alone cannot remove a passkey and put another one in its place. `$firstPasskeyAfterSignIn`
  * (default false) lets an account without a passkey add its first one after a fresh sign-in of any
  * method; deleting always needs the factor.
+ *
+ * **Automatic passkeys (PK-02)** are off (`$automaticRegistration`). Switched on they still need a
+ * factor beside the password (Firebase multi-factor or the {@see FactorProofVerifier}), unless
+ * `$automaticWithoutProof` says that the recent password sign-in is proof enough.
  * Whether a failing notifier stops the registration is a setting ({@see __construct()}, `notifier_failure_blocks_registration`, default yes).
  * Registration therefore needs an admin client and a notifier; without them it refuses.
  */
@@ -71,6 +75,8 @@ final class FirebasePasskeys
         private readonly bool $notifierFailureBlocksRegistration = true,
         private readonly ?FactorProofVerifier $factorProof = null,
         private readonly bool $firstPasskeyAfterSignIn = false,
+        private readonly bool $automaticRegistration = false,
+        private readonly bool $automaticWithoutProof = false,
     ) {
         $this->clock = $clock ?? new NativeClock;
         $this->names = $names ?? new AccountNames;
@@ -150,6 +156,8 @@ final class FirebasePasskeys
      * browser makes it without a prompt. Allowed only for an account without any passkey, and only within
      * {@see self::AUTOMATIC_WINDOW_SECONDS} of a Firebase password sign-in; that sign-in is the proof, so the
      * answer's `proof` is `{method: "none"}`. The holder is told by mail as for every new passkey.
+     * Off unless the deployment switched it on, and then only with a second factor beside the password
+     * unless it chose to do without (see the class comment).
      *
      * @throws FirebaseException `reauthentication_required` when the sign-in was not a recent password sign-in
      * @throws PasskeyException `invalid_request` when the account already has a passkey
@@ -157,6 +165,7 @@ final class FirebasePasskeys
     public function beginAutomaticRegistration(FirebaseIdentity $identity, ?string $name = null, ?string $displayName = null, ?string $purpose = null): Ceremony
     {
         $this->requireRegistration();
+        $this->requireAutomaticEnabled($identity);
         $this->requireRecentPassword($identity);
         $this->requireBindingAllowed($identity);
         if ($this->passkeys->passkeys($identity->uid) !== []) {
@@ -166,6 +175,18 @@ final class FirebasePasskeys
 
         return $this->passkeys->beginRegistration($user, ['proof' => 'password', 'authTime' => $identity->effectiveAuthTime()], $purpose, true)
             ->withProof(['method' => 'none']);
+    }
+
+    /**
+     * Refused before anything else when the switch is off, or when no proof beside the password can
+     * ever come (the verifier is asked only at the finish, so that a single-use proof is not spent).
+     */
+    private function requireAutomaticEnabled(FirebaseIdentity $identity): void
+    {
+        if (! $this->automaticRegistration
+            || (! $this->automaticWithoutProof && $identity->secondFactor === null && $this->factorProof === null)) {
+            throw PasskeyException::automaticRegistrationRefused();
+        }
     }
 
     /** How long after a password sign-in an automatic passkey may be made (Chrome: right after the sign-in). */
@@ -225,6 +246,9 @@ final class FirebasePasskeys
             $notifier = $this->requireBindingAllowed($identity);
             if ($proven !== 'password-automatic') {
                 $this->requireFactorForFirstPasskey($identity, $proven, $proof);
+            } elseif (! $this->automaticWithoutProof && $identity->secondFactor === null
+                && ! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
+                throw PasskeyException::automaticRegistrationRefused();
             }
             try {
                 $notifier->passkeyAdded($identity->uid, $passkey, $proven);
@@ -294,6 +318,7 @@ final class FirebasePasskeys
 
         if ($demanded === 'password') {
             // Automatic passkey: the request itself must still come from that same recent password sign-in.
+            $this->requireAutomaticEnabled($identity);
             $this->requireRecentPassword($identity);
             if ($identity->effectiveAuthTime() !== ($context['authTime'] ?? null)) {
                 throw FirebaseException::reauthenticationRequired();

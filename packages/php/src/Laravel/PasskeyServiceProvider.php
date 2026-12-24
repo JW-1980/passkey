@@ -145,6 +145,7 @@ final class PasskeyServiceProvider extends ServiceProvider
         'passkey.firebase.account_name.email' => true,
         'passkey.firebase.account_name.from_request' => false,
         'passkey.firebase.first_passkey_after_sign_in' => false,
+        'passkey.firebase.automatic_without_proof' => false,
     ];
 
     /**
@@ -310,6 +311,8 @@ final class PasskeyServiceProvider extends ServiceProvider
             apiKeyCheck: is_string($webKey = self::config($app)->get('passkey.firebase.web_api_key')) && $webKey !== '' ? new ApiKeyUserCheck($webKey) : null,
             factorProof: self::factorProof($app),
             firstPasskeyAfterSignIn: self::config($app)->get('passkey.firebase.first_passkey_after_sign_in') === true,
+            automaticRegistration: self::config($app)->get('passkey.registration.automatic') === true,
+            automaticWithoutProof: self::config($app)->get('passkey.firebase.automatic_without_proof') === true,
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
