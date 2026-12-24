@@ -78,6 +78,10 @@ final class FirebasePasskeys
         private readonly bool $automaticRegistration = false,
         private readonly bool $automaticWithoutProof = false,
     ) {
+        // Custom tokens and the admin calls of the hub are for the project's users, not a tenant's.
+        if ($verifier->tenantId() !== null) {
+            throw FirebaseException::configuration('The passkey hub does not support Identity Platform tenants; verify tenant tokens with the middleware only.');
+        }
         $this->clock = $clock ?? new NativeClock;
         $this->names = $names ?? new AccountNames;
         if ($recentSignInSeconds < 60 || $recentSignInSeconds > 3600) {

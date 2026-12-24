@@ -12,6 +12,7 @@ use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
 use Jw1980\Passkey\Firebase\FactorProofVerifier;
+use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
@@ -887,6 +888,18 @@ final class AuthHubTest extends TestCase
         self::assertSame(401, $response->status);
         self::assertStringContainsString('rejection callback failed', (string) file_get_contents($log));
         unlink($log);
+    }
+
+    public function test_the_hub_refuses_to_be_built_for_a_tenant(): void
+    {
+        $this->expectException(FirebaseException::class);
+        $this->expectExceptionMessage('does not support Identity Platform tenants');
+        new FirebasePasskeys(
+            $this->fixture->server,
+            new HandoffServer($this->fixture->challenges),
+            new CustomTokenIssuer(FirebaseKeys::serviceAccount(), 300, $this->fixture->clock),
+            IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys, $this->fixture->clock, 'shop-a'),
+        );
     }
 
     public function test_the_passkey_prompt_shows_the_email_and_never_the_uid(): void

@@ -264,14 +264,16 @@ final class PasskeyServiceProvider extends ServiceProvider
 
         $this->app->singleton(IdTokenVerifier::class, static function (Application $app) use ($emulator): IdTokenVerifier {
             $project = self::projectId($app);
+            $tenant = self::config($app)->get('passkey.firebase.tenant_id');
+            $tenant = is_string($tenant) && $tenant !== '' ? $tenant : null;
             if ($emulator($app) !== null) {
-                return IdTokenVerifier::forEmulator($project);
+                return IdTokenVerifier::forEmulator($project, tenantId: $tenant);
             }
             $cache = self::config($app)->get('passkey.firebase.key_cache');
 
             return IdTokenVerifier::forProject($project, new GoogleKeySource(
                 cache: is_string($cache) && $cache !== '' ? new FileKeyCache($cache) : new LaravelKeyCache($app->make(\Illuminate\Contracts\Cache\Repository::class)),
-            ));
+            ), tenantId: $tenant);
         });
 
         $this->app->singleton(ServiceAccount::class, static function (Application $app) use ($emulator): ServiceAccount {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Firebase;
 
+use DateTimeImmutable;
 use InvalidArgumentException;
 use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
@@ -95,6 +96,30 @@ final class IdTokenVerifierTest extends TestCase
         $other = explode('.', FirebaseKeys::idToken($this->now, ['sub' => 'mallory', 'user_id' => 'mallory']))[1];
         $this->expectException(FirebaseException::class);
         $this->verifier->verify("{$h}.{$other}.{$s}");
+    }
+
+    /** PK-11: a tenant's token counts only where that tenant is configured. */
+    public function test_a_tenant_token_counts_only_for_the_configured_tenant(): void
+    {
+        $token = fn (?string $tenant): string => FirebaseKeys::idToken($this->now, ['firebase' => ['sign_in_provider' => 'password'] + ($tenant === null ? [] : ['tenant' => $tenant])]);
+        $clock = new MockClock(new DateTimeImmutable('@'.$this->now));
+        $scoped = IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys, $clock, 'shop-a');
+        $accepted = function (IdTokenVerifier $verifier, ?string $tenant) use ($token): bool {
+            try {
+                $verifier->verify($token($tenant));
+
+                return true;
+            } catch (FirebaseException $refusal) {
+                self::assertSame('wrong tenant', $refusal->reason);
+
+                return false;
+            }
+        };
+        self::assertTrue($accepted($this->verifier, null));
+        self::assertFalse($accepted($this->verifier, 'shop-a'));
+        self::assertTrue($accepted($scoped, 'shop-a'));
+        self::assertFalse($accepted($scoped, 'shop-b'));
+        self::assertFalse($accepted($scoped, null));
     }
 
     public function test_garbage_is_refused(): void

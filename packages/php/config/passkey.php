@@ -240,6 +240,11 @@ return [
         'credentials' => env('FIREBASE_CREDENTIALS'),
         'emulator_host' => env('FIREBASE_AUTH_EMULATOR_HOST'),
         /*
+        | Identity Platform tenant whose ID tokens the middleware accepts. Empty (default): a token
+        | with a tenant is refused. The auth hub does not support tenants.
+        */
+        'tenant_id' => env('PASSKEY_FIREBASE_TENANT_ID'),
+        /*
         | The project's Web API key (Firebase console, project settings). Without a service account
         | it lets the middleware `firebase:active` ask Firebase whether the token's user is still
         | active (accounts:lookup). Not a secret, but restrict it to the Identity Toolkit API.
