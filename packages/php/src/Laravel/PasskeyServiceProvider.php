@@ -144,6 +144,7 @@ final class PasskeyServiceProvider extends ServiceProvider
         'passkey.registration.notifier_failure_blocks' => true,
         'passkey.registration.automatic' => false,
         'passkey.handoff.enabled' => false,
+        'passkey.step_up.enabled' => true,
         'passkey.firebase.enabled' => false,
         'passkey.firebase.account_name.email' => true,
         'passkey.firebase.account_name.from_request' => false,

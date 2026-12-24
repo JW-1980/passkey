@@ -117,6 +117,18 @@ return [
         'client_script' => true,
     ],
 
+    /*
+    | The session routes add or remove a passkey only right after the person has confirmed who they
+    | are (PK-04): with a passkey of the account, or for an account without one also with Laravel's
+    | password confirmation. Otherwise they answer `reauthentication_required`. An application binds
+    | Jw1980\Passkey\Laravel\Contracts\ConfirmsStepUp for its own rule. `enabled` false switches the
+    | check off: then whoever holds the session can replace the passkeys.
+    */
+    'step_up' => [
+        'enabled' => env('PASSKEY_STEP_UP', true),
+        'seconds' => 600,
+    ],
+
     /* Requests per minute per address on every passkey route. */
     'rate_limit' => 30,
 

@@ -57,6 +57,8 @@ Route::post('/demo', static function (Request $request) {
     ]);
     Auth::loginUsingId($id);
     $request->session()->regenerate();
+    // Signing up counts as confirming the password: needed to add the first passkey (PK-04).
+    $request->session()->passwordConfirmed();
 
     return redirect('/');
 });
