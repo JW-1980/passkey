@@ -109,6 +109,22 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   > upgrading, both routes answer `404` and every desktop sign-in through the hub fails until the
   > deployment sets **`PASSKEY_HANDOFF=true`** (or `passkey.handoff.enabled => true`). Session
   > mode is unchanged: it always needed the setting.
+- **Factor proof (PK-01, PK-02).** A first passkey and every removal need a multi-factor session or
+  a proof of your own factor:
+
+  ```php
+  final class MyFactorProof implements \Jw1980\Passkey\Firebase\FactorProofVerifier
+  {
+      public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+      {
+          // true only for a proof of this uid and action that your server can check
+      }
+  }
+  ```
+
+  Name it in `passkey.firebase.factor_proof` or bind the interface. Without it, and without
+  Firebase MFA, set `first_passkey_after_sign_in` to let people start; removal then needs a passkey
+  sign-in. Automatic passkeys stay off unless `passkey.registration.automatic` is true.
 - **A user-handle secret is required.** Outside the `local` and `testing` environments Firebase
   mode refuses to start without `PASSKEY_USER_HANDLE_SECRET` (L25).
 - **Disabled accounts (L23).** Set `FIREBASE_WEB_API_KEY` (`passkey.firebase.web_api_key`) and the
@@ -330,6 +346,11 @@ itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, li
 `PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`) to send the security e-mail. When the
 account already has a second factor, the session must have used one: otherwise `register()` fails
 with `second_factor_required` (403) and the user signs in again with that factor (SR-15).
+
+**Session routes (PK-04).** Adding and removing a passkey answer `reauthentication_required`
+without a confirmation of the last `passkey.step_up.seconds` (600): run `signIn()` (or your password
+confirmation) and try again. With your own sign-in or a token API, bind
+`Jw1980\Passkey\Laravel\Contracts\ConfirmsStepUp`.
 
 **For the product (not in the library).** Before removing the last passkey, check that another
 sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest
