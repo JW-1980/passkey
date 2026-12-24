@@ -42,7 +42,12 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $origin = getenv('HUB_ORIGIN') ?: 'http://localhost:8766';
 $project = getenv('FIREBASE_PROJECT_ID') ?: 'demo-passkey-test';
 $emulator = getenv('FIREBASE_AUTH_EMULATOR_HOST') ?: '';
-$database = getenv('HUB_DB') ?: sys_get_temp_dir().'/firebase-hub-example.sqlite';
+// Database and secret stay out of the shared temporary directory and out of the web root.
+$database = getenv('HUB_DB') ?: __DIR__.'/../var/hub.sqlite';
+if (! is_dir(dirname($database))) {
+    mkdir(dirname($database), 0700, true);
+}
+umask(0077);
 
 if ($emulator === '') {
     http_response_code(500);

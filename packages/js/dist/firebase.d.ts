@@ -86,7 +86,8 @@ export declare function isEmailNotVerified(error: unknown): boolean;
 export declare function createFirebasePasskeys<A extends FirebaseAuthLike, C>(options: FirebasePasskeysOptions<A, C>): FirebasePasskeys<C>;
 /**
  * Exchanges the signed-in user's ID token for the application's own session (step F6 of the
- * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer.
+ * design): `POST url` with the ID token as bearer. Resolves with the server's JSON answer. Only over
+ * https (or http to this computer), and a redirect is never followed.
  */
 export declare function exchangeIdToken<T = unknown>(url: string, user: FirebaseUserLike, init?: {
     fetch?: typeof fetch;

@@ -57,7 +57,12 @@ if ($method === 'GET' && preg_match('#^/wasm/(app\.js|pkg/[a-z_]+\.(?:js|wasm))$
 // --- Setup -------------------------------------------------------------------------------------
 
 $origin = getenv('PASSKEY_EXAMPLE_ORIGIN') ?: 'http://localhost:8080';
-$database = getenv('PASSKEY_EXAMPLE_DB') ?: sys_get_temp_dir().'/passkey-example.sqlite';
+// Database and secret stay out of the shared temporary directory and out of the web root.
+$database = getenv('PASSKEY_EXAMPLE_DB') ?: __DIR__.'/../var/example.sqlite';
+if (! is_dir(dirname($database))) {
+    mkdir(dirname($database), 0700, true);
+}
+umask(0077);
 $secretFile = $database.'.secret';
 if (! is_file($secretFile)) {
     file_put_contents($secretFile, bin2hex(random_bytes(32)));

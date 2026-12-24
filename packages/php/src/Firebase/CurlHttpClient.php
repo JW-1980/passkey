@@ -6,11 +6,15 @@ namespace Jw1980\Passkey\Firebase;
 
 /**
  * Default {@see HttpClient} on ext-curl. curl honours the `HTTPS_PROXY` and `NO_PROXY` variables and
- * verifies TLS certificates (never switched off here).
+ * verifies TLS certificates (never switched off here), with TLS 1.2 as the lowest version. Plain
+ * `http` is refused unless `$allowHttp` is set, which only the Firebase emulator needs (PK-12).
  */
 final class CurlHttpClient implements HttpClient
 {
-    public function __construct(private readonly int $timeoutSeconds = 10) {}
+    public function __construct(
+        private readonly int $timeoutSeconds = 10,
+        private readonly bool $allowHttp = false,
+    ) {}
 
     public function request(string $method, string $url, array $headers = [], ?string $body = null): HttpResponse
     {
@@ -36,7 +40,8 @@ final class CurlHttpClient implements HttpClient
             CURLOPT_CONNECTTIMEOUT => $this->timeoutSeconds,
             CURLOPT_TIMEOUT => $this->timeoutSeconds,
             CURLOPT_HTTPHEADER => $lines,
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP,
+            CURLOPT_PROTOCOLS => $this->allowHttp ? CURLPROTO_HTTPS | CURLPROTO_HTTP : CURLPROTO_HTTPS,
+            CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
             CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (&$received): int {
                 $parts = explode(':', $line, 2);
                 if (count($parts) === 2) {
