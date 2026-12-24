@@ -12,6 +12,7 @@ use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\Jwt;
+use Jw1980\Passkey\Laravel\Events\PasskeyHubRejected;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Http\ClientScriptController;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
@@ -84,6 +85,13 @@ class FirebaseModeTest extends TestCase
     private function bearer(array $overrides = []): array
     {
         return ['Authorization' => 'Bearer '.FirebaseKeys::idToken(time(), $overrides)];
+    }
+
+    public function test_a_refusal_at_the_hub_dispatches_an_event(): void
+    {
+        Event::fake([PasskeyHubRejected::class]);
+        $this->postJson('/passkey/register/options', [], ['Authorization' => 'Bearer not.a.token'])->assertUnauthorized();
+        Event::assertDispatched(PasskeyHubRejected::class, fn (PasskeyHubRejected $e): bool => $e->rejection->errorCode === 'unauthenticated' && $e->rejection->route === 'register/options');
     }
 
     public function test_register_with_a_firebase_token_then_sign_in_for_a_custom_token(): void

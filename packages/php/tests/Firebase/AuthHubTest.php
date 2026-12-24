@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Firebase;
 
+use Closure;
 use Jw1980\Passkey\AuthenticatorNames;
 use Jw1980\Passkey\Base64Url;
 use Jw1980\Passkey\Firebase\AccountName;
@@ -14,6 +15,7 @@ use Jw1980\Passkey\Firebase\FactorProofVerifier;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
+use Jw1980\Passkey\Firebase\Http\HubRejection;
 use Jw1980\Passkey\Firebase\Http\HubRequest;
 use Jw1980\Passkey\Firebase\Http\HubResponse;
 use Jw1980\Passkey\Firebase\HttpResponse;
@@ -54,7 +56,7 @@ final class AuthHubTest extends TestCase
     private array $toolkit = [];
 
     /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
-    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null, bool $automatic = true, bool $automaticWithoutProof = true): AuthHub
+    private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null, bool $automatic = true, bool $automaticWithoutProof = true, ?Closure $onRejected = null): AuthHub
     {
         $this->passkeys = $this->makePasskeys($withNotifier, $names, $firstAfterSignIn, $factor, $automatic, $automaticWithoutProof);
         foreach (PdoRateLimiter::statements('sqlite') as $statement) {
@@ -63,7 +65,7 @@ final class AuthHubTest extends TestCase
 
         return new AuthHub($this->passkeys, '/passkey', [self::WEB, Fixture::ORIGIN], new PdoRateLimiter($this->fixture->pdo, clock: $this->fixture->clock), $limit, [
             '/.well-known/webauthn' => ['origins' => [self::WEB]],
-        ], $handoff, $perAccount);
+        ], $handoff, $perAccount, $onRejected);
     }
 
     private FirebasePasskeys $passkeys;
@@ -832,6 +834,59 @@ final class AuthHubTest extends TestCase
         $response = $this->call('DELETE', "/passkey/passkeys/{$id}", null, $this->idToken());
         self::assertSame(503, $response->status, $response->body);
         self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    /** PK-03: every refusal reaches the application, without a token or an e-mail address. */
+    public function test_every_refused_request_is_reported_without_token_or_email(): void
+    {
+        /** @var list<HubRejection> $seen */
+        $seen = [];
+        $this->hub = $this->makeHub(limit: 3, onRejected: function (HubRejection $rejection) use (&$seen): void {
+            $seen[] = $rejection;
+        });
+        $token = $this->idToken(['auth_time' => $this->now() - 7200]);
+        $this->call('POST', '/passkey/register/options', [], $token);
+        $this->call('POST', '/passkey/register/options', [], 'not.a.token');
+        $this->call('POST', '/passkey/login/verify', ['ceremony' => 'nope', 'credential' => ['id' => 'x']]);
+        $this->call('GET', '/passkey/passkeys', null, $token, ['Origin' => 'https://evil.example']);
+        $this->call('PATCH', '/passkey/passkeys/AAAA', ['name' => 'x'], $token);
+        for ($i = 0; $i < 4; $i++) {
+            $this->call('POST', '/passkey/login/options', []);
+        }
+
+        self::assertSame(
+            ['reauthentication_required', 'unauthenticated', 'ceremony_expired', 'origin_not_allowed', 'not_found', 'too_many_requests'],
+            array_map(static fn (HubRejection $r): string => $r->errorCode, $seen),
+        );
+        self::assertSame(['register/options', 'register/options', 'login/verify', 'passkeys', 'passkeys/{id}', 'login/options'], array_map(static fn (HubRejection $r): string => $r->route, $seen));
+        self::assertSame(['firebase-uid-1', null], [$seen[0]->uid, $seen[1]->uid]);
+        self::assertSame(429, $seen[5]->status);
+        $all = json_encode($seen, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString($token, $all);
+        self::assertStringNotContainsString('ann@example.com', $all);
+    }
+
+    public function test_a_reason_is_redacted(): void
+    {
+        $reason = HubRejection::reason(new \RuntimeException('user ann@example.com sent eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.abc'));
+        self::assertSame('user [email] sent [redacted]', $reason);
+    }
+
+    public function test_a_failing_rejection_callback_does_not_change_the_answer(): void
+    {
+        $this->hub = $this->makeHub(onRejected: static function (): void {
+            throw new \RuntimeException('log store down');
+        });
+        $log = (string) tempnam(sys_get_temp_dir(), 'hublog');
+        $previous = ini_set('error_log', $log);
+        try {
+            $response = $this->call('POST', '/passkey/register/options', [], 'not.a.token');
+        } finally {
+            ini_set('error_log', (string) $previous);
+        }
+        self::assertSame(401, $response->status);
+        self::assertStringContainsString('rejection callback failed', (string) file_get_contents($log));
+        unlink($log);
     }
 
     public function test_the_passkey_prompt_shows_the_email_and_never_the_uid(): void

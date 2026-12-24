@@ -7,6 +7,7 @@ namespace Jw1980\Passkey\Laravel;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +31,7 @@ use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
+use Jw1980\Passkey\Firebase\Http\HubRejection;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ProjectId;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
@@ -38,6 +40,7 @@ use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\Laravel\Contracts\CompletesHandoff;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
+use Jw1980\Passkey\Laravel\Events\PasskeyHubRejected;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
@@ -342,6 +345,9 @@ final class PasskeyServiceProvider extends ServiceProvider
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
             limitPerAccountPerMinute: max(1, (int) self::config($app)->get('passkey.rate_limit_account')),
+            onRejected: static function (HubRejection $rejection) use ($app): void {
+                $app->make(Dispatcher::class)->dispatch(new PasskeyHubRejected($rejection));
+            },
         ));
     }
 
