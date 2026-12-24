@@ -8,6 +8,8 @@ use CBOR\Decoder;
 use CBOR\Normalizable;
 use Closure;
 use Cose\Key\Key;
+use Cose\Key\RsaKey;
+use Cose\Key\RsaKeyValidator;
 use InvalidArgumentException;
 use Jw1980\Passkey\Contracts\ChallengeStore;
 use Jw1980\Passkey\Contracts\CredentialStore;
@@ -610,7 +612,14 @@ final class PasskeyServer
         }
 
         /** @var array<int|string, mixed> $data */
-        return Key::create($data)->alg();
+        $key = Key::create($data);
+        // Attestation `none` verifies no signature, so a weak RSA key is refused here, before it is
+        // stored (PK-06; RFC 8230 §6.1: 2048 bits or more).
+        if ((int) $key->type() === Key::TYPE_RSA) {
+            RsaKeyValidator::create()->check(RsaKey::create($data));
+        }
+
+        return $key->alg();
     }
 
     private static function record(StoredPasskey $passkey): CredentialRecord

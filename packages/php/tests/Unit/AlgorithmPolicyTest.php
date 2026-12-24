@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Unit;
 
 use Cose\Algorithm\Signature\MLDSA\MLDSA65;
+use Cose\Algorithm\Signature\Signature;
+use Cose\Key\RsaKey;
 use InvalidArgumentException;
 use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\Base64Url;
@@ -65,6 +67,31 @@ final class AlgorithmPolicyTest extends TestCase
             $result = $this->fixture->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN));
             self::assertSame($user, $result->userId);
             self::assertSame($device->algorithm, $result->passkey->algorithm);
+        }
+    }
+
+    /** PK-06: an RSA passkey under 2048 bits is never stored. */
+    public function test_a_1024_bit_rsa_passkey_is_refused_at_registration(): void
+    {
+        $this->refused(PasskeyException::INVALID_REGISTRATION, fn () => $this->fixture->enroll('user-1', device: new SoftPasskey(algorithm: -257, rsaBits: 1024)));
+        self::assertSame([], $this->fixture->server->passkeys('user-1'));
+        // One bit short of the minimum is refused too.
+        $this->refused(PasskeyException::INVALID_REGISTRATION, fn () => $this->fixture->enroll('user-1', device: new SoftPasskey(algorithm: -257, rsaBits: 2047)));
+    }
+
+    /** A weak key stored by an earlier version no longer verifies: the verifier itself refuses it. */
+    public function test_the_verifier_refuses_a_signature_of_a_1024_bit_rsa_key(): void
+    {
+        $verifier = (new AlgorithmPolicy)->manager()->get(-257);
+        self::assertInstanceOf(Signature::class, $verifier);
+        foreach ([1024 => false, 2048 => true] as $bits => $accepted) {
+            $private = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => $bits]);
+            self::assertNotFalse($private);
+            openssl_sign('data', $signature, $private, OPENSSL_ALGO_SHA256);
+            $details = openssl_pkey_get_details($private);
+            self::assertIsArray($details);
+            $key = RsaKey::create([1 => 3, -1 => $details['rsa']['n'], -2 => $details['rsa']['e']]);
+            self::assertSame($accepted, $verifier->verify('data', $key, $signature), "{$bits} bits");
         }
     }
 

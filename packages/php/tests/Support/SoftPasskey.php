@@ -55,12 +55,12 @@ final class SoftPasskey
     private OpenSSLAsymmetricKey|AkpKey $key;
 
     /** @param int $algorithm COSE identifier: -7 ES256, -35 ES384, -257 RS256, -48/-49/-50 ML-DSA */
-    public function __construct(?string $credentialId = null, public readonly int $algorithm = -7)
+    public function __construct(?string $credentialId = null, public readonly int $algorithm = -7, int $rsaBits = 2048)
     {
         $this->key = match ($algorithm) {
             -7 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']),
             -35 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'secp384r1']),
-            -257 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]),
+            -257 => openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => $rsaBits]),
             -48, -49, -50 => self::mldsa($algorithm)->keyPairFromSeed(random_bytes(32)),
             default => throw new InvalidArgumentException("No software authenticator for algorithm {$algorithm}."),
         } ?: throw new InvalidArgumentException('OpenSSL could not create a key.');
