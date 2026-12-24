@@ -163,6 +163,10 @@ $hub = new AuthHub(
                 error_log("{$count} passkey(s) revoked for {$userId}");
             }
         },
+        // A deliberate choice of this example, which has no other factor: an account without a
+        // passkey may add its first one after a recent sign-in, also with only a password. The
+        // default is closed; a real hub asks for MFA or binds a FactorProofVerifier.
+        firstPasskeyAfterSignIn: true,
     ),
     '/passkey',
     [$origin],
