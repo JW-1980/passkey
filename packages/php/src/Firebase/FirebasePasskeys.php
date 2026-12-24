@@ -349,6 +349,17 @@ final class FirebasePasskeys
     }
 
     /**
+     * The uid a presented sign-in answer belongs to, or null; see
+     * {@see PasskeyServer::accountOfCredential()}. For the hub's limit per account.
+     *
+     * @param  array<array-key, mixed>  $credential
+     */
+    public function accountOfCredential(array $credential): ?string
+    {
+        return $this->passkeys->accountOfCredential($credential);
+    }
+
+    /**
      * Starts a sign-in. Without an identity every discoverable passkey of the relying party may
      * answer. With one (re-confirmation of a signed-in member, L18) `allowCredentials` lists that
      * member's passkeys, never empty, and an assertion of another member's passkey is refused.

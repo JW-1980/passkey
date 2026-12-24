@@ -1598,7 +1598,7 @@ final class AuthHubTest extends TestCase
             self::assertSame(429, $limited->status, $name);
             self::assertSame('60', $limited->headers['Retry-After']);
         }
-        // Another account is not affected; reading is not limited at all.
+        // Another account is not affected; reading has its own, higher limit (PK-09, below).
         $other = $this->idToken(['sub' => 'firebase-uid-2', 'user_id' => 'firebase-uid-2']);
         self::assertSame(200, $this->call('POST', '/passkey/register/options', [], $other)->status);
         for ($i = 0; $i < 6; $i++) {
@@ -1606,6 +1606,44 @@ final class AuthHubTest extends TestCase
         }
         $this->fixture->clock->sleep(61);
         self::assertSame(200, $this->call('POST', '/passkey/register/options', [], $token)->status, 'the next window is open again');
+    }
+
+    /** PK-09: the list is limited per address and per account. */
+    public function test_reading_the_list_is_limited_per_address_and_per_account(): void
+    {
+        $this->hub = $this->makeHub(limit: 3);
+        $token = $this->idToken();
+        $list = fn (string $token, string $ip): int => $this->call('GET', '/passkey/passkeys', null, $token, [], $ip)->status;
+        for ($i = 0; $i < 3; $i++) {
+            self::assertSame(200, $list($token, '203.0.113.'.(10 + $i)));
+        }
+        self::assertSame(429, $list($token, '198.51.100.1'), 'per account, from any address');
+        $other = $this->idToken(['sub' => 'firebase-uid-2', 'user_id' => 'firebase-uid-2']);
+        for ($i = 0; $i < 3; $i++) {
+            self::assertSame(200, $list($other, '198.51.100.2'));
+        }
+        $third = $this->idToken(['sub' => 'firebase-uid-3', 'user_id' => 'firebase-uid-3']);
+        self::assertSame(429, $list($third, '198.51.100.2'), 'per address, for any account');
+    }
+
+    /** PK-09: attempts on one account's passkey count together, wherever they come from. */
+    public function test_sign_in_attempts_are_limited_per_account_across_addresses(): void
+    {
+        $this->hub = $this->makeHub(perAccount: 3);
+        $device = new SoftPasskey;
+        $this->register($device);
+        $attempt = function (string $ip) use ($device): HubResponse {
+            $login = self::json($this->call('POST', '/passkey/login/options', [], null, [], $ip));
+
+            return $this->call('POST', '/passkey/login/verify', [
+                'ceremony' => $login['ceremony'],
+                'credential' => $device->assert($login['publicKey'], Fixture::ORIGIN),
+            ], null, [], $ip);
+        };
+        for ($i = 0; $i < 3; $i++) {
+            self::assertSame(200, $attempt('203.0.113.'.(30 + $i))->status);
+        }
+        self::assertSame(429, $attempt('198.51.100.7')->status);
     }
 
     public function test_the_mutating_routes_are_also_limited_per_ip(): void

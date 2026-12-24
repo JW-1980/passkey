@@ -441,6 +441,24 @@ final class PasskeyServer
         ));
     }
 
+    /**
+     * The account a presented passkey answer belongs to, or null. Verifies nothing: only for
+     * counting attempts per account before the answer is checked.
+     *
+     * @param  array<array-key, mixed>  $credential  `AuthenticationResponseJSON`
+     */
+    public function accountOfCredential(array $credential): ?string
+    {
+        try {
+            $rawId = $this->parse($credential)->rawId;
+        } catch (Throwable) {
+            // Not an answer at all: the verification refuses it.
+            return null;
+        }
+
+        return $this->credentials->find($rawId)?->userId;
+    }
+
     /** @return list<StoredPasskey> */
     public function passkeys(string $userId): array
     {

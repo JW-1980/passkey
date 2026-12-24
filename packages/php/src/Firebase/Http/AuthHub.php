@@ -100,9 +100,12 @@ final class AuthHub
 
         $uid = null;
         try {
-            $limitedRoute = in_array($route, self::LIMITED, true)
-                ? $route
-                : (in_array($request->method, ['PATCH', 'DELETE'], true) && str_starts_with($route, 'passkeys/') ? 'passkeys:'.$request->method : null);
+            $limitedRoute = match (true) {
+                in_array($route, self::LIMITED, true) => $route,
+                $route === 'passkeys' && $request->method === 'GET' => 'passkeys:GET',
+                str_starts_with($route, 'passkeys/') && in_array($request->method, ['PATCH', 'DELETE'], true) => 'passkeys:'.$request->method,
+                default => null,
+            };
             if ($this->limiter !== null && $limitedRoute !== null
                 && ! $this->limiter->attempt('hub:'.$limitedRoute.':'.$request->clientIp, $this->limitPerMinute, 60)) {
                 $this->rejected($request, $route, 'too_many_requests', 429, 'limit per address', null);
@@ -158,6 +161,9 @@ final class AuthHub
                     $body = self::body($request);
                     $identity = $request->header('authorization') === null ? null : $this->identity($request);
                     $uid = $identity?->uid;
+                    if ($identity !== null && ($limited = $this->accountLimited($identity->uid, 'login-options'))) {
+                        return $limited;
+                    }
                     $purpose = self::purpose($body);
                     if ($purpose !== null && $identity === null) {
                         throw PasskeyException::invalidRequest('A purpose needs a signed-in account.');
@@ -166,15 +172,22 @@ final class AuthHub
                     return HubResponse::json($this->passkeys->beginSignIn($identity, $purpose)->toArray());
                 case 'login/verify':
                     $body = self::body($request);
+                    $ceremony = self::string($body, 'ceremony');
+                    $credential = self::object($body, 'credential');
+                    // Also per account, so that attempts on one account cannot spread over addresses.
+                    if ($this->limiter !== null && ($owner = $this->passkeys->accountOfCredential($credential)) !== null
+                        && ($limited = $this->accountLimited($owner, 'login'))) {
+                        return $limited;
+                    }
 
-                    $grant = $this->passkeys->finishSignIn(self::string($body, 'ceremony'), self::object($body, 'credential'));
+                    $grant = $this->passkeys->finishSignIn($ceremony, $credential);
 
                     // `signal` is additive: input for the browser's signalAllAcceptedCredentials.
                     return HubResponse::json($grant->toArray() + ['signal' => $this->passkeys->signals($grant->uid)]);
                 case 'register/options':
                     $identity = $this->identity($request);
                     $uid = $identity->uid;
-                    if ($limited = $this->accountLimited($identity, 'register')) {
+                    if ($limited = $this->accountLimited($identity->uid, 'register')) {
                         return $limited;
                     }
                     [$accountName, $displayName] = self::accountName(self::body($request));
@@ -188,7 +201,7 @@ final class AuthHub
                 case 'register/verify':
                     $identity = $this->identity($request);
                     $uid = $identity->uid;
-                    if ($limited = $this->accountLimited($identity, 'register')) {
+                    if ($limited = $this->accountLimited($identity->uid, 'register')) {
                         return $limited;
                     }
                     $body = self::body($request);
@@ -209,7 +222,7 @@ final class AuthHub
                     }
                     $identity = $this->identity($request);
                     $uid = $identity->uid;
-                    if ($limited = $this->accountLimited($identity, 'handoff')) {
+                    if ($limited = $this->accountLimited($identity->uid, 'handoff')) {
                         return $limited;
                     }
                     $body = self::body($request);
@@ -232,6 +245,10 @@ final class AuthHub
         if ($route === 'passkeys' && $method === 'GET') {
             $identity = $this->identity($request);
             $uid = $identity->uid;
+            // Reads follow every change of the list (signals), so they have the higher limit.
+            if ($limited = $this->accountLimited($identity->uid, 'list', $this->limitPerMinute)) {
+                return $limited;
+            }
 
             $purpose = $request->query['purpose'] ?? null;
             if ($purpose !== null && preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $purpose) !== 1) {
@@ -247,7 +264,7 @@ final class AuthHub
             if ($method === 'PATCH') {
                 $identity = $this->identity($request);
                 $uid = $identity->uid;
-                if ($limited = $this->accountLimited($identity, 'passkeys')) {
+                if ($limited = $this->accountLimited($identity->uid, 'passkeys')) {
                     return $limited;
                 }
                 $passkey = $this->passkeys->rename($identity, $match[1], self::string(self::body($request), 'name'));
@@ -257,7 +274,7 @@ final class AuthHub
             if ($method === 'DELETE') {
                 $identity = $this->identity($request);
                 $uid = $identity->uid;
-                if ($limited = $this->accountLimited($identity, 'passkeys')) {
+                if ($limited = $this->accountLimited($identity->uid, 'passkeys')) {
                     return $limited;
                 }
                 // Optional `proof` for the application's FactorProofVerifier (PK-01).
@@ -274,10 +291,10 @@ final class AuthHub
         return self::unknownRoute();
     }
 
-    /** The per-account limit of the mutating routes, next to the per-IP one: one uid cannot spread over addresses. */
-    private function accountLimited(FirebaseIdentity $identity, string $group): ?HubResponse
+    /** The per-account limit, next to the per-IP one: one uid cannot spread over addresses. */
+    private function accountLimited(string $uid, string $group, ?int $limit = null): ?HubResponse
     {
-        if ($this->limiter === null || $this->limiter->attempt('hub-uid:'.$group.':'.$identity->uid, $this->limitPerAccountPerMinute, 60)) {
+        if ($this->limiter === null || $this->limiter->attempt('hub-uid:'.$group.':'.$uid, $limit ?? $this->limitPerAccountPerMinute, 60)) {
             return null;
         }
 

@@ -203,12 +203,22 @@ final class PasskeyServiceProvider extends ServiceProvider
             $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
         }
 
-        RateLimiter::for('passkey', static function (Request $request): array {
-            $limits = [Limit::perMinute(max(1, (int) config('passkey.rate_limit')))->by('ip:'.$request->ip())];
-            // Mutations of a signed-in account also count per account (X37).
-            $user = $request->isMethodSafe() ? null : $request->user();
+        $server = fn (): PasskeyServer => $this->app->make(PasskeyServer::class);
+        RateLimiter::for('passkey', static function (Request $request) use ($server): array {
+            $perAddress = max(1, (int) config('passkey.rate_limit'));
+            $perAccount = max(1, (int) config('passkey.rate_limit_account'));
+            $limits = [Limit::perMinute($perAddress)->by('ip:'.$request->ip())];
+            // A signed-in account also counts per account (X37, PK-09): reads with the higher limit.
+            $user = $request->user();
             if ($user !== null) {
-                $limits[] = Limit::perMinute(max(1, (int) config('passkey.rate_limit_account')))->by('user:'.$user->getAuthIdentifier());
+                $limits[] = $request->isMethodSafe()
+                    ? Limit::perMinute($perAddress)->by('read:'.$user->getAuthIdentifier())
+                    : Limit::perMinute($perAccount)->by('user:'.$user->getAuthIdentifier());
+            }
+            // A sign-in counts for the account whose passkey answers, from whatever address.
+            $credential = $request->routeIs('passkey.login.verify') ? $request->input('credential') : null;
+            if (is_array($credential) && ($owner = $server()->accountOfCredential($credential)) !== null) {
+                $limits[] = Limit::perMinute($perAccount)->by('login:'.$owner);
             }
 
             return $limits;
