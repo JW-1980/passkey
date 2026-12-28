@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\AdminClient;
+use Jw1980\Passkey\Firebase\FactorProofVerifier;
 use Jw1980\Passkey\Firebase\FirebaseIdentity;
 use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
@@ -125,6 +126,30 @@ class FirebaseModeTest extends TestCase
         self::assertSame('firebase-uid-1', $token['payload']['uid']);
         self::assertSame('passkey', $token['payload']['claims']['login_method']);
         $this->assertGuest();
+    }
+
+    /** The provider hands the hub a limiter beside a factor proof; without it the hub would not even be built. */
+    public function test_a_bound_factor_proof_is_limited_by_the_provider(): void
+    {
+        $this->app->instance(FactorProofVerifier::class, new class implements FactorProofVerifier
+        {
+            public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+            {
+                return false;
+            }
+        });
+        config(['passkey.firebase.first_passkey_after_sign_in' => false, 'passkey.rate_limit_account' => 100]);
+        $statuses = [];
+        for ($i = 0; $i < 6; $i++) {
+            $options = $this->postJson('/passkey/register/options', [], $this->bearer())->assertOk()->json();
+            $statuses[] = $this->postJson('/passkey/register/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => (new SoftPasskey)->register($options['publicKey'], self::ORIGIN),
+                'proof' => ['idToken' => FirebaseKeys::idToken(time(), ['auth_time' => time()]), 'code' => '000000'],
+            ], $this->bearer())->status();
+        }
+
+        self::assertSame([403, 403, 403, 403, 403, 429], $statuses);
     }
 
     public function test_a_notifier_bound_in_the_container_wins_over_the_configured_one(): void

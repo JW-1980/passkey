@@ -60,7 +60,9 @@ export interface FirebasePasskeys<C> {
     /**
      * Removes a passkey. Needs a recent sign-in **and** a fresh second factor: a passkey
      * (`reconfirm()` first), Firebase multi-factor, or `factorProof` for the server's own
-     * `FactorProofVerifier`. Otherwise the hub answers `second_factor_required`.
+     * `FactorProofVerifier`. Otherwise the hub answers `second_factor_required`. With
+     * `newer_second_factor` a Firebase factor added after the account's first passkey has to be
+     * removed before this passkey can go.
      */
     remove(id: string, input?: RemoveInput): Promise<void>;
     /** Sends the user's passkeys and name to the passkey provider (Signal API); call after a rename. */

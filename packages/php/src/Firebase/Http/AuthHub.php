@@ -84,7 +84,7 @@ final class AuthHub
         $cors = [];
         if ($origin !== null) {
             if (! in_array($origin, $this->allowedOrigins, true)) {
-                if ($this->firstOfWindow('origin', $request)) {
+                if ($this->firstOfWindow('origin:'.$request->clientIp)) {
                     $this->rejected($request, $route, 'origin_not_allowed', 403, 'origin not on the list', null);
                 }
 
@@ -110,27 +110,29 @@ final class AuthHub
             };
             if ($this->limiter !== null && $limitedRoute !== null
                 && ! $this->limiter->attempt('hub:'.$limitedRoute.':'.$request->clientIp, $this->limitPerMinute, 60)) {
-                if ($this->firstOfWindow('address', $request)) {
+                if ($this->firstOfWindow('address:'.$limitedRoute.':'.$request->clientIp)) {
                     $this->rejected($request, $route, 'too_many_requests', 429, 'limit per address', null);
                 }
 
                 return HubResponse::json(['error' => ['code' => 'too_many_requests', 'message' => 'Too many attempts. Please wait a minute.']], 429, $cors + ['Retry-After' => '60']);
             }
             $response = $this->route($request, $route, $uid);
-            if ($response->status === 429 && $this->firstOfWindow('account', $request)) {
+            if ($response->status === 429 && $this->firstOfWindow('account:'.$uid.':'.self::named($route))) {
                 $this->rejected($request, $route, 'too_many_requests', 429, 'limit per account', $uid);
             }
         } catch (PasskeyException $refusal) {
             $this->rejected($request, $route, $refusal->errorCode, $refusal->httpStatus, HubRejection::reason($refusal), $uid);
             $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus);
         } catch (FirebaseException $refusal) {
-            $this->rejected($request, $route, $refusal->errorCode, $refusal->httpStatus, HubRejection::reason($refusal), $uid);
+            if ($refusal->httpStatus !== 429 || $this->firstOfWindow('account:'.$uid.':'.self::named($route))) {
+                $this->rejected($request, $route, $refusal->errorCode, $refusal->httpStatus, HubRejection::reason($refusal), $uid);
+            }
             if ($refusal->errorCode === FirebaseException::CONFIGURATION) {
                 error_log('passkey hub: configuration error: '.$refusal->getMessage());
             }
             $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus, match ($refusal->httpStatus) {
                 401 => ['WWW-Authenticate' => 'Bearer'],
-                429 => ['Retry-After' => '900'],
+                429 => ['Retry-After' => (string) ($refusal->retryAfter ?? 900)],
                 default => [],
             });
         } catch (Throwable $failure) {
@@ -144,16 +146,18 @@ final class AuthHub
 
     /**
      * The refusals a stranger can repeat for free (another origin, a used-up limit) are reported
-     * once a minute per address, so that they cannot flood the security log. Without a limiter
-     * there is nothing to remember it in: every one is reported, and the application combines them.
+     * once a minute, so that they cannot flood the security log: another origin per address, the
+     * limit per address also per route, and a limit of an account per account and route (so that
+     * one account's refusals never hide another's). Without a limiter there is nothing to remember
+     * it in: every one is reported, and the application combines them.
      */
-    private function firstOfWindow(string $kind, HubRequest $request): bool
+    private function firstOfWindow(string $what): bool
     {
         if ($this->onRejected === null || $this->limiter === null) {
             return true;
         }
         try {
-            return $this->limiter->attempt('hub-report:'.$kind.':'.$request->clientIp, 1, 60);
+            return $this->limiter->attempt('hub-report:'.$what, 1, 60);
         } catch (Throwable $failure) {
             // Better reported twice than lost.
             error_log('passkey hub: the rate limiter failed: '.$failure::class);
@@ -168,12 +172,18 @@ final class AuthHub
         if ($this->onRejected === null) {
             return;
         }
-        $route = str_starts_with($route, 'passkeys/') ? 'passkeys/{id}' : substr($route, 0, 64);
+        $route = self::named($route);
         try {
             ($this->onRejected)(new HubRejection($route, substr($request->method, 0, 8), $code, $status, $reason, $uid, $request->clientIp));
         } catch (Throwable $failure) {
             error_log('passkey hub: the rejection callback failed: '.$failure::class);
         }
+    }
+
+    /** The route without the passkey's ID, and never longer than a log line needs. */
+    private static function named(string $route): string
+    {
+        return str_starts_with($route, 'passkeys/') ? 'passkeys/{id}' : substr($route, 0, 64);
     }
 
     /** @param-out string|null $uid  the verified account, once there is one */

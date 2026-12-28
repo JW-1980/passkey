@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Jw1980\Passkey\Ceremony;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
 use Jw1980\Passkey\Firebase\Http\RateLimiter;
+use Jw1980\Passkey\Firebase\Http\RetryAfterRateLimiter;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
@@ -273,7 +274,7 @@ final class FirebasePasskeys
             }
             if ($proven !== 'password-automatic') {
                 $this->requireFactorForFirstPasskey($identity, $proven, $proof);
-            } elseif (! $this->automaticWithoutProof && $identity->secondFactor === null
+            } elseif (! $this->automaticWithoutProof && ($identity->secondFactor === null || $this->factorProof !== null)
                 && ! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
                 throw PasskeyException::automaticRegistrationRefused();
             }
@@ -523,7 +524,10 @@ final class FirebasePasskeys
 
             return;
         }
-        if ($this->firstPasskeyAfterSignIn || $identity->isMultiFactor() || $proven === 'reauthentication-mfa') {
+        // With a verifier its proof alone counts: anyone with the password can enrol a Firebase
+        // factor on an account without a passkey.
+        if ($this->factorProof === null
+            && ($this->firstPasskeyAfterSignIn || $identity->isMultiFactor() || $proven === 'reauthentication-mfa')) {
             return;
         }
         if (! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
@@ -537,14 +541,19 @@ final class FirebasePasskeys
      */
     private function factorAccepted(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
     {
-        if ($this->factorProof === null) {
+        // Nothing to check: not counted as a guess. At the registration the hub's own fields are not
+        // the application's proof.
+        $own = $action === FactorProofVerifier::REGISTER
+            ? array_diff_key($proof, ['idToken' => true, 'ceremony' => true, 'credential' => true])
+            : $proof;
+        if ($this->factorProof === null || $own === []) {
             return false;
         }
         // Only a signed-in caller of this account gets here, and a passkey never does: a stranger
         // cannot use up the count, and the holder's passkey does not depend on it.
         foreach (self::FACTOR_ATTEMPTS as $window => $limit) {
             if ($this->factorLimiter?->attempt("factor-proof:{$window}:{$identity->uid}", $limit, $window) === false) {
-                throw FirebaseException::tooManyRequests();
+                throw FirebaseException::tooManyRequests($this->factorRetryAfter($identity->uid, $window));
             }
         }
         try {
@@ -554,6 +563,20 @@ final class FirebasePasskeys
         } catch (Throwable $failure) {
             throw FirebaseException::unavailable('factor proof', $failure);
         }
+    }
+
+    /** The wait until both counters are open again; without a limiter that knows, the refused window. */
+    private function factorRetryAfter(string $uid, int $refused): int
+    {
+        if (! $this->factorLimiter instanceof RetryAfterRateLimiter) {
+            return $refused;
+        }
+        $wait = 1;
+        foreach (self::FACTOR_ATTEMPTS as $window => $limit) {
+            $wait = max($wait, $this->factorLimiter->retryAfter("factor-proof:{$window}:{$uid}", $limit, $window));
+        }
+
+        return $wait;
     }
 
     private function notifyRemoved(string $uid, string $id): void
