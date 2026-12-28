@@ -14,6 +14,10 @@ use Symfony\Component\Clock\NativeClock;
  * `aud` = `<project>`, `exp` in the future, `iat` and `auth_time` in the past, `sub` 1–128
  * characters. A clock skew of 60 seconds is allowed.
  *
+ * A token of an Identity Platform tenant (`firebase.tenant`) is refused unless the verifier is
+ * made for that tenant, and then every token must be of it (PK-11): a project's tenants are
+ * separate user pools behind one `aud`.
+ *
  * Revocation is not checked here (it needs a call to Google); see {@see AdminClient::validSince()}.
  */
 final class IdTokenVerifier
@@ -26,17 +30,21 @@ final class IdTokenVerifier
         private readonly string $projectId,
         private readonly ?KeySource $keys,
         ?ClockInterface $clock,
+        private readonly ?string $tenantId,
     ) {
+        if ($tenantId === '') {
+            throw new InvalidArgumentException('A tenant ID is a non-empty text, or null for no tenant.');
+        }
         $this->clock = $clock ?? new NativeClock;
     }
 
-    public static function forProject(string $projectId, KeySource $keys = new GoogleKeySource, ?ClockInterface $clock = null): self
+    public static function forProject(string $projectId, KeySource $keys = new GoogleKeySource, ?ClockInterface $clock = null, ?string $tenantId = null): self
     {
         if (! ProjectId::isValid($projectId)) {
             throw new InvalidArgumentException('Not a valid Firebase project ID.');
         }
 
-        return new self($projectId, $keys, $clock);
+        return new self($projectId, $keys, $clock, $tenantId);
     }
 
     /**
@@ -44,18 +52,24 @@ final class IdTokenVerifier
      * projects: such a project cannot exist outside the emulator, so a production configuration can
      * never accept unsigned tokens by mistake.
      */
-    public static function forEmulator(string $projectId, ?ClockInterface $clock = null): self
+    public static function forEmulator(string $projectId, ?ClockInterface $clock = null, ?string $tenantId = null): self
     {
         if (! ProjectId::isDemo($projectId)) {
             throw new InvalidArgumentException('The emulator verifier is only allowed for a "demo-" project.');
         }
 
-        return new self($projectId, null, $clock);
+        return new self($projectId, null, $clock, $tenantId);
     }
 
     public function projectId(): string
     {
         return $this->projectId;
+    }
+
+    /** The one tenant whose tokens are accepted; null: only tokens without a tenant. */
+    public function tenantId(): ?string
+    {
+        return $this->tenantId;
     }
 
     /** @throws FirebaseException `unauthenticated` for every refusal, `unavailable` without keys */
@@ -116,6 +130,9 @@ final class IdTokenVerifier
         $provider = $firebase['sign_in_provider'] ?? null;
         if (! is_string($provider) || $provider === '') {
             throw FirebaseException::invalidToken('no sign_in_provider');
+        }
+        if (($firebase['tenant'] ?? null) !== $this->tenantId) {
+            throw FirebaseException::invalidToken('wrong tenant');
         }
         $secondFactor = $firebase['sign_in_second_factor'] ?? null;
 

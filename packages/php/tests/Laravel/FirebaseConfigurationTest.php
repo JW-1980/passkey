@@ -53,6 +53,8 @@ final class FirebaseConfigurationTest extends TestCase
         $app['config']->set('passkey.firebase.project_id', FirebaseKeys::PROJECT);
         $app['config']->set('passkey.firebase.credentials', $this->credentials);
         $app['config']->set('passkey.firebase.check_user_exists', false);
+        // These tests look at the prompt of a first passkey after a password sign-in (PK-01 closes that by default).
+        $app['config']->set('passkey.firebase.first_passkey_after_sign_in', true);
         $app['config']->set('passkey.relying_party.id', 'app.example');
         $app['config']->set('passkey.relying_party.origins', [self::ORIGIN]);
         $app->singleton(IdTokenVerifier::class, static fn () => IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys));

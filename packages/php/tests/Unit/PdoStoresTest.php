@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\Storage\PdoChallengeStore;
 use Jw1980\Passkey\Storage\PdoCredentialStore;
+use Jw1980\Passkey\Storage\PdoRateLimiter;
 use Jw1980\Passkey\Storage\Schema;
 use Jw1980\Passkey\StoredPasskey;
 use Jw1980\Passkey\Tests\Support\Fixture;
@@ -244,5 +245,33 @@ final class PdoStoresTest extends TestCase
 
         $this->expectException(InvalidArgumentException::class);
         Schema::upgrade(new PDO('sqlite::memory:'), 'sqlite', 'no_such_table');
+    }
+
+    /** A clean-up started by a window of a minute leaves a window of a day alone (the factor counter). */
+    public function test_a_daily_rate_limit_window_survives_the_clean_up_of_short_windows(): void
+    {
+        foreach (PdoRateLimiter::statements('sqlite') as $statement) {
+            $this->fixture->pdo->exec($statement);
+        }
+        $limiter = new PdoRateLimiter($this->fixture->pdo, clock: $this->fixture->clock);
+        self::assertTrue($limiter->attempt('daily', 1, 86400));
+        $this->fixture->clock->sleep(7200);
+        // The clean-up runs on about one new window in fifty.
+        for ($i = 0; $i < 1000; $i++) {
+            $limiter->attempt('minute-'.$i, 1, 60);
+        }
+
+        self::assertFalse($limiter->attempt('daily', 1, 86400));
+        // Short windows do not pile up for days: gone an hour after they ended.
+        $count = fn (): int => (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_rate_limits')->fetchColumn();
+        self::assertSame(1001, $count());
+        $this->fixture->clock->sleep(3700);
+        for ($i = 0; $i < 1000; $i++) {
+            $limiter->attempt('later-'.$i, 1, 60);
+        }
+        // The daily one, the later ones, and no minute window of before.
+        self::assertSame(1001, $count());
+        self::assertSame(86400 - $this->fixture->clock->now()->getTimestamp() % 86400, $limiter->retryAfter('daily', 1, 86400));
+        self::assertSame(0, $limiter->retryAfter('daily', 2, 86400));
     }
 }

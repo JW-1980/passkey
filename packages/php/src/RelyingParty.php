@@ -21,6 +21,10 @@ use InvalidArgumentException;
  * *other* domains that may use the same passkeys, for example the sites of other products that sign
  * in through one central relying party. The browser allows that only when
  * `https://<id>/.well-known/webauthn` lists them; serve {@see WellKnown::relatedOrigins()} there.
+ *
+ * **Embedding.** A response made inside a cross-origin frame (`crossOrigin: true`) is refused, so
+ * a ceremony inside someone else's page is noticed. Name the `https://` origins of the pages that
+ * may embed yours in `$embeddingOrigins` to allow it (PK-07).
  */
 final class RelyingParty
 {
@@ -30,15 +34,20 @@ final class RelyingParty
     /** @var list<string> */
     public readonly array $relatedOrigins;
 
+    /** @var list<string> */
+    public readonly array $embeddingOrigins;
+
     /**
      * @param  list<string>  $origins
      * @param  list<string>  $relatedOrigins  `https://host[:port]` on other domains.
+     * @param  list<string>  $embeddingOrigins  `https://host[:port]` of pages that may show the ceremony in a frame.
      */
     public function __construct(
         public readonly string $id,
         public readonly string $name,
         array $origins,
         array $relatedOrigins = [],
+        array $embeddingOrigins = [],
     ) {
         if (! self::isDomain($id)) {
             throw new InvalidArgumentException('The relying-party ID must be a lowercase domain name, not an address or a URL.');
@@ -59,6 +68,10 @@ final class RelyingParty
             $related[] = self::normalizeRelated($origin);
         }
         $this->relatedOrigins = array_values(array_diff(array_unique($related), $this->origins));
+        $this->embeddingOrigins = array_values(array_unique(array_map(
+            static fn (string $origin): string => self::normalizeRelated($origin, 'embedding'),
+            $embeddingOrigins,
+        )));
     }
 
     /**
@@ -71,14 +84,14 @@ final class RelyingParty
         return array_values(array_merge($this->origins, $this->relatedOrigins));
     }
 
-    private static function normalizeRelated(string $origin): string
+    private static function normalizeRelated(string $origin, string $kind = 'related'): string
     {
         $parts = parse_url(trim($origin));
         $host = is_array($parts) ? strtolower($parts['host'] ?? '') : '';
         if (! is_array($parts) || strtolower($parts['scheme'] ?? '') !== 'https' || ! self::isDomain($host)
             || ($parts['path'] ?? '') !== '' && ($parts['path'] ?? '') !== '/'
             || isset($parts['query']) || isset($parts['fragment']) || isset($parts['user']) || isset($parts['pass'])) {
-            throw new InvalidArgumentException("The related origin '{$origin}' must be https://host[:port] without a path.");
+            throw new InvalidArgumentException("The {$kind} origin '{$origin}' must be https://host[:port] without a path.");
         }
         $port = isset($parts['port']) && $parts['port'] !== 443 ? ':'.$parts['port'] : '';
 

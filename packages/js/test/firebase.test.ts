@@ -217,6 +217,24 @@ describe('exchangeIdToken', () => {
     expect(calls[0]?.headers.Authorization).toBe('Bearer tok');
   });
 
+  it('never sends the ID token over plain http, and follows no redirect', async () => {
+    const user = { uid: 'u', getIdToken: async () => 'tok' };
+    const { fetch, calls } = fakeFetch([json({ ok: true }), json({ ok: true })]);
+    for (const url of ['http://app.example/session', 'ftp://app.example/session']) {
+      await expect(exchangeIdToken(url, user, { fetch })).rejects.toThrow('only sent over https');
+    }
+    expect(calls).toHaveLength(0);
+    let redirect: RequestRedirect | undefined;
+    const spy: typeof globalThis.fetch = (input, init) => {
+      redirect = init?.redirect;
+      return fetch(input, init);
+    };
+    await exchangeIdToken('https://app.example/session', user, { fetch: spy });
+    await exchangeIdToken('http://localhost:8080/session', user, { fetch: spy });
+    expect(redirect).toBe('error');
+    expect(calls).toHaveLength(2);
+  });
+
   it('turns a refusal into a PasskeyError with the server code', async () => {
     const { fetch } = fakeFetch([json({ error: { code: 'mfa_required', message: 'Use a passkey' } }, 403)]);
     await expect(exchangeIdToken('/session', { uid: 'u', getIdToken: async () => 'tok' }, { fetch })).rejects.toMatchObject({

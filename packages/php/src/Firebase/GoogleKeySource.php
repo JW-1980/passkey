@@ -12,7 +12,9 @@ use Symfony\Component\Clock\NativeClock;
  * longer than 24 hours). Across all processes that share the {@see KeyCache}, at most one fetch per
  * minute happens (also for unknown key IDs, after the cache expired, and while Google fails), so a
  * client sending made-up key IDs cannot make the server hammer Google. Within that minute the last
- * keys keep being used.
+ * keys keep being used, but never longer than an hour after they expired (PK-05): a key Google
+ * has withdrawn must not stay accepted for as long as the fetch keeps failing. After that hour the
+ * answer is `unavailable`.
  */
 final class GoogleKeySource implements KeySource
 {
@@ -23,6 +25,9 @@ final class GoogleKeySource implements KeySource
     private const DEFAULT_CACHE = 3600;
 
     private const REFETCH_INTERVAL = 60;
+
+    /** How long after their expiry the last keys may still be used while fetching fails. */
+    private const MAX_STALE = 3600;
 
     private readonly ClockInterface $clock;
 
@@ -45,7 +50,7 @@ final class GoogleKeySource implements KeySource
                 return $cached['keys'][$kid];
             }
             if ($now - $cached['fetchedAt'] < self::REFETCH_INTERVAL) {
-                if ($cached['keys'] === []) {
+                if ($cached['keys'] === [] || $now >= $cached['expiresAt'] + self::MAX_STALE) {
                     throw FirebaseException::unavailable('Google public keys, recent fetch failed');
                 }
 

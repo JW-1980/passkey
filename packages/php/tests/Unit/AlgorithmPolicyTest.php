@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Unit;
 
 use Cose\Algorithm\Signature\MLDSA\MLDSA65;
+use Cose\Algorithm\Signature\Signature;
+use Cose\Key\RsaKey;
 use InvalidArgumentException;
 use Jw1980\Passkey\AlgorithmPolicy;
 use Jw1980\Passkey\Base64Url;
@@ -65,6 +67,31 @@ final class AlgorithmPolicyTest extends TestCase
             $result = $this->fixture->server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN));
             self::assertSame($user, $result->userId);
             self::assertSame($device->algorithm, $result->passkey->algorithm);
+        }
+    }
+
+    /** PK-06: an RSA passkey under 2048 bits is never stored. */
+    public function test_a_1024_bit_rsa_passkey_is_refused_at_registration(): void
+    {
+        $this->refused(PasskeyException::INVALID_REGISTRATION, fn () => $this->fixture->enroll('user-1', device: new SoftPasskey(algorithm: -257, rsaBits: 1024)));
+        self::assertSame([], $this->fixture->server->passkeys('user-1'));
+        // One bit short of the minimum is refused too.
+        $this->refused(PasskeyException::INVALID_REGISTRATION, fn () => $this->fixture->enroll('user-1', device: new SoftPasskey(algorithm: -257, rsaBits: 2047)));
+    }
+
+    /** A weak key stored by an earlier version no longer verifies: the verifier itself refuses it. */
+    public function test_the_verifier_refuses_a_signature_of_a_1024_bit_rsa_key(): void
+    {
+        $verifier = (new AlgorithmPolicy)->manager()->get(-257);
+        self::assertInstanceOf(Signature::class, $verifier);
+        foreach ([1024 => false, 2048 => true] as $bits => $accepted) {
+            $private = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => $bits]);
+            self::assertNotFalse($private);
+            openssl_sign('data', $signature, $private, OPENSSL_ALGO_SHA256);
+            $details = openssl_pkey_get_details($private);
+            self::assertIsArray($details);
+            $key = RsaKey::create([1 => 3, -1 => $details['rsa']['n'], -2 => $details['rsa']['e']]);
+            self::assertSame($accepted, $verifier->verify('data', $key, $signature), "{$bits} bits");
         }
     }
 
@@ -208,6 +235,25 @@ final class AlgorithmPolicyTest extends TestCase
         $policy = new AlgorithmPolicy([$identifier, -7, -257]);
         self::assertSame([$identifier, -7, -257], $policy->identifiers());
         self::assertTrue($policy->manager()->has($identifier));
+    }
+
+    /** PK-10: every parameter set of the opt-in list works end to end, and fits the stored columns. */
+    #[DataProvider('mldsa')]
+    public function test_each_ml_dsa_parameter_set_registers_and_signs_in_where_the_runtime_supports_it(int $identifier): void
+    {
+        if (! AlgorithmPolicy::isSupported($identifier)) {
+            self::markTestSkipped('ML-DSA needs web-auth/cose-lib 4.9+, PHP 8.4+ and OpenSSL 3.5+.');
+        }
+        $server = $this->server([$identifier, -7]);
+        $device = $this->fixture->enroll(device: new SoftPasskey(algorithm: $identifier), server: $server);
+        $stored = $this->fixture->credentials->find($device->credentialId);
+        self::assertNotNull($stored);
+        self::assertSame($identifier, $stored->algorithm);
+        // MySQL's TEXT column holds 65535 bytes; the largest key stays far below it.
+        self::assertLessThan(65535, strlen(base64_encode($stored->publicKey)));
+
+        $ceremony = $server->beginAuthentication();
+        self::assertSame('user-1', $server->finishAuthentication($ceremony->id, $device->assert($ceremony->publicKey, Fixture::ORIGIN))->userId);
     }
 
     public function test_an_ml_dsa_65_passkey_registers_and_signs_in_where_the_runtime_supports_it(): void

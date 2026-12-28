@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Jw1980\Passkey\Tests\Laravel;
 
 use Closure;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Jw1980\Passkey\Laravel\PasskeyServiceProvider;
+use Jw1980\Passkey\Laravel\SessionLogin;
 use Jw1980\Passkey\Tests\Support\SoftPasskey;
 use Jw1980\Passkey\Tests\Support\TestUser;
 use Orchestra\Testbench\TestCase as Testbench;
@@ -85,6 +87,17 @@ abstract class TestCase extends Testbench
         ]))->assertCreated();
 
         return $device;
+    }
+
+    /**
+     * Signed in **and** just confirmed, as after a passkey sign-in: what the tests of everything else
+     * need since PK-04. The step-up itself is tested with `be()`, which leaves no confirmation.
+     */
+    public function actingAs(Authenticatable $user, $guard = null)
+    {
+        parent::actingAs($user, $guard);
+
+        return $this->withSession([SessionLogin::CONFIRMED_AT => time(), SessionLogin::CONFIRMED_BY => (string) $user->getAuthIdentifier()]);
     }
 
     /** What `$action` writes to PHP's error log. */

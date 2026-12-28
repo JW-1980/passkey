@@ -28,6 +28,12 @@ final class FirebaseException extends RuntimeException
     /** The account already has a second factor, and this sign-in did not use one (NIST SP 800-63B-4). */
     public const SECOND_FACTOR_REQUIRED = 'second_factor_required';
 
+    /** A second factor newer than the account's first passkey has to be removed first. */
+    public const NEWER_SECOND_FACTOR = 'newer_second_factor';
+
+    /** Too many guesses at the application's own second factor for this account. */
+    public const TOO_MANY_REQUESTS = 'too_many_requests';
+
     /** The account's e-mail address is not verified, so a passkey cannot be added to it yet. */
     public const EMAIL_NOT_VERIFIED = 'email_not_verified';
 
@@ -39,6 +45,8 @@ final class FirebaseException extends RuntimeException
         public readonly int $httpStatus,
         string $message,
         ?Throwable $previous = null,
+        /** Seconds to wait, for `too_many_requests`. */
+        public readonly ?int $retryAfter = null,
     ) {
         parent::__construct($message, 0, $previous);
     }
@@ -60,6 +68,17 @@ final class FirebaseException extends RuntimeException
     public static function secondFactorRequired(): self
     {
         return new self(self::SECOND_FACTOR_REQUIRED, 403, 'Please sign in with your second factor first.');
+    }
+
+    /** Removing this passkey would let a second factor count that was added after it (PK-01). */
+    public static function newerSecondFactor(): self
+    {
+        return new self(self::NEWER_SECOND_FACTOR, 403, 'A second factor was added to this account after its first passkey. Remove that factor first, then remove this passkey.');
+    }
+
+    public static function tooManyRequests(?int $retryAfter = null): self
+    {
+        return new self(self::TOO_MANY_REQUESTS, 429, 'Too many attempts. Please try again later.', null, $retryAfter);
     }
 
     public static function emailNotVerified(): self

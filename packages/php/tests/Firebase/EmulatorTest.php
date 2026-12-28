@@ -37,7 +37,7 @@ final class EmulatorTest extends TestCase
     /** @return array<string, mixed> */
     private function post(string $path, array $body): array
     {
-        $response = (new CurlHttpClient)->request('POST', 'http://'.$this->host.'/'.$path, ['Content-Type' => 'application/json'], (string) json_encode($body));
+        $response = (new CurlHttpClient(allowHttp: true))->request('POST', 'http://'.$this->host.'/'.$path, ['Content-Type' => 'application/json'], (string) json_encode($body));
         $data = json_decode($response->body, true);
         self::assertSame(200, $response->status, $response->body);
         self::assertIsArray($data);

@@ -9,6 +9,7 @@ export type {
   PasskeyClient,
   PasskeyClientOptions,
   ReconfirmInput,
+  RemoveInput,
   RegisterInput,
 } from './client.js';
 export { handoffConfirmationCode } from './handoff-code.js';

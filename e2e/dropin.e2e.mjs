@@ -240,6 +240,8 @@ test('the same authenticator cannot hold a second passkey, and the page gets the
   const { context, page, problems } = await visitor('/');
   await createAccount(page, 'Grace');
   assert.equal(await addPasskey(page), 'Passkey added.');
+  // Adding beside a passkey needs a passkey confirmation first (PK-04).
+  await page.evaluate(() => window.Passkey.signIn());
 
   const refusal = await page.evaluate(() =>
     window.Passkey.register().then(
@@ -257,6 +259,18 @@ test('a passkey removed through the page is also dropped by the authenticator (S
   const { context, page, cdp, authenticatorId, problems } = await visitor('/');
   await createAccount(page, 'Linus');
   assert.equal(await addPasskey(page), 'Passkey added.');
+  // The sign-up alone does not remove a passkey (PK-04).
+  const unconfirmed = await page.evaluate(async () => {
+    const [passkey] = await window.Passkey.list();
+    return window.Passkey.remove(passkey.id).then(
+      () => 'removed',
+      (error) => error.serverCode,
+    );
+  });
+  assert.equal(unconfirmed, 'reauthentication_required');
+  // The refused request is logged by Chromium as a failed resource; anything else stays a problem.
+  problems.splice(0, problems.length, ...problems.filter((problem) => !problem.includes('status of 403')));
+  await page.evaluate(() => window.Passkey.signIn());
   const removed = await page.evaluate(async () => {
     const [passkey] = await window.Passkey.list();
     const renamed = await window.Passkey.rename(passkey.id, 'Old laptop');
@@ -276,6 +290,7 @@ test('a passkey removed at the server no longer signs in, and the page gets the 
   await createAccount(page, 'Linus');
   assert.equal(await addPasskey(page), 'Passkey added.');
   // Removed behind the page's back (another device, support): no signal reaches this authenticator.
+  await page.evaluate(() => window.Passkey.signIn());
   const id = await page.evaluate(async () => {
     const [passkey] = await window.Passkey.list();
     const token = decodeURIComponent(/(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)[1]);
@@ -306,6 +321,7 @@ test('a refused sign-in names the passkey and says the server does not know it',
   const { context, page, problems } = await visitor('/');
   await createAccount(page, 'Ada');
   assert.equal(await addPasskey(page), 'Passkey added.');
+  await page.evaluate(() => window.Passkey.signIn());
   const id = await page.evaluate(async () => {
     const [passkey] = await window.Passkey.list();
     const token = decodeURIComponent(/(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)[1]);

@@ -7,6 +7,7 @@ namespace Jw1980\Passkey\Laravel;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\JsonResponse;
@@ -24,11 +25,13 @@ use Jw1980\Passkey\Firebase\AccountNames;
 use Jw1980\Passkey\Firebase\AdminClient;
 use Jw1980\Passkey\Firebase\ApiKeyUserCheck;
 use Jw1980\Passkey\Firebase\CustomTokenIssuer;
+use Jw1980\Passkey\Firebase\FactorProofVerifier;
 use Jw1980\Passkey\Firebase\FileKeyCache;
 use Jw1980\Passkey\Firebase\FirebaseException;
 use Jw1980\Passkey\Firebase\FirebasePasskeys;
 use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\Http\AuthHub;
+use Jw1980\Passkey\Firebase\Http\HubRejection;
 use Jw1980\Passkey\Firebase\IdTokenVerifier;
 use Jw1980\Passkey\Firebase\ProjectId;
 use Jw1980\Passkey\Firebase\ResolvesAccountName;
@@ -37,6 +40,7 @@ use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\Laravel\Contracts\CompletesHandoff;
 use Jw1980\Passkey\Laravel\Contracts\CompletesLogin;
 use Jw1980\Passkey\Laravel\Contracts\ResolvesPasskeyUser;
+use Jw1980\Passkey\Laravel\Events\PasskeyHubRejected;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
@@ -87,6 +91,7 @@ final class PasskeyServiceProvider extends ServiceProvider
                 (string) ($config['name'] ?? self::config($app)->get('app.name')),
                 $origins,
                 array_values(array_map('strval', (array) ($config['related_origins'] ?? []))),
+                array_values(array_map('strval', (array) ($config['embedding_origins'] ?? []))),
             );
         });
 
@@ -140,9 +145,12 @@ final class PasskeyServiceProvider extends ServiceProvider
         'passkey.registration.notifier_failure_blocks' => true,
         'passkey.registration.automatic' => false,
         'passkey.handoff.enabled' => false,
+        'passkey.step_up.enabled' => true,
         'passkey.firebase.enabled' => false,
         'passkey.firebase.account_name.email' => true,
         'passkey.firebase.account_name.from_request' => false,
+        'passkey.firebase.first_passkey_after_sign_in' => false,
+        'passkey.firebase.automatic_without_proof' => false,
     ];
 
     /**
@@ -196,12 +204,18 @@ final class PasskeyServiceProvider extends ServiceProvider
         }
 
         RateLimiter::for('passkey', static function (Request $request): array {
-            $limits = [Limit::perMinute(max(1, (int) config('passkey.rate_limit')))->by('ip:'.$request->ip())];
-            // Mutations of a signed-in account also count per account (X37).
-            $user = $request->isMethodSafe() ? null : $request->user();
+            $perAddress = max(1, (int) config('passkey.rate_limit'));
+            $perAccount = max(1, (int) config('passkey.rate_limit_account'));
+            $limits = [Limit::perMinute($perAddress)->by('ip:'.$request->ip())];
+            // A signed-in account also counts per account (X37, PK-09): reads with the higher limit.
+            $user = $request->user();
             if ($user !== null) {
-                $limits[] = Limit::perMinute(max(1, (int) config('passkey.rate_limit_account')))->by('user:'.$user->getAuthIdentifier());
+                $limits[] = $request->isMethodSafe()
+                    ? Limit::perMinute($perAddress)->by('read:'.$user->getAuthIdentifier())
+                    : Limit::perMinute($perAccount)->by('user:'.$user->getAuthIdentifier());
             }
+            // No count per passkey owner for a sign-in that is not verified yet: anyone who knows a
+            // credential ID could lock the holder out, and the 429 would tell it exists (PK-09).
 
             return $limits;
         });
@@ -246,14 +260,16 @@ final class PasskeyServiceProvider extends ServiceProvider
 
         $this->app->singleton(IdTokenVerifier::class, static function (Application $app) use ($emulator): IdTokenVerifier {
             $project = self::projectId($app);
+            $tenant = self::config($app)->get('passkey.firebase.tenant_id');
+            $tenant = is_string($tenant) && $tenant !== '' ? $tenant : null;
             if ($emulator($app) !== null) {
-                return IdTokenVerifier::forEmulator($project);
+                return IdTokenVerifier::forEmulator($project, tenantId: $tenant);
             }
             $cache = self::config($app)->get('passkey.firebase.key_cache');
 
             return IdTokenVerifier::forProject($project, new GoogleKeySource(
                 cache: is_string($cache) && $cache !== '' ? new FileKeyCache($cache) : new LaravelKeyCache($app->make(\Illuminate\Contracts\Cache\Repository::class)),
-            ));
+            ), tenantId: $tenant);
         });
 
         $this->app->singleton(ServiceAccount::class, static function (Application $app) use ($emulator): ServiceAccount {
@@ -306,6 +322,11 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(AccountNames::class),
             notifierFailureBlocksRegistration: self::config($app)->get('passkey.firebase.notifier_failure_blocks_registration') !== false,
             apiKeyCheck: is_string($webKey = self::config($app)->get('passkey.firebase.web_api_key')) && $webKey !== '' ? new ApiKeyUserCheck($webKey) : null,
+            factorProof: self::factorProof($app),
+            firstPasskeyAfterSignIn: self::config($app)->get('passkey.firebase.first_passkey_after_sign_in') === true,
+            automaticRegistration: self::config($app)->get('passkey.registration.automatic') === true,
+            automaticWithoutProof: self::config($app)->get('passkey.firebase.automatic_without_proof') === true,
+            factorLimiter: self::rateLimiter($app),
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
@@ -331,10 +352,13 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(FirebasePasskeys::class),
             '/'.trim((string) self::config($app)->get('passkey.routes.prefix'), '/'),
             array_values(array_map('strval', (array) self::config($app)->get('passkey.firebase.cors_origins'))),
-            new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
+            self::rateLimiter($app),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
             limitPerAccountPerMinute: max(1, (int) self::config($app)->get('passkey.rate_limit_account')),
+            onRejected: static function (HubRejection $rejection) use ($app): void {
+                $app->make(Dispatcher::class)->dispatch(new PasskeyHubRejected($rejection));
+            },
         ));
     }
 
@@ -359,6 +383,28 @@ final class PasskeyServiceProvider extends ServiceProvider
         }
 
         return $notifier;
+    }
+
+    /**
+     * A `FactorProofVerifier` bound in the container wins; otherwise the class in
+     * `passkey.firebase.factor_proof` (default none: only a passkey or Firebase multi-factor counts).
+     */
+    private static function factorProof(Application $app): ?FactorProofVerifier
+    {
+        if ($app->bound(FactorProofVerifier::class)) {
+            $verifier = $app->make(FactorProofVerifier::class);
+        } else {
+            $class = self::config($app)->get('passkey.firebase.factor_proof');
+            if ($class === null || $class === '') {
+                return null;
+            }
+            $verifier = is_string($class) ? $app->make($class) : null;
+        }
+        if (! $verifier instanceof FactorProofVerifier) {
+            throw FirebaseException::configuration('passkey.firebase.factor_proof must name a class implementing '.FactorProofVerifier::class.'.');
+        }
+
+        return $verifier;
     }
 
     private static function projectId(Application $app): string
@@ -445,5 +491,16 @@ final class PasskeyServiceProvider extends ServiceProvider
         }
 
         return hash_hmac('sha256', 'passkey-user-handle-secret', $key);
+    }
+
+    /** On the same cache store as Laravel's own limiter, for the lock the file store needs. */
+    private static function rateLimiter(Application $app): LaravelRateLimiter
+    {
+        $config = $app->make('config');
+
+        return new LaravelRateLimiter(
+            $app->make(\Illuminate\Cache\RateLimiter::class),
+            $app->make('cache')->store($config->get('cache.limiter')),
+        );
     }
 }

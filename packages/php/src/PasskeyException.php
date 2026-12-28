@@ -39,6 +39,9 @@ final class PasskeyException extends RuntimeException
     /** No name for the passkey prompt is available and the e-mail address may not be used. */
     public const ACCOUNT_NAME_REQUIRED = 'account_name_required';
 
+    /** The action needs a fresh confirmation of who the person is. */
+    public const REAUTHENTICATION_REQUIRED = 'reauthentication_required';
+
     /** Something the request depends on failed; nothing was done. */
     public const UNAVAILABLE = 'unavailable';
 
@@ -120,6 +123,11 @@ final class PasskeyException extends RuntimeException
     }
 
     /** The same answer as the Firebase hub's. It carries no cause: the caller logs what is safe to log. */
+    public static function reauthenticationRequired(): self
+    {
+        return new self(self::REAUTHENTICATION_REQUIRED, 403, 'Please confirm it is you by signing in again.');
+    }
+
     public static function unavailable(string $what): self
     {
         return new self(self::UNAVAILABLE, 503, "The sign-in service is not reachable ({$what}). Please try again.");

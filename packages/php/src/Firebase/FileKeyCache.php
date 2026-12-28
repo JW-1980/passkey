@@ -43,11 +43,23 @@ final class FileKeyCache implements KeyCache
     {
         $temporary = $this->path.'.'.bin2hex(random_bytes(6)).'.tmp';
         $json = json_encode(['keys' => $keys, 'expiresAt' => $expiresAt, 'fetchedAt' => $fetchedAt], JSON_THROW_ON_ERROR);
-        if (@file_put_contents($temporary, $json) !== false) {
-            @chmod($temporary, 0600);
-            if (! @rename($temporary, $this->path)) {
-                error_log('passkey: the Firebase key cache could not be written: '.$this->path);
-            }
+        // The file is only ever readable and writable by its owner, also before its content is in
+        // it (PK-12): created new ('x') under a closed umask, never an existing file or link.
+        $previous = umask(0077);
+        try {
+            $handle = @fopen($temporary, 'x');
+        } finally {
+            umask($previous);
+        }
+        if ($handle === false) {
+            error_log('passkey: the Firebase key cache could not be written: '.$this->path);
+
+            return;
+        }
+        @chmod($temporary, 0600);
+        $written = fwrite($handle, $json) === strlen($json);
+        if (! fclose($handle) || ! $written || ! @rename($temporary, $this->path)) {
+            error_log('passkey: the Firebase key cache could not be written: '.$this->path);
         }
         @unlink($temporary);
     }

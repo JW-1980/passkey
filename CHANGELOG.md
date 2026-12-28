@@ -4,6 +4,74 @@ Changes per version. What was executed, and where, is in [`docs/status.md`](docs
 
 ## Unreleased
 
+### Security (breaking) — audit of 23 December 2026, PK-01 to PK-12
+
+Read this before upgrading. Each change closes by default; the setting that opens it again is named.
+
+- **PK-01 Factor proof at the Firebase hub.** Removing a passkey, and adding the first one, need a
+  multi-factor session (a passkey, or Firebase MFA) or a proof your application checks: implement
+  `Firebase\FactorProofVerifier` (`passkey.firebase.factor_proof`, or bind it) and send it as
+  `proof` (JS: `register({factorProof})`, `remove(id, {factorProof})`). Refusal:
+  `second_factor_required`. `passkey.firebase.first_passkey_after_sign_in`
+  (`PASSKEY_FIREBASE_FIRST_AFTER_SIGN_IN`) allows the **first** passkey after a recent sign-in alone.
+- **PK-01 Once there is a passkey, a new Firebase factor does not count.** Adding and removing then
+  need a passkey sign-in (also a handoff of one), a factor proof, or Firebase MFA whose factor was
+  enrolled at least 120 seconds before the oldest passkey; a handoff from a browser that used
+  password plus Firebase MFA no longer counts. A removal that would let a newer factor start to
+  count, also the removal of the last passkey, is refused until that factor is removed at Firebase. A registration that began on an empty account is refused when a passkey was
+  stored meanwhile. Only the hub's own passkeys count as a passkey sign-in (a browser session with
+  `sign_in_provider: passkey` hands off as `firebase:passkey`). `AdminClient::lookup()` also answers
+  `factors`.
+- **PK-01 A `FactorProofVerifier` needs a limiter.** `new FirebasePasskeys(…)` with `factorProof`
+  and without the new `factorLimiter` throws (the Laravel provider passes one). The hub asks the
+  verifier at most 5 times in 15 minutes and 20 times a day per account, then answers
+  `429 too_many_requests` with a `Retry-After` of the time left.
+- **PK-01 With a `FactorProofVerifier`, only its proof adds a first passkey** (not Firebase MFA, not
+  `first_passkey_after_sign_in`; `automatic_without_proof` still asks for none). Your application
+  must refuse (return false) for an account it knows no factor of, and offer such an account another
+  way to set one up that a password alone does not allow. A request without a field of its own in
+  `proof` is refused without asking the verifier or counting a guess.
+- **PK-01 New error code `newer_second_factor`** (403) for a removal that would let a newer Firebase
+  factor count.
+- **Account recovery**: call the new `AdminClient::removeSecondFactors($uid)` together with
+  `revokeAfterRecovery($uid)`.
+- **PK-02 Automatic passkeys at the hub are off** unless `passkey.registration.automatic` is true,
+  and then still need MFA or a factor proof unless `passkey.firebase.automatic_without_proof`
+  (`PASSKEY_FIREBASE_AUTOMATIC_WITHOUT_PROOF`) is true. Refusal: `automatic_registration_refused`.
+- **PK-04 Session routes ask a step-up** for adding and removing a passkey
+  (`reauthentication_required`): a passkey confirmation or password confirmation of the last 600
+  seconds. An application with its own sign-in (`passkey.login`) or token API binds
+  `Laravel\Contracts\ConfirmsStepUp`. Off with `passkey.step_up.enabled=false` (`PASSKEY_STEP_UP`).
+  Removal now also tells the bound `PasskeyNotifier`.
+- **PK-06** RSA passkeys under 2048 bits are refused, at registration and at sign-in.
+  `web-auth/cose-lib` `^4.9` is now a direct requirement.
+- **PK-07** A `crossOrigin: true` ceremony is refused unless the embedding page's origin is listed in
+  `passkey.relying_party.embedding_origins` (`PASSKEY_EMBEDDING_ORIGINS`). A response that names no
+  `topOrigin` is refused also with such a list: browsers that do not send it cannot use a passkey in
+  a frame.
+- **PK-11** An ID token with `firebase.tenant` is refused unless that tenant is configured
+  (`passkey.firebase.tenant_id`, `PASSKEY_FIREBASE_TENANT_ID`; Rust `with_tenant`). The auth hub does
+  not support tenants and refuses to be built for one.
+- **PK-12** `CurlHttpClient` refuses plain `http` (pass `allowHttp: true` for an emulator) and uses
+  TLS 1.2 or newer. `exchangeIdToken` only sends over `https` (or to this computer) and follows no
+  redirect. The key cache file is private before it is written.
+
+Also: **PK-03** every refusal at the hub is reported (`AuthHub(onRejected:)`, event
+`PasskeyHubRejected`; refusals by your own middleware in front of the hub are not). **PK-05**
+expired Google keys are used for at most one hour (PHP and Rust). **PK-08** Rust counts a passkey
+sign-in's age from the assertion, as PHP does. **PK-09** rate limits per account on the list;
+`login/verify` no longer counts per passkey owner (hub and session routes), so nobody can lock a
+holder out with a credential ID; `rate_limit_account` applies to signed-in requests only.
+`onRejected` reports refused origins once a minute per address, used-up limits per address once a
+minute per address and route, and limits of an account once a minute per account and route.
+`LaravelRateLimiter` counts before it compares, so requests at the same moment cannot pass
+together (pass it the cache repository for the file store, as the provider does). `PdoRateLimiter`
+cleans up only windows that ended (before, a clean-up could reset a longer window); its
+`window_start` column now holds the window's end, without a migration, and running counts start
+again once at the upgrade. Both implement the new `Firebase\Http\RetryAfterRateLimiter`.
+JS `registerAutomatically({factorProof})` sends the application's factor. **PK-10** ML-DSA-44/65/87 stay opt-in; now shown end to end on PHP 8.4 with OpenSSL
+3.5.
+
 ### Added
 
 - **Automatic passkeys on the session routes**: `register/options` accepts `{"automatic": true}`

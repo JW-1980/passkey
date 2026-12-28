@@ -109,6 +109,32 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   > upgrading, both routes answer `404` and every desktop sign-in through the hub fails until the
   > deployment sets **`PASSKEY_HANDOFF=true`** (or `passkey.handoff.enabled => true`). Session
   > mode is unchanged: it always needed the setting.
+- **Factor proof (PK-01, PK-02).** A first passkey and every removal need a multi-factor session or
+  a proof of your own factor:
+
+  ```php
+  final class MyFactorProof implements \Jw1980\Passkey\Firebase\FactorProofVerifier
+  {
+      public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+      {
+          // true only for a proof of this uid and action that your server can check
+      }
+  }
+  ```
+
+  **With a verifier, only its proof adds the first passkey** (`first_passkey_after_sign_in` and
+  Firebase MFA do not). An account for which your application knows no factor is refused with
+  `second_factor_required`, and stays so until your application has given it one in a way that a
+  password alone does not allow: for example setting up your own factor behind your own check, or a
+  one-time code your support hands out after identifying the person. Show that route on the refusal.
+
+  Count attempts per uid over both actions (see [`security.md`](security.md)); outside Laravel
+  `new FirebasePasskeys(…, factorProof: …, factorLimiter: new PdoRateLimiter($pdo))` is required, in
+  Laravel the provider passes its own limiter.
+
+  Name it in `passkey.firebase.factor_proof` or bind the interface. Without it, and without
+  Firebase MFA, set `first_passkey_after_sign_in` to let people start; removal then needs a passkey
+  sign-in. Automatic passkeys stay off unless `passkey.registration.automatic` is true.
 - **A user-handle secret is required.** Outside the `local` and `testing` environments Firebase
   mode refuses to start without `PASSKEY_USER_HANDLE_SECRET` (L25).
 - **Disabled accounts (L23).** Set `FIREBASE_WEB_API_KEY` (`passkey.firebase.web_api_key`) and the
@@ -155,9 +181,12 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   `500 configuration`. Adding a passkey also needs proof inside the request (`proof` of
   `register/options`, [`protocol.md`](protocol.md)): an account with a passkey (of any purpose)
   confirms with one of them, an account without one sends the ID token of a fresh Firebase sign-in.
-  An account that already has a passkey or Firebase MFA adds a passkey only from a multi-factor
-  session (`403 second_factor_required`); both rules hold together. Call
-  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
+  An account that already has a passkey or Firebase MFA adds a passkey only from a session with a
+  factor that counts (`403 second_factor_required`; [`protocol.md`](protocol.md), *Which factor
+  counts*); both rules hold together. Call
+  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow,
+  together with `AdminClient::removeSecondFactors($uid)` (and `revokeRefreshTokens($uid)`), so that
+  no factor enrolled by someone else stays behind.
   `check_user_exists` now governs only the lookup at sign-in. A notifier that fails (mail server
   down) refuses the registration with `503` by default; set
   `passkey.firebase.notifier_failure_blocks_registration` to `false` to store the passkey anyway
@@ -330,6 +359,11 @@ itself. Implement `Jw1980\Passkey\Contracts\PasskeyNotifier` (or, in Laravel, li
 `PasskeyRegistered`, `PasskeyDeleted` and `PasskeysRevoked`) to send the security e-mail. When the
 account already has a second factor, the session must have used one: otherwise `register()` fails
 with `second_factor_required` (403) and the user signs in again with that factor (SR-15).
+
+**Session routes (PK-04).** Adding and removing a passkey answer `reauthentication_required`
+without a confirmation of the last `passkey.step_up.seconds` (600): run `signIn()` (or your password
+confirmation) and try again. With your own sign-in or a token API, bind
+`Jw1980\Passkey\Laravel\Contracts\ConfirmsStepUp`.
 
 **For the product (not in the library).** Before removing the last passkey, check that another
 sign-in or recovery method remains. After a registration whose summary says `synced: false`, suggest

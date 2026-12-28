@@ -174,6 +174,16 @@ describe('registerAutomatically (conditional create)', () => {
     expect(calls[1]?.body).toEqual({ ceremony: 'cer-1', credential: ATTESTATION });
   });
 
+  it("sends the application's own factor as the proof", async () => {
+    const { fetch, calls } = fakeFetch([json({ ceremony: 'cer-1', publicKey: CREATION_RP, proof: { method: 'none' } }), json({ passkey: SUMMARY }, 201)]);
+    const authenticator = fakeAuthenticator({ supportsAutomatic: async () => true });
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator, fetch });
+
+    await client.registerAutomatically({ factorProof: { code: '123456' } });
+    expect(calls[0]?.body).toEqual({ automatic: true });
+    expect(calls[1]?.body).toMatchObject({ ceremony: 'cer-1', proof: { code: '123456' } });
+  });
+
   it.each<[string, Partial<Authenticator>]>([
     ['without the capability', { supportsAutomatic: async () => false }],
     ['on a platform that does not know it', {}],
@@ -407,6 +417,15 @@ describe('management', () => {
       ['PATCH', '/passkey/passkeys/a%2Fb', { name: 'Work laptop' }],
       ['DELETE', '/passkey/passkeys/a%2Fb', undefined],
     ]);
+  });
+
+  it('sends the own factor of the application with a removal', async () => {
+    const { fetch, calls } = fakeFetch([new Response(null, { status: 204 })]);
+    const client = createPasskeyClient({ baseUrl: '/passkey', authenticator: fakeAuthenticator(), fetch });
+
+    await client.remove('abc', { factorProof: { code: '123456' } });
+
+    expect(calls[0]?.body).toEqual({ proof: { code: '123456' } });
   });
 
   it('refuses a list with an unreadable entry', async () => {

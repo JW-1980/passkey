@@ -14,11 +14,14 @@ use LogicException;
 
 /**
  * Signs the account in on the session guard and renews the session ID. Records the moment in the
- * session (`passkey.confirmed_at`) so the application can ask for a fresh passkey confirmation.
+ * session (`passkey.confirmed_at`, and whose passkey it was in `passkey.confirmed_by`): the
+ * session routes ask for such a fresh confirmation before they add or remove a passkey.
  */
 final class SessionLogin implements CompletesLogin
 {
     public const CONFIRMED_AT = 'passkey.confirmed_at';
+
+    public const CONFIRMED_BY = 'passkey.confirmed_by';
 
     public function __construct(private readonly AuthFactory $auth) {}
 
@@ -37,6 +40,7 @@ final class SessionLogin implements CompletesLogin
         $guard->login($user);
         $request->session()->regenerate();
         $request->session()->put(self::CONFIRMED_AT, time());
+        $request->session()->put(self::CONFIRMED_BY, $result->userId);
 
         return ['ok' => true];
     }

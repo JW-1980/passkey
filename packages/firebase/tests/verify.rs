@@ -204,6 +204,58 @@ async fn a_handoff_keeps_the_browser_sign_in_time() {
     assert!(other.is_recent(600));
 }
 
+/// PK-08: the same vector as the PHP `RecencyVectorTest`.
+#[tokio::test]
+async fn recency_follows_the_shared_vector() {
+    let vector: Value =
+        serde_json::from_str(include_str!("fixtures/recency.json")).expect("vector");
+    let window = vector["window"].as_i64().expect("window");
+    let cases = vector["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 8);
+    for case in cases {
+        let now = now();
+        let at = |name: &str| case[name].as_i64().map(|offset| now + offset);
+        let identity = verifier()
+            .verify(&token(json!({
+                "auth_time": at("auth_time"),
+                "login_method": case["login_method"],
+                "login_auth_time": at("login_auth_time"),
+                "firebase": { "sign_in_provider": case["provider"] },
+            })))
+            .await
+            .expect("valid");
+        assert_eq!(
+            Some(identity.effective_auth_time()),
+            at("effective"),
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            Some(identity.is_recent(window)),
+            case["recent"].as_bool(),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_token_counts_only_for_the_configured_tenant() {
+    let tenant = |name: Option<&str>| {
+        let mut firebase = json!({ "sign_in_provider": "password" });
+        if let Some(name) = name {
+            firebase["tenant"] = json!(name);
+        }
+        token(json!({ "firebase": firebase }))
+    };
+    assert!(verifier().verify(&tenant(None)).await.is_ok());
+    assert!(verifier().verify(&tenant(Some("shop-a"))).await.is_err());
+    let scoped = verifier().with_tenant("shop-a");
+    assert!(scoped.verify(&tenant(Some("shop-a"))).await.is_ok());
+    assert!(scoped.verify(&tenant(Some("shop-b"))).await.is_err());
+    assert!(scoped.verify(&tenant(None)).await.is_err());
+}
+
 #[tokio::test]
 async fn extreme_times_do_not_panic() {
     // Only that it returns (a debug build panics on an overflow); the values are signed nonsense.
@@ -275,6 +327,60 @@ async fn missing_keys_are_unavailable_not_a_refusal() {
         verifier.verify(&token(json!({}))).await,
         Err(Error::Unavailable(_))
     ));
+}
+
+/// Moves the clock of the key cache forward; tokens keep their real times.
+async fn skip(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn expired_keys_are_refused_an_hour_after_their_expiry() {
+    let public = keys().0.to_public_key();
+    let jwks = json!({ "keys": [{
+        "kid": "k1", "kty": "RSA", "alg": "RS256", "use": "sig",
+        "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+        "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+    }]});
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let server = FakeServer::start(move |_| {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Answer::json(503, json!({}));
+        }
+        let mut answer = Answer::json(200, jwks.clone());
+        answer
+            .headers
+            .push(("Cache-Control".into(), "max-age=100".into()));
+        answer
+    });
+    let verifier = IdTokenVerifier::with_keys_url(
+        PROJECT,
+        &format!("http://{}/jwks", server.host()),
+        reqwest::Client::new(),
+    )
+    .expect("verifier");
+    verifier.verify(&token(json!({}))).await.expect("valid");
+
+    // Half a minute before the limit: the fetch fails, and within the next minute the old key
+    // still counts until the limit is reached.
+    skip(100 + 3600 - 30).await;
+    assert!(matches!(
+        verifier.verify(&token(json!({}))).await,
+        Err(Error::Unavailable(_))
+    ));
+    skip(10).await;
+    verifier
+        .verify(&token(json!({})))
+        .await
+        .expect("still within the hour");
+    skip(25).await;
+    assert!(matches!(
+        verifier.verify(&token(json!({}))).await,
+        Err(Error::Unavailable(_))
+    ));
+    assert_eq!(server.requests().len(), 2, "no new fetch within the minute");
 }
 
 #[tokio::test]

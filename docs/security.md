@@ -36,7 +36,11 @@ What the library guarantees, what it leaves to the application, and why.
 | Firebase hub: name in the passkey prompt | A name from the client is refused unless the deployment allows it, and then bounded to 64 letters, digits, spaces and `.,'_()&+@-` (no control or direction characters, no markup). With the e-mail address excluded no source can put an address there; without a name the registration is refused |
 | Firebase hub: Signal API data of the passkey list | `signal.name` and `signal.displayName` (for `signalCurrentUserDetails`) are the texts the server itself would put in the prompt, never a fallback to the e-mail address when the deployment excludes it; with `account_name.from_request` or without a name they are left out. `allAcceptedCredentialIds` always holds every passkey of the account, so a passkey of another purpose is never hidden |
 | Switches are not guessed | `passkey.registration.automatic`, `passkey.registration.notifier_failure_blocks`, `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
-| Abuse | Laravel routes are rate limited per address (default 30 per minute); at most 10 passkeys per account |
+| Abuse | Laravel routes are rate limited per address (default 30 per minute) and per signed-in account (also `GET passkeys` at the hub; `login/verify` counts per address only); at most 10 passkeys per account |
+| Factor proof at the hub | Removing a passkey and adding the first one need a second factor; closed by default. Once an account has a passkey, Firebase MFA counts only with a factor older than the oldest passkey ([protocol](protocol.md), *Which factor counts*). With a `FactorProofVerifier`, the first passkey needs its proof. Guesses at the application's factor: 5 per window of 15 minutes and 20 per window of a day, per account, over adding and removing together |
+| Step-up on the session routes | Adding and removing a passkey need a confirmation of the last 600 s (`ConfirmsStepUp`); on by default |
+| Key strength and framing | RSA keys under 2048 bits are refused; a cross-origin ceremony is refused unless the embedding origin is listed |
+| Tokens and keys at the hub | A tenant token is refused unless configured; expired Google keys count for at most one hour; outbound calls are `https` with TLS 1.2 or newer |
 
 ## What the application must decide
 
@@ -48,9 +52,9 @@ What the library guarantees, what it leaves to the application, and why.
   an existing passkey, or a Firebase sign-in made after the registration started), requires that a
   session of an account with a second factor used one (NIST SP 800-63B-4), and reports every new
   passkey to a `PasskeyNotifier` before it is stored; send the security e-mail from there. On the Laravel session
-  routes the library only requires a signed-in account: whether a session that was opened with a
-  password may add a passkey is the application's rule; enforce it with middleware on `register/*`
-  (for example a recent `SessionLogin::CONFIRMED_AT`), and send the notification from a
+  routes adding and removing need a step-up (`ConfirmsStepUp`, by default a passkey or password
+  confirmation of the last 600 s). Which factor is enough for your product stays your rule: bind your
+  own `ConfirmsStepUp`, and send the notification from a
   `PasskeyNotifier` bound in the container: it is told before the passkey is stored, and a failing
   one stores nothing (`passkey.registration.notifier_failure_blocks`). The `PasskeyRegistered`
   listener works too, but runs after storing.
@@ -92,9 +96,22 @@ What the library guarantees, what it leaves to the application, and why.
   registration routes with `registration_disabled` until the application has a stronger proof for
   adding a passkey than a signed-in session (or, at the hub, a recent ID token: functional design §8).
 - **Recovery.** A person who loses every passkey needs another way in. The library has none on purpose.
-- **Removing the last passkey.** Allowed by the library. Before deleting, the application confirms
-  that another sign-in or recovery method remains (OWASP Passkey cheat sheet), and blocks the
-  removal otherwise.
+- **What counts as a factor at the hub.** A `FactorProofVerifier` decides about your application's
+  own factor. It must bind a proof to the uid, the action (`register` or `delete`) and, for a
+  removal, make it single-use; a verifier that says yes to anything undoes PK-01.
+  **It needs a count of attempts per uid over `register` and `delete` together, with a lock that
+  gets longer.** The hub enforces one (5 calls per 15 minutes, 20 per day) with the rate limiter
+  that `FirebasePasskeys` requires beside a verifier. These are fixed windows, not sliding ones: with
+  `PdoRateLimiter` the day turns at 00:00 UTC, so up to 40 calls fit within two hours around it; with
+  `LaravelRateLimiter` a window starts at its first call. The limiter must count atomically (see
+  `LaravelRateLimiter` on the file store); a verifier that is also used elsewhere counts
+  all of its uses itself. Someone who holds the password can use this count up and so delay a holder
+  who depends on the application's factor; a holder's passkey does not depend on it. With
+  `first_passkey_after_sign_in` or `automatic_without_proof` you accept that a password alone adds a
+  passkey.
+- **Removing the last passkey.** Allowed by the library once the factor proof or step-up is there.
+  The application confirms that another sign-in or recovery method remains (OWASP Passkey cheat
+  sheet), and blocks the removal otherwise (for example in its `FactorProofVerifier`).
 - **A single-device passkey.** When a new passkey's summary has `synced: false` (backup eligibility
   0), it lives on one device only. WebAuthn Level 3 §6.1.3 asks the relying party to make sure
   another authenticator or a recovery process exists; show a hint to add a second passkey or a
@@ -110,6 +127,21 @@ What the library guarantees, what it leaves to the application, and why.
 
 ## Known limits
 
+- **A second factor enrolled with only the password (PK-01).** Firebase allows it, and the account
+  record holds no history. The library compares the enrolment date with the oldest passkey the
+  account has **now**, so these stay open:
+  - **without a `FactorProofVerifier`**, an account without a passkey (never had one, the holder
+    removed the last one, or `revokeAfterRecovery()` or `deleteUser()` emptied it): whoever has the
+    password can enrol a factor and add the first passkey. With a verifier only its proof adds it, so
+    your application must be able to tell for every such account who may set one;
+  - a factor enrolled **before** the holder's first passkey counts for removing passkeys and for
+    adding more, also when someone else enrolled it (the holder's password sign-in then asks for it,
+    which is how it is noticed);
+  - after a recovery: remove the Firebase factors (`AdminClient::removeSecondFactors($uid)`) together
+    with `revokeAfterRecovery($uid)` and the password reset, or the other party's factor stays and
+    counts beside the next passkey.
+  Closing the first without a verifier needs the server to remember that an account once had a
+  passkey, which needs new storage.
 - **Revocation on every signed-in route (X33).** The Firebase hub asks Firebase (service account,
   else the Web API key) before every signed-in route and before minting a handoff token, and fails
   closed (`401`, `503`). Without either credential nothing can be asked and a revoked user's ID
@@ -135,11 +167,15 @@ What the library guarantees, what it leaves to the application, and why.
   mail outage lets a passkey be added without the holder being told; the failure is logged with
   the exception class only (no address, uid or message). Revocation and removal notices never
   blocked anything.
-- **Rate limits (X37).** Besides the per-address limit, the changing routes count per Firebase uid
-  (`passkey.rate_limit_account`, default 10 a minute); the counters live in the application's cache
-  or database, so one uid cannot spread over addresses. Reading `GET passkeys` is limited per
-  address only through the application's own middleware.
-
+- **Rate limits (X37).** Besides the per-address limit, the hub counts per Firebase uid on the
+  changing routes, `GET passkeys` and a signed-in `login/options`
+  (`passkey.rate_limit_account`, default 10 a minute). Anonymous `login/options`,
+  `login/verify` and `handoff/exchange` count per address only: a count per passkey owner before the
+  signature is checked would let anyone who knows a credential ID lock the holder out. A hub built without Laravel and without a limiter has
+  no limits.
+- **Refusals a stranger can repeat.** `onRejected` / `PasskeyHubRejected` report a refused origin
+  or a used-up limit once a minute per address. That needs the limiter: an `AuthHub` built without
+  one reports every refused origin, and the application combines them.
 - **The credential ID on a refused sign-in is client knowledge.** `PasskeyError.credentialId` is
   what the authenticator reported; the server confirms nothing about it and its `invalid_passkey`
   answer is unchanged. Do not treat it as proof that the passkey exists at the server or not.
@@ -302,11 +338,10 @@ Not possible now:
 - **Post-quantum or hybrid Firebase tokens**: RS256 is Google's rule.
 - **Hybrid (composite) passkey signatures**: no COSE identifier is registered for them.
 - **Post-quantum certificates** for the hub or for Google.
-- **ML-DSA on the test machine of 9 December 2026** (PHP 8.3.6, OpenSSL 3.0.13): the ML-DSA test
-  is skipped there and the configuration refuses ML-DSA. Whether `web-auth/webauthn-lib` 5.3.18
-  verifies an ML-DSA registration and sign-in end to end is therefore not yet shown by a run; the
-  test `test_an_ml_dsa_65_passkey_registers_and_signs_in_where_the_runtime_supports_it` does that
-  on a capable runtime.
+- **ML-DSA with a real authenticator.** ML-DSA-44/65/87 registration and sign-in ran on
+  24 December 2026 (PHP 8.4, OpenSSL 3.5.9, the test suite's software authenticator); no platform
+  authenticator or browser was tested. On PHP 8.3 or OpenSSL 3.0 those tests are skipped and the
+  configuration refuses ML-DSA.
 
 Sources (read 9 December 2026): RFC 9964 (ML-DSA in COSE, identifiers -48/-49/-50, key type AKP);
 the `web-auth/cose-lib` 4.9.0 release and its pull request 223 (ML-DSA, PHP 8.4+ and OpenSSL 3.5+,

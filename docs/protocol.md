@@ -22,11 +22,13 @@ Every refusal has an HTTP status and this body:
 | `not_found` | 404 | The account has no such passkey |
 | `invalid_handoff` | 400 | The handoff code or verifier is wrong, used or expired |
 | `registration_disabled` | 403 | The deployment has switched registering new passkeys off (`register/options` and `register/verify`) |
-| `automatic_registration_refused` | 403 | Session routes: an automatic passkey is switched off, or the application has no (or no longer the same) proof for it (`register/options` and `register/verify`) |
+| `automatic_registration_refused` | 403 | Hub and session routes: an automatic passkey is switched off, or the application has no (or no longer the same) proof for it (`register/options` and `register/verify`) |
 | `account_name_required` | 422 | Firebase mode with the e-mail address excluded: nothing names the account in the passkey prompt |
 | `email_not_verified` | 403 | Firebase mode: the account has an e-mail address that Firebase has not verified (`email_verified` is false in the ID token), so no passkey can be added yet (X36; `register/options` and `register/verify`). An account without an address is not affected |
-| `too_many_requests` | 429 | The per-address limit (sign-in routes, `register/*`, `handoff/*`, renaming and deleting) or the per-account limit of the changing routes is used up; `Retry-After: 60` |
-| `second_factor_required` | 403 | Firebase mode: the account already has a passkey or Firebase MFA, and this sign-in did not use a second factor (SR-15; `register/options` and `register/verify`) |
+| `too_many_requests` | 429 | The per-address limit (sign-in routes, `register/*`, `handoff/*`, renaming and deleting), the per-account limit of the signed-in changing routes (`Retry-After: 60`), or the guesses at the application's factor for this account are used up (`Retry-After`: the seconds until a guess is possible again) |
+| `second_factor_required` | 403 | Firebase mode: a factor that counts is missing (`register/*`, `DELETE passkeys/{id}`; see *Which factor counts* below) |
+| `newer_second_factor` | 403 | Firebase mode, `DELETE passkeys/{id}`: the removal would let a newer Firebase factor start to count; remove that factor at Firebase first |
+| `reauthentication_required` | 403 | A recent sign-in or confirmation is needed: at the hub a recent `auth_time`, on the session routes the step-up for adding and removing a passkey |
 | `unavailable` | 503 | A service the request needs cannot be reached; on `register/verify` also when the notice of the new passkey cannot be delivered (nothing is stored) |
 | `configuration` | 500 | The server is not configured correctly |
 
@@ -129,16 +131,34 @@ proof: `login/verify` refuses it with `ceremony_expired`. A client that does not
 must stop. When the hub cannot deliver the notification of a new passkey it answers `503
 unavailable` and keeps nothing.
 
-When the account already has a second factor (a passkey, or Firebase MFA) and the bearer's sign-in
-did not use one, `register/options` and `register/verify` answer `403 second_factor_required`
-(NIST SP 800-63B-4): sign in again with the second factor, then start over. Registration answers
-`500 configuration` when the hub has no admin client or no notifier.
+When the account already has a second factor and the bearer's sign-in did not use one that counts,
+`register/options` and `register/verify` answer `403 second_factor_required` (NIST SP 800-63B-4):
+sign in again with such a factor, then start over. Registration answers `500 configuration` when
+the hub has no admin client or no notifier.
+
+**Which factor counts.** On an account **without** a passkey, in a deployment with a
+`FactorProofVerifier`: only its proof, also when `first_passkey_after_sign_in` is set, because anyone
+with the password can enrol a Firebase factor there (an automatic passkey under
+`automatic_without_proof` still asks for none). Without a verifier: Firebase MFA (and, when the
+deployment allows it, a fresh sign-in alone). The verifier is asked only when `proof` holds a field
+of its own, beside `idToken`, `ceremony` and `credential`. On an account **with** a passkey,
+because Firebase lets whoever has the password enrol an authenticator of their own:
+
+- a passkey sign-in, or a handoff from a browser that signed in with a passkey;
+- a `proof` the `FactorProofVerifier` accepts (for adding: next to a sign-in with Firebase MFA and
+  the confirmation with a passkey);
+- Firebase MFA whose factor (`firebase.second_factor_identifier` = `mfaInfo[].mfaEnrollmentId`) was
+  enrolled (`enrolledAt`) at least 120 seconds before the oldest passkey was made. A token that names
+  no factor needs every enrolled factor to be that old. A missing or unreadable date does not count.
+
+A removal is refused with `newer_second_factor` when it would move the oldest passkey past a factor
+that does not count, or leave no passkey while there is one: remove that factor at Firebase first.
 
 Every signed-in route (`login/options` with a bearer, `register/*`, `handoff/authorize`, `GET`,
 `PATCH` and `DELETE passkeys`) also asks Firebase whether the user still exists, is enabled and was
 not revoked after the sign-in, and answers `401 unauthenticated` when not (`503 unavailable` when
 Firebase cannot be asked: never "fine"). `handoff/exchange` asks again before it mints the custom
-token. Changing routes count per Firebase uid (default 10 a minute, `passkey.rate_limit_account`)
+token. The signed-in changing routes count per Firebase uid (default 10 a minute, `passkey.rate_limit_account`)
 next to the per-address limit. Passkey and handoff sessions are as old as the assertion or the
 browser sign-in (`login_auth_time`), not as old as the exchange of the custom token (X32).
 
@@ -213,7 +233,9 @@ not Firefox on 9 December 2026); a missing or refused signal never fails the cer
 
 - `GET passkeys` → `{ "passkeys": [ <summary>, … ] }`, oldest first
 - `PATCH passkeys/{id}` with `{ "name": "…" }` → `{ "passkey": <summary> }`
-- `DELETE passkeys/{id}` → `204`
+- `DELETE passkeys/{id}` → `204`. At the hub the body may carry `{ "proof": { … } }`, read by the
+  application's `FactorProofVerifier`; `register/verify` takes the same fields in its `proof` object,
+  next to the ones `register/options` asked for. On the session routes both actions need the step-up (`reauthentication_required`).
 
 `{id}` is the credential ID (base64url). Another account's passkey answers `404`.
 

@@ -23,6 +23,17 @@
     }
   };
 
+  // Adding and removing need a fresh confirmation: ask for the passkey once, then try again.
+  async function confirmed(action) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!Passkey.isPasskeyError(error) || error.serverCode !== 'reauthentication_required') throw error;
+      await Passkey.signIn();
+      return action();
+    }
+  }
+
   async function showPasskeys() {
     const list = document.getElementById('list');
     const items = (await Passkey.list()).map((passkey) => {
@@ -44,7 +55,7 @@
 
   document.getElementById('add')?.addEventListener('click', async () => {
     try {
-      await Passkey.register({ name: 'This device' });
+      await confirmed(() => Passkey.register({ name: 'This device' }));
       say('Passkey added.');
       await showPasskeys();
     } catch (error) {

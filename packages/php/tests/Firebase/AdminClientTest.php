@@ -77,6 +77,18 @@ final class AdminClientTest extends TestCase
         self::assertNull($admin->lookup('firebase-uid-1'));
     }
 
+    public function test_removing_the_second_factors_overwrites_them_with_nothing(): void
+    {
+        $http = $this->http();
+        $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), $http);
+
+        $admin->removeSecondFactors('firebase-uid-1');
+
+        $request = $http->requests[1];
+        self::assertSame('https://identitytoolkit.googleapis.com/v1/projects/'.FirebaseKeys::PROJECT.'/accounts:update', $request['url']);
+        self::assertSame('{"localId":"firebase-uid-1","mfa":{}}', $request['body']);
+    }
+
     public function test_refusals_and_outages_are_told_apart(): void
     {
         $admin = AdminClient::forServiceAccount(FirebaseKeys::serviceAccount(), $this->http());

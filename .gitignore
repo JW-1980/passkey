@@ -12,3 +12,5 @@ composer.lock
 .phpunit.result.cache
 *.log
 examples/wasm/pkg/
+# Database and secret of the examples.
+examples/*/var/
