@@ -326,7 +326,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             firstPasskeyAfterSignIn: self::config($app)->get('passkey.firebase.first_passkey_after_sign_in') === true,
             automaticRegistration: self::config($app)->get('passkey.registration.automatic') === true,
             automaticWithoutProof: self::config($app)->get('passkey.firebase.automatic_without_proof') === true,
-            factorLimiter: new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
+            factorLimiter: self::rateLimiter($app),
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {
@@ -352,7 +352,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             $app->make(FirebasePasskeys::class),
             '/'.trim((string) self::config($app)->get('passkey.routes.prefix'), '/'),
             array_values(array_map('strval', (array) self::config($app)->get('passkey.firebase.cors_origins'))),
-            new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
+            self::rateLimiter($app),
             max(1, (int) self::config($app)->get('passkey.rate_limit')),
             handoff: self::config($app)->get('passkey.handoff.enabled') === true,
             limitPerAccountPerMinute: max(1, (int) self::config($app)->get('passkey.rate_limit_account')),
@@ -491,5 +491,16 @@ final class PasskeyServiceProvider extends ServiceProvider
         }
 
         return hash_hmac('sha256', 'passkey-user-handle-secret', $key);
+    }
+
+    /** On the same cache store as Laravel's own limiter, for the lock the file store needs. */
+    private static function rateLimiter(Application $app): LaravelRateLimiter
+    {
+        $config = $app->make('config');
+
+        return new LaravelRateLimiter(
+            $app->make(\Illuminate\Cache\RateLimiter::class),
+            $app->make('cache')->store($config->get('cache.limiter')),
+        );
     }
 }
