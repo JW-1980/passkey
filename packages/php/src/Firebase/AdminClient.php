@@ -6,6 +6,7 @@ namespace Jw1980\Passkey\Firebase;
 
 use InvalidArgumentException;
 use Psr\Clock\ClockInterface;
+use stdClass;
 use Symfony\Component\Clock\NativeClock;
 
 /**
@@ -126,6 +127,17 @@ final class AdminClient
     public function revokeRefreshTokens(string $uid): void
     {
         $this->call('accounts:update', ['localId' => $uid, 'validSince' => (string) $this->clock->now()->getTimestamp()]);
+    }
+
+    /**
+     * Removes every Firebase second factor of the account (an empty `mfa` overwrites them, as the
+     * Admin SDK does). For an account recovery, **together with**
+     * {@see FirebasePasskeys::revokeAfterRecovery()}: a factor that whoever had the password
+     * enrolled would otherwise be old enough to count beside the holder's next passkey.
+     */
+    public function removeSecondFactors(string $uid): void
+    {
+        $this->call('accounts:update', ['localId' => $uid, 'mfa' => new stdClass]);
     }
 
     public function setDisabled(string $uid, bool $disabled): void
