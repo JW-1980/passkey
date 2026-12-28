@@ -78,9 +78,9 @@ final class PasskeyServerTest extends TestCase
         $device = $this->fixture->enroll('user-1');
         $device->clientDataExtra = ['crossOrigin' => true, 'topOrigin' => 'https://shop.example'];
         $this->signInFrom($server, $device);
-        // An older browser names no top page.
+        // A browser that names no top page: which page embeds is unknown, so it is refused.
         $device->clientDataExtra = ['crossOrigin' => true];
-        $this->signInFrom($server, $device);
+        $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->signInFrom($server, $device));
         $device->clientDataExtra = ['crossOrigin' => true, 'topOrigin' => 'https://evil.example'];
         $this->refused(PasskeyException::INVALID_PASSKEY, fn () => $this->signInFrom($server, $device));
     }

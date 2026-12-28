@@ -442,8 +442,9 @@ final class PasskeyServer
     }
 
     /**
-     * The account a presented passkey answer belongs to, or null. Verifies nothing: only for
-     * counting attempts per account before the answer is checked.
+     * The account a presented passkey answer belongs to, or null. Verifies nothing, so anyone who
+     * knows a credential ID gets an answer: never refuse or count on it alone, or a stranger can
+     * lock the holder out and learn that the passkey exists (PK-09).
      *
      * @param  array<array-key, mixed>  $credential  `AuthenticationResponseJSON`
      */
@@ -683,12 +684,13 @@ final class PasskeyServer
     }
 
     /**
-     * The library accepts `crossOrigin: true` without a `topOrigin` (older browsers send it so):
-     * refused unless the relying party names pages that may embed it (PK-07).
+     * The library accepts `crossOrigin: true` without a `topOrigin` (older browsers send it so) and
+     * then asks no validator: refused, as is any frame when no page may embed it (PK-07).
      */
     private function requireAllowedFrame(CollectedClientData $clientData): void
     {
-        if ($clientData->crossOrigin && $this->relyingParty->embeddingOrigins === []) {
+        if ($clientData->crossOrigin
+            && ($this->relyingParty->embeddingOrigins === [] || $clientData->topOrigin === null)) {
             throw new InvalidArgumentException('A cross-origin ceremony is not allowed here.');
         }
     }
