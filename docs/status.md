@@ -9,7 +9,7 @@ Linux; SQLite only. Branch `claude/beveiligingsaudit-2026-12-23`.
 
 | Part | What ran | Result |
 |---|---|---|
-| `packages/php`, PHP 8.3 and 8.4 | PHPUnit 563 tests, 3854 assertions, 6 skipped on each | passed |
+| `packages/php`, PHP 8.3 and 8.4 | PHPUnit 578 tests, 4163 assertions, 6 skipped on each | passed |
 | `packages/php`, PHP 8.3 | `pint --test`; PHPStan level 8 | passed, clean |
 | `packages/js` | `npm test` (295), `typecheck`, `check:dist`, `check:dropin` | passed |
 
