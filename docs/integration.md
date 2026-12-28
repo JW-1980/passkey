@@ -122,6 +122,12 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   }
   ```
 
+  **With a verifier, only its proof adds the first passkey** (`first_passkey_after_sign_in` and
+  Firebase MFA do not). An account for which your application knows no factor is refused with
+  `second_factor_required`, and stays so until your application has given it one in a way that a
+  password alone does not allow: for example setting up your own factor behind your own check, or a
+  one-time code your support hands out after identifying the person. Show that route on the refusal.
+
   Count attempts per uid over both actions (see [`security.md`](security.md)); outside Laravel
   `new FirebasePasskeys(…, factorProof: …, factorLimiter: new PdoRateLimiter($pdo))` is required, in
   Laravel the provider passes its own limiter.
@@ -178,7 +184,9 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   An account that already has a passkey or Firebase MFA adds a passkey only from a session with a
   factor that counts (`403 second_factor_required`; [`protocol.md`](protocol.md), *Which factor
   counts*); both rules hold together. Call
-  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
+  `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow,
+  together with `AdminClient::removeSecondFactors($uid)` (and `revokeRefreshTokens($uid)`), so that
+  no factor enrolled by someone else stays behind.
   `check_user_exists` now governs only the lookup at sign-in. A notifier that fails (mail server
   down) refuses the registration with `503` by default; set
   `passkey.firebase.notifier_failure_blocks_registration` to `false` to store the passkey anyway

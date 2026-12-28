@@ -37,7 +37,7 @@ What the library guarantees, what it leaves to the application, and why.
 | Firebase hub: Signal API data of the passkey list | `signal.name` and `signal.displayName` (for `signalCurrentUserDetails`) are the texts the server itself would put in the prompt, never a fallback to the e-mail address when the deployment excludes it; with `account_name.from_request` or without a name they are left out. `allAcceptedCredentialIds` always holds every passkey of the account, so a passkey of another purpose is never hidden |
 | Switches are not guessed | `passkey.registration.automatic`, `passkey.registration.notifier_failure_blocks`, `passkey.registration.enabled`, `passkey.handoff.enabled`, `passkey.firebase.enabled`, `account_name.email` and `account_name.from_request` take `true` or `false` (from the environment also `1`, `0`, `on`, `off`, `yes`, `no`); any other value stops the application at start-up with a configuration error. The handoff is off unless enabled, in both modes |
 | Abuse | Laravel routes are rate limited per address (default 30 per minute) and per signed-in account (also `GET passkeys` at the hub; `login/verify` counts per address only); at most 10 passkeys per account |
-| Factor proof at the hub | Removing a passkey and adding the first one need a second factor; closed by default. Once an account has a passkey, Firebase MFA counts only with a factor older than the oldest passkey ([protocol](protocol.md), *Which factor counts*). Guesses at the application's factor: 5 in 15 minutes and 20 in a day per account, over adding and removing together |
+| Factor proof at the hub | Removing a passkey and adding the first one need a second factor; closed by default. Once an account has a passkey, Firebase MFA counts only with a factor older than the oldest passkey ([protocol](protocol.md), *Which factor counts*). With a `FactorProofVerifier`, the first passkey needs its proof. Guesses at the application's factor: 5 per window of 15 minutes and 20 per window of a day, per account, over adding and removing together |
 | Step-up on the session routes | Adding and removing a passkey need a confirmation of the last 600 s (`ConfirmsStepUp`); on by default |
 | Key strength and framing | RSA keys under 2048 bits are refused; a cross-origin ceremony is refused unless the embedding origin is listed |
 | Tokens and keys at the hub | A tenant token is refused unless configured; expired Google keys count for at most one hour; outbound calls are `https` with TLS 1.2 or newer |
@@ -100,8 +100,11 @@ What the library guarantees, what it leaves to the application, and why.
   own factor. It must bind a proof to the uid, the action (`register` or `delete`) and, for a
   removal, make it single-use; a verifier that says yes to anything undoes PK-01.
   **It needs a count of attempts per uid over `register` and `delete` together, with a lock that
-  gets longer.** The hub enforces one (5 calls in 15 minutes, 20 in a day) with the rate limiter
-  that `FirebasePasskeys` requires beside a verifier; a verifier that is also used elsewhere counts
+  gets longer.** The hub enforces one (5 calls per 15 minutes, 20 per day) with the rate limiter
+  that `FirebasePasskeys` requires beside a verifier. These are fixed windows, not sliding ones: with
+  `PdoRateLimiter` the day turns at 00:00 UTC, so up to 40 calls fit within two hours around it; with
+  `LaravelRateLimiter` a window starts at its first call. The limiter must count atomically (see
+  `LaravelRateLimiter` on the file store); a verifier that is also used elsewhere counts
   all of its uses itself. Someone who holds the password can use this count up and so delay a holder
   who depends on the application's factor; a holder's passkey does not depend on it. With
   `first_passkey_after_sign_in` or `automatic_without_proof` you accept that a password alone adds a
@@ -127,15 +130,18 @@ What the library guarantees, what it leaves to the application, and why.
 - **A second factor enrolled with only the password (PK-01).** Firebase allows it, and the account
   record holds no history. The library compares the enrolment date with the oldest passkey the
   account has **now**, so these stay open:
-  - an account **without** a passkey (never had one, or `revokeAfterRecovery()` or `deleteUser()`
-    emptied it): whoever has the password can enrol a factor and add the first passkey;
-  - a factor enrolled **before** the holder's first passkey counts, also when someone else enrolled
-    it (the holder's password sign-in then asks for it, which is how it is noticed);
-  - after a recovery: reset the Firebase factors (`accounts:update` with an empty `mfa`) as well as
-    the password, or the other party's factor stays and counts on the emptied account.
-  Closing the first needs the server to remember that an account once had a passkey, which needs new
-  storage; a `FactorProofVerifier` with `first_passkey_after_sign_in` off does not close it, because
-  Firebase MFA still counts on an empty account.
+  - **without a `FactorProofVerifier`**, an account without a passkey (never had one, the holder
+    removed the last one, or `revokeAfterRecovery()` or `deleteUser()` emptied it): whoever has the
+    password can enrol a factor and add the first passkey. With a verifier only its proof adds it, so
+    your application must be able to tell for every such account who may set one;
+  - a factor enrolled **before** the holder's first passkey counts for removing passkeys and for
+    adding more, also when someone else enrolled it (the holder's password sign-in then asks for it,
+    which is how it is noticed);
+  - after a recovery: remove the Firebase factors (`AdminClient::removeSecondFactors($uid)`) together
+    with `revokeAfterRecovery($uid)` and the password reset, or the other party's factor stays and
+    counts beside the next passkey.
+  Closing the first without a verifier needs the server to remember that an account once had a
+  passkey, which needs new storage.
 - **Revocation on every signed-in route (X33).** The Firebase hub asks Firebase (service account,
   else the Web API key) before every signed-in route and before minting a handoff token, and fails
   closed (`401`, `503`). Without either credential nothing can be asked and a revoked user's ID

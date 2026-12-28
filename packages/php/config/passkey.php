@@ -266,6 +266,7 @@ return [
         | `factor_proof` names a class implementing
         | Jw1980\Passkey\Firebase\FactorProofVerifier that accepts another factor of the
         | application (its own authenticator app); a binding in the container wins. Default none.
+        | With a verifier only its proof adds the first passkey of an account.
         |
         | `first_passkey_after_sign_in` (default false) lets an account without any passkey add its
         | first one after a fresh Firebase sign-in of any method, also a password. Then whoever

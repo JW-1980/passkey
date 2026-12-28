@@ -10,8 +10,15 @@ namespace Jw1980\Passkey\Firebase;
  *
  * The hub demands a fresh second factor before it deletes a passkey and before it adds a passkey to
  * an account that has none. A passkey sign-in counts by itself, as does Firebase multi-factor
- * authentication on an account without a passkey or with a factor older than its first passkey.
- * Any other factor counts only when this verifier says so. Without a verifier nothing else counts.
+ * authentication on an account with a factor older than its first passkey. Any other factor counts
+ * only when this verifier says so.
+ *
+ * **With a verifier, its proof alone adds the first passkey of an account** (not Firebase MFA, not
+ * `first_passkey_after_sign_in`): anyone with the password can enrol a Firebase factor. Return false
+ * for an account for which the application knows no factor; the request then answers
+ * `second_factor_required`, and the application has to offer a way to set one up that a password
+ * alone does not allow. `verify()` is not asked when the request carries no field of its own (at
+ * the registration: beside `idToken`, `ceremony` and `credential`).
  *
  * **Guesses must be counted per uid, over {@see REGISTER} and {@see DELETE} together, with a lock
  * that gets longer**: a six-digit code falls to someone with the password who may keep trying.
