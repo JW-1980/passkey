@@ -282,6 +282,9 @@ export function createPasskeyClient(options) {
             if (input.name !== undefined) {
                 body.name = input.name;
             }
+            if (input.factorProof !== undefined) {
+                body.proof = input.factorProof;
+            }
             try {
                 return { status: 'created', passkey: summary(await call('POST', '/register/verify', body)) };
             }

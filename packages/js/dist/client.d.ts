@@ -108,8 +108,12 @@ export interface ListInput {
     /** Only the passkeys of this purpose (L19); without it every passkey of the account. */
     purpose?: string;
 }
-/** {@link PasskeyClient.registerAutomatically}: the same fields as {@link RegisterInput}, without a proof. */
-export type AutomaticRegisterInput = Pick<RegisterInput, 'name' | 'user' | 'purpose'>;
+/**
+ * {@link PasskeyClient.registerAutomatically}: the fields of {@link RegisterInput} that need no prompt.
+ * The Firebase hub asks `factorProof` of a password sign-in without a second factor, unless it is
+ * set to do without.
+ */
+export type AutomaticRegisterInput = Pick<RegisterInput, 'name' | 'user' | 'purpose' | 'factorProof'>;
 /** How an automatic passkey ended; only `created` stored anything. */
 export type AutomaticRegisterOutcome = {
     status: 'created';
