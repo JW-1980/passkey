@@ -10,6 +10,7 @@ use Jw1980\Passkey\Firebase\GoogleKeySource;
 use Jw1980\Passkey\Firebase\HttpResponse;
 use Jw1980\Passkey\Firebase\MemoryKeyCache;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
+use Jw1980\Passkey\Tests\Support\SpyStream;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
 
@@ -139,6 +140,23 @@ final class GoogleKeySourceTest extends TestCase
         $this->clock->sleep(1);
         self::assertNull($attempt());
         self::assertCount(2, $http->requests);
+    }
+
+    /** PK-12: the file is closed to others from the moment it exists, not only after writing. */
+    public function test_the_cache_file_is_private_before_anything_is_written(): void
+    {
+        stream_wrapper_register('spy', SpyStream::class);
+        $previous = umask(0022);
+        try {
+            SpyStream::$log = [];
+            (new FileKeyCache('spy://cache/keys.json'))->put(['k1' => self::PEM], time() + 100, time());
+
+            self::assertSame(['open x umask 0077', 'chmod 0600', 'write', 'rename'], SpyStream::$log);
+            self::assertSame(0022, umask(), 'the umask of the process is restored');
+        } finally {
+            umask($previous);
+            stream_wrapper_unregister('spy');
+        }
     }
 
     public function test_the_cache_file_is_for_its_owner_only(): void

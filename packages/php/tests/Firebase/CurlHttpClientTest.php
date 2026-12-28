@@ -48,6 +48,24 @@ final class CurlHttpClientTest extends TestCase
         }
     }
 
+    /**
+     * PK-12: curl already refuses old TLS on many systems, so a connection cannot show that the
+     * minimum is set; the options handed to curl are checked instead.
+     */
+    public function test_tls_1_2_is_the_lowest_version_curl_is_given(): void
+    {
+        if (! function_exists('curl_init')) {
+            self::markTestSkipped('ext-curl is not installed.');
+        }
+        $options = (new \ReflectionMethod(CurlHttpClient::class, 'options'))->invoke(new CurlHttpClient, 'GET', []);
+
+        self::assertIsArray($options);
+        self::assertSame(CURL_SSLVERSION_TLSv1_2, $options[CURLOPT_SSLVERSION]);
+        self::assertSame(CURLPROTO_HTTPS, $options[CURLOPT_PROTOCOLS]);
+        self::assertArrayNotHasKey(CURLOPT_SSL_VERIFYPEER, $options);
+        self::assertArrayNotHasKey(CURLOPT_SSL_VERIFYHOST, $options);
+    }
+
     public function test_an_empty_method_is_a_configuration_error(): void
     {
         if (! function_exists('curl_init')) {

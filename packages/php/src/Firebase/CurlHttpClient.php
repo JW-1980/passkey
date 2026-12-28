@@ -33,15 +33,7 @@ final class CurlHttpClient implements HttpClient
         foreach ($headers as $name => $value) {
             $lines[] = $name.': '.$value;
         }
-        curl_setopt_array($handle, [
-            CURLOPT_CUSTOMREQUEST => $method,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_CONNECTTIMEOUT => $this->timeoutSeconds,
-            CURLOPT_TIMEOUT => $this->timeoutSeconds,
-            CURLOPT_HTTPHEADER => $lines,
-            CURLOPT_PROTOCOLS => $this->allowHttp ? CURLPROTO_HTTPS | CURLPROTO_HTTP : CURLPROTO_HTTPS,
-            CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
+        curl_setopt_array($handle, $this->options($method, $lines) + [
             CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (&$received): int {
                 $parts = explode(':', $line, 2);
                 if (count($parts) === 2) {
@@ -64,5 +56,27 @@ final class CurlHttpClient implements HttpClient
 
         /** @var array<string, string> $received */
         return new HttpResponse($status, $received, $result);
+    }
+
+    /**
+     * Everything curl is told except the header callback. A method of its own so that a test can
+     * see the TLS minimum, which a connection cannot show on a curl that refuses old TLS itself.
+     *
+     * @param  non-empty-string  $method
+     * @param  list<string>  $lines
+     * @return array<int, mixed>
+     */
+    private function options(string $method, array $lines): array
+    {
+        return [
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => $this->timeoutSeconds,
+            CURLOPT_TIMEOUT => $this->timeoutSeconds,
+            CURLOPT_HTTPHEADER => $lines,
+            CURLOPT_PROTOCOLS => $this->allowHttp ? CURLPROTO_HTTPS | CURLPROTO_HTTP : CURLPROTO_HTTPS,
+            CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
+        ];
     }
 }
