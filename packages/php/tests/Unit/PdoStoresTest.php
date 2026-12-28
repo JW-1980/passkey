@@ -262,5 +262,16 @@ final class PdoStoresTest extends TestCase
         }
 
         self::assertFalse($limiter->attempt('daily', 1, 86400));
+        // Short windows do not pile up for days: gone an hour after they ended.
+        $count = fn (): int => (int) $this->fixture->pdo->query('SELECT COUNT(*) FROM passkey_rate_limits')->fetchColumn();
+        self::assertSame(1001, $count());
+        $this->fixture->clock->sleep(3700);
+        for ($i = 0; $i < 1000; $i++) {
+            $limiter->attempt('later-'.$i, 1, 60);
+        }
+        // The daily one, the later ones, and no minute window of before.
+        self::assertSame(1001, $count());
+        self::assertSame(86400 - $this->fixture->clock->now()->getTimestamp() % 86400, $limiter->retryAfter('daily', 1, 86400));
+        self::assertSame(0, $limiter->retryAfter('daily', 2, 86400));
     }
 }

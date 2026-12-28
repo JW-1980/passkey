@@ -6,7 +6,7 @@ namespace Jw1980\Passkey\Storage;
 
 use Closure;
 use InvalidArgumentException;
-use Jw1980\Passkey\Firebase\Http\RateLimiter;
+use Jw1980\Passkey\Firebase\Http\RetryAfterRateLimiter;
 use PDO;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\Clock\NativeClock;
@@ -14,8 +14,11 @@ use Symfony\Component\Clock\NativeClock;
 /**
  * Fixed-window rate limiter on a PDO table (MySQL, MariaDB, SQLite). Keys are stored hashed, so the
  * table holds no IP addresses. Create the table with {@see statements()}.
+ *
+ * The `window_start` column holds the **end** of the window, so that the clean-up can remove exactly
+ * what is over, whatever the length, without another column; the length is part of the key's hash.
  */
-final class PdoRateLimiter implements RateLimiter
+final class PdoRateLimiter implements RetryAfterRateLimiter
 {
     use PdoConnection;
 
@@ -55,8 +58,7 @@ final class PdoRateLimiter implements RateLimiter
             return false;
         }
         $now = $this->clock->now()->getTimestamp();
-        $window = intdiv($now, $windowSeconds) * $windowSeconds;
-        $hash = hash('sha256', $key);
+        [$hash, $window] = self::row($key, $windowSeconds, $now);
         $pdo = $this->pdo();
 
         $update = $pdo->prepare("UPDATE {$this->table} SET hits = hits + 1 WHERE key_hash = ? AND window_start = ? AND hits < ?");
@@ -77,11 +79,31 @@ final class PdoRateLimiter implements RateLimiter
         }
         // Old windows are useless; remove some of them now and then.
         if (random_int(1, 50) === 1) {
-            // Two days back: a window of a day must survive a clean-up by a window of a minute.
-            $pdo->prepare("DELETE FROM {$this->table} WHERE window_start < ?")->execute([$now - 172800]);
+            // Only windows that ended; a minute of margin for servers whose clocks differ. The table
+            // therefore stays about as small as the live windows, and the scan stays cheap.
+            $pdo->prepare("DELETE FROM {$this->table} WHERE window_start < ?")->execute([$now - 60]);
         }
 
         return true;
+    }
+
+    public function retryAfter(string $key, int $limit, int $windowSeconds): int
+    {
+        if ($limit < 1 || $windowSeconds < 1) {
+            return 0;
+        }
+        $now = $this->clock->now()->getTimestamp();
+        [$hash, $window] = self::row($key, $windowSeconds, $now);
+        $query = $this->pdo()->prepare("SELECT hits FROM {$this->table} WHERE key_hash = ? AND window_start = ?");
+        $query->execute([$hash, $window]);
+
+        return (int) $query->fetchColumn() >= $limit ? $window - $now : 0;
+    }
+
+    /** @return array{string, int} the hash and the end of the current window */
+    private static function row(string $key, int $windowSeconds, int $now): array
+    {
+        return [hash('sha256', $windowSeconds.':'.$key), (intdiv($now, $windowSeconds) + 1) * $windowSeconds];
     }
 
     private static function checkName(string $table): void
