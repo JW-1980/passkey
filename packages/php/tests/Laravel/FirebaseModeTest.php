@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Jw1980\Passkey\Tests\Laravel;
 
+use Illuminate\Cache\FileStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
@@ -17,6 +19,7 @@ use Jw1980\Passkey\Laravel\Events\PasskeyHubRejected;
 use Jw1980\Passkey\Laravel\Events\PasskeyRegistered;
 use Jw1980\Passkey\Laravel\Http\ClientScriptController;
 use Jw1980\Passkey\Laravel\Http\Middleware\VerifyFirebaseToken;
+use Jw1980\Passkey\Laravel\PasskeyServiceProvider;
 use Jw1980\Passkey\Tests\Support\FakeHttp;
 use Jw1980\Passkey\Tests\Support\FirebaseKeys;
 use Jw1980\Passkey\Tests\Support\RecordingNotifier;
@@ -56,6 +59,19 @@ class FirebaseModeTest extends TestCase
     protected function handoffEnabled(): bool
     {
         return true;
+    }
+
+    /** Without its cache the limiter takes no lock on a file store and counts too few. */
+    public function test_the_provider_gives_the_limiter_the_cache_it_locks_on(): void
+    {
+        $config = $this->app->make('config');
+        $config->set('cache.stores.limits', ['driver' => 'file', 'path' => sys_get_temp_dir().'/passkey-limits']);
+        $config->set('cache.limiter', 'limits');
+        $limiter = (new \ReflectionMethod(PasskeyServiceProvider::class, 'rateLimiter'))->invoke(null, $this->app);
+        $cache = (new \ReflectionProperty($limiter, 'cache'))->getValue($limiter);
+
+        self::assertInstanceOf(Repository::class, $cache);
+        self::assertInstanceOf(FileStore::class, $cache->getStore());
     }
 
     protected function defineRoutes($router): void

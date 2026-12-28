@@ -38,6 +38,10 @@ final class LaravelRateLimiter implements RetryAfterRateLimiter
         if (! $store instanceof FileStore) {
             return $count();
         }
+        // A full window is refused without waiting for the lock, so a flood does not hold processes.
+        if ($this->limiter->tooManyAttempts($key, $limit)) {
+            return false;
+        }
         try {
             return (bool) $store->lock($key.':lock', 10)->block(5, $count);
         } catch (LockTimeoutException) {

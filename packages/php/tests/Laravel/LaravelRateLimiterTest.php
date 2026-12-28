@@ -88,6 +88,18 @@ final class LaravelRateLimiterTest extends TestCase
         self::assertSame(5, $allowed);
     }
 
+    public function test_a_full_window_is_refused_without_waiting_for_the_lock(): void
+    {
+        $limiter = $this->limiter('file');
+        self::assertTrue($limiter->attempt('key', 1, 60));
+        $held = (new FileStore(new Filesystem, $this->directory))->lock('passkey-hub:'.hash('sha256', 'key').':lock', 30);
+        self::assertTrue($held->get(), 'the key names the lock the limiter takes');
+        $start = microtime(true);
+
+        self::assertFalse($limiter->attempt('key', 1, 60));
+        self::assertLessThan(2.0, microtime(true) - $start);
+    }
+
     /** @return iterable<string, array{string}> */
     public static function stores(): iterable
     {
