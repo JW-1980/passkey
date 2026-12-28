@@ -157,7 +157,7 @@ are configured in the Firebase console. The component does not reimplement them.
 2. `POST {hub}/passkey/register/options` with `Authorization: Bearer <ID token>`.
 3. The hub verifies the ID token (§7, SR-2), checks recency (SR-6), limits the number of passkeys
    (default 10), refuses with `403 second_factor_required` when the account already has a second
-   factor (a passkey, or Firebase MFA) and this sign-in did not use one (SR-15), and answers
+   factor (a passkey, or Firebase MFA) and this sign-in did not use one that counts (SR-15), and answers
    WebAuthn creation options. The WebAuthn user is the Firebase uid
    (through an opaque handle), the name the email address (or the uid if there is none). The
    answer's `proof` says what the registration needs (Q7, decided as FIREBASE-17; second factor
@@ -279,7 +279,7 @@ anything itself.
 | FR-1 | The hub offers the HTTP contract of `docs/protocol.md`, extended in §9, under a configurable base path (default `/passkey`) |
 | FR-2 | `login/verify` answers a Firebase custom token for the uid of the passkey, and nothing else about the account |
 | FR-3 | Registering, listing, renaming, deleting passkeys and authorizing a handoff accept only a valid Firebase ID token of the **same project** as bearer |
-| FR-4 | Registering and deleting a passkey, and authorizing a desktop/Android handoff, require a recent sign-in (default 600 s, configurable 60–3600). Deleting, and adding a first passkey, also require a multi-factor session or a `FactorProofVerifier` proof (PK-01) |
+| FR-4 | Registering and deleting a passkey, and authorizing a desktop/Android handoff, require a recent sign-in (default 600 s, configurable 60–3600). Deleting, and adding a first passkey, also require a multi-factor session or a `FactorProofVerifier` proof (PK-01). Once the account has a passkey, Firebase MFA counts only with a factor enrolled before the oldest one ([protocol](protocol.md), *Which factor counts*) |
 | FR-4a | Registering additionally requires proof inside the request (F2 steps 3–5): a confirmation with an existing passkey of the account when it has one, otherwise the ID token of a Firebase sign-in made after the registration started |
 | FR-4b | Every added and removed passkey, and a revocation after account recovery, is reported to a `PasskeyNotifier` (in Laravel a bound `PasskeyNotifier`, otherwise by default the events `PasskeyRegistered`, with the proof, `PasskeyDeleted` and `PasskeysRevoked`); the addition is reported before the passkey is stored, and a failed notification stores nothing |
 | FR-5 | The custom token lifetime is configurable (60–3600 s, default 300) and carries the claims of §9.3 |
@@ -310,12 +310,12 @@ anything itself.
 | SR-7 | `login_method`, `login_via` and `login_mfa` are trusted only when `firebase.sign_in_provider` = `custom`: only the hub can mint custom tokens, so only it can set them |
 | SR-8 | All WebAuthn policy of `docs/security.md` stays: user verification required, discoverable credentials, single-use challenges bound to their purpose, counter check, origin allow-list |
 | SR-9 | Revocation: a backend that needs it calls the admin lookup (or keeps `validSince` per uid) and refuses tokens with `auth_time` before `validSince`. Optional because it costs a call to Google |
-| SR-10 | The hub rate-limits `login/options`, `login/verify` and `handoff/exchange` per IP (default 30 per minute), and per account where one is known (PK-09) |
+| SR-10 | The hub rate-limits `login/options`, `login/verify` and `handoff/exchange` per IP (default 30 per minute), and per account where the caller is signed in (PK-09) |
 | SR-11 | Error answers never say whether an account or a passkey exists (`invalid_passkey` for every sign-in failure) |
 | SR-12 | The bearer token is accepted only in the `Authorization` header, never in a query string or cookie |
 | SR-13 | The cache of Google's keys is a trust anchor: it is shared by all processes (a file in a private directory, or the framework cache). On POSIX a cache file owned by another user or writable by group or others is ignored; on Windows there are no POSIX mode bits, so the caller must protect the directory with ACLs |
 | SR-14 | Middleware options are checked; an unknown option is a configuration error, never a silently skipped check |
-| SR-15 | Binding a passkey follows NIST SP 800-63B-4: when the account already has a second factor (a passkey, or Firebase MFA per the admin lookup), the registering sign-in must have used one (`second_factor_required`, 403, checked at begin **and** finish); the holder is always notified through a `PasskeyNotifier` after the credential and the proof (FR-4a) are verified and before it is stored, and when the notification fails nothing is stored (503), so a passkey never counts as a factor unannounced; of two parallel registrations by a session without a second factor only the first stays; registration refuses without an admin client and a notifier; the proof of FR-4a is asked in addition |
+| SR-15 | Binding a passkey follows NIST SP 800-63B-4: when the account already has a second factor (a passkey, or Firebase MFA per the admin lookup), the registering sign-in must have used one that counts: with a passkey on the account, a passkey or a Firebase factor older than the oldest passkey (`second_factor_required`, 403, checked at begin **and** finish); the holder is always notified through a `PasskeyNotifier` after the credential and the proof (FR-4a) are verified and before it is stored, and when the notification fails nothing is stored (503), so a passkey never counts as a factor unannounced; of two parallel registrations on an account without a passkey none without a passkey confirmation stays beside another; registration refuses without an admin client and a notifier; the proof of FR-4a is asked in addition |
 | SR-16 | After an account recovery the application calls `revokeAfterRecovery(uid)`: every passkey of the uid is removed and the holder is notified |
 | SR-17 | An advertised passkey algorithm is always verifiable by the same process: the configured list may only name algorithms the runtime can verify (ML-DSA only behind the library's runtime probe), an unknown or unverifiable one is a configuration error, and the same list governs the options, the registration check and the sign-in verifier |
 

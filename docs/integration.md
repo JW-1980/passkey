@@ -122,6 +122,10 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   }
   ```
 
+  Count attempts per uid over both actions (see [`security.md`](security.md)); outside Laravel
+  `new FirebasePasskeys(…, factorProof: …, factorLimiter: new PdoRateLimiter($pdo))` is required, in
+  Laravel the provider passes its own limiter.
+
   Name it in `passkey.firebase.factor_proof` or bind the interface. Without it, and without
   Firebase MFA, set `first_passkey_after_sign_in` to let people start; removal then needs a passkey
   sign-in. Automatic passkeys stay off unless `passkey.registration.automatic` is true.
@@ -171,8 +175,9 @@ the auth hub of [`functional-design.md`](functional-design.md). What differs fro
   `500 configuration`. Adding a passkey also needs proof inside the request (`proof` of
   `register/options`, [`protocol.md`](protocol.md)): an account with a passkey (of any purpose)
   confirms with one of them, an account without one sends the ID token of a fresh Firebase sign-in.
-  An account that already has a passkey or Firebase MFA adds a passkey only from a multi-factor
-  session (`403 second_factor_required`); both rules hold together. Call
+  An account that already has a passkey or Firebase MFA adds a passkey only from a session with a
+  factor that counts (`403 second_factor_required`; [`protocol.md`](protocol.md), *Which factor
+  counts*); both rules hold together. Call
   `FirebasePasskeys::revokeAfterRecovery($uid)` from the password-reset or support-recovery flow.
   `check_user_exists` now governs only the lookup at sign-in. A notifier that fails (mail server
   down) refuses the registration with `503` by default; set

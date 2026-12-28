@@ -3,6 +3,20 @@
 What was executed, where, and what has never run. A result here describes the commit and the
 machine it ran on; run `tools/verify.sh` for a current one.
 
+## Executed on 28 December 2026 (review findings on the audit fixes)
+
+Linux; SQLite only. Branch `claude/beveiligingsaudit-2026-12-23`.
+
+| Part | What ran | Result |
+|---|---|---|
+| `packages/php`, PHP 8.3 and 8.4 | PHPUnit 563 tests, 3854 assertions, 6 skipped on each | passed |
+| `packages/php`, PHP 8.3 | `pint --test`; PHPStan level 8 | passed, clean |
+| `packages/js` | `npm test` (295), `typecheck`, `check:dist`, `check:dropin` | passed |
+
+Not executed: all end-to-end tests, the Firebase Auth emulator, the Rust crates (unchanged), MySQL,
+MariaDB, Windows, a real authenticator, a real Firebase project (the `mfaInfo` and token fields
+come from Google's reference and discovery document, not from a live answer).
+
 ## Executed on 24 December 2026 (audit fixes PK-01 to PK-12)
 
 Linux; SQLite only. Branch `claude/beveiligingsaudit-2026-12-23`.
