@@ -77,7 +77,8 @@ final class PdoRateLimiter implements RateLimiter
         }
         // Old windows are useless; remove some of them now and then.
         if (random_int(1, 50) === 1) {
-            $pdo->prepare("DELETE FROM {$this->table} WHERE window_start < ?")->execute([$window - 3600]);
+            // Two days back: a window of a day must survive a clean-up by a window of a minute.
+            $pdo->prepare("DELETE FROM {$this->table} WHERE window_start < ?")->execute([$now - 172800]);
         }
 
         return true;
