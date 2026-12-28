@@ -59,7 +59,11 @@ final class AdminClient
     /**
      * The user record, or null when no such user exists.
      *
-     * @return array{uid: string, email: ?string, disabled: bool, validSince: ?int, mfa: bool}|null
+     * `factors` are the Firebase multi-factor enrolments: `id` is `mfaEnrollmentId`, `enrolledAt`
+     * the Unix time of enrolment, rounded up to a whole second; each is null when the answer holds
+     * none or one that cannot be read.
+     *
+     * @return array{uid: string, email: ?string, disabled: bool, validSince: ?int, mfa: bool, factors: list<array{id: ?string, enrolledAt: ?int}>}|null
      */
     public function lookup(string $uid): ?array
     {
@@ -70,6 +74,14 @@ final class AdminClient
         }
         $user = $users[0];
         $validSince = $user['validSince'] ?? null;
+        $factors = [];
+        foreach (is_array($user['mfaInfo'] ?? null) ? $user['mfaInfo'] : [] as $factor) {
+            $factor = is_array($factor) ? $factor : [];
+            $factors[] = [
+                'id' => is_string($factor['mfaEnrollmentId'] ?? null) ? $factor['mfaEnrollmentId'] : null,
+                'enrolledAt' => self::timestamp($factor['enrolledAt'] ?? null),
+            ];
+        }
 
         return [
             'uid' => is_string($user['localId'] ?? null) ? $user['localId'] : $uid,
@@ -77,8 +89,26 @@ final class AdminClient
             'disabled' => ($user['disabled'] ?? false) === true,
             'validSince' => is_numeric($validSince) ? (int) $validSince : null,
             // Firebase multi-factor enrolments (phone or TOTP): an existing second factor.
-            'mfa' => is_array($user['mfaInfo'] ?? null) && $user['mfaInfo'] !== [],
+            'mfa' => $factors !== [],
+            'factors' => $factors,
         ];
+    }
+
+    /** An RFC 3339 time (`google-datetime`) as Unix time, rounded up; null when it is not one. */
+    private static function timestamp(mixed $value): ?int
+    {
+        if (! is_string($value)
+            || preg_match('/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/D', $value, $match) !== 1) {
+            return null;
+        }
+        $time = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:sP', $match[1].$match[3]);
+        $errors = \DateTimeImmutable::getLastErrors();
+        // PHP rolls an impossible date over to another one; that is not a date to trust.
+        if ($time === false || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
+            return null;
+        }
+
+        return $time->getTimestamp() + (trim($match[2], '0') === '' ? 0 : 1);
     }
 
     /**

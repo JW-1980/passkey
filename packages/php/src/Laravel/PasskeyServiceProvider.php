@@ -203,8 +203,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
         }
 
-        $server = fn (): PasskeyServer => $this->app->make(PasskeyServer::class);
-        RateLimiter::for('passkey', static function (Request $request) use ($server): array {
+        RateLimiter::for('passkey', static function (Request $request): array {
             $perAddress = max(1, (int) config('passkey.rate_limit'));
             $perAccount = max(1, (int) config('passkey.rate_limit_account'));
             $limits = [Limit::perMinute($perAddress)->by('ip:'.$request->ip())];
@@ -215,11 +214,8 @@ final class PasskeyServiceProvider extends ServiceProvider
                     ? Limit::perMinute($perAddress)->by('read:'.$user->getAuthIdentifier())
                     : Limit::perMinute($perAccount)->by('user:'.$user->getAuthIdentifier());
             }
-            // A sign-in counts for the account whose passkey answers, from whatever address.
-            $credential = $request->routeIs('passkey.login.verify') ? $request->input('credential') : null;
-            if (is_array($credential) && ($owner = $server()->accountOfCredential($credential)) !== null) {
-                $limits[] = Limit::perMinute($perAccount)->by('login:'.$owner);
-            }
+            // No count per passkey owner for a sign-in that is not verified yet: anyone who knows a
+            // credential ID could lock the holder out, and the 429 would tell it exists (PK-09).
 
             return $limits;
         });
@@ -330,6 +326,7 @@ final class PasskeyServiceProvider extends ServiceProvider
             firstPasskeyAfterSignIn: self::config($app)->get('passkey.firebase.first_passkey_after_sign_in') === true,
             automaticRegistration: self::config($app)->get('passkey.registration.automatic') === true,
             automaticWithoutProof: self::config($app)->get('passkey.firebase.automatic_without_proof') === true,
+            factorLimiter: new LaravelRateLimiter($app->make(\Illuminate\Cache\RateLimiter::class)),
         ));
 
         $this->app->singleton(AccountNames::class, static function (Application $app): AccountNames {

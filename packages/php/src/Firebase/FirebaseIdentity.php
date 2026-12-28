@@ -58,6 +58,30 @@ final class FirebaseIdentity
     }
 
     /**
+     * True for a sign-in with a passkey of the hub, also handed off: the only passkeys that count as
+     * the account's own factor (PK-01). A passkey Firebase keeps itself is not one of them.
+     */
+    public function signedInWithHubPasskey(): bool
+    {
+        $login = $this->loginMethod();
+
+        return $login === 'passkey' || ($login === 'handoff' && ($this->claims['login_via'] ?? null) === 'passkey');
+    }
+
+    /**
+     * The enrollment ID of the Firebase second factor this sign-in used
+     * (`firebase.second_factor_identifier`, the `mfaEnrollmentId` of the account record), or null
+     * when the token names none.
+     */
+    public function secondFactorId(): ?string
+    {
+        $firebase = $this->claims['firebase'] ?? null;
+        $id = is_array($firebase) ? ($firebase['second_factor_identifier'] ?? null) : null;
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    /**
      * True when the sign-in proved more than one factor: a passkey (possession plus biometric or
      * PIN), Firebase multi-factor authentication, or a handoff from such a browser session.
      */

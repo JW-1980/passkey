@@ -7,6 +7,7 @@ namespace Jw1980\Passkey\Firebase;
 use InvalidArgumentException;
 use Jw1980\Passkey\Ceremony;
 use Jw1980\Passkey\Contracts\PasskeyNotifier;
+use Jw1980\Passkey\Firebase\Http\RateLimiter;
 use Jw1980\Passkey\Handoff\HandoffServer;
 use Jw1980\Passkey\PasskeyException;
 use Jw1980\Passkey\PasskeyServer;
@@ -42,11 +43,16 @@ use Throwable;
  * - after an account recovery the integrating app calls {@see revokeAfterRecovery()}.
  *
  * **A fresh second factor (PK-01).** Deleting a passkey, and adding one to an account that has none,
- * need a fresh second factor: a passkey sign-in or re-confirmation, Firebase multi-factor
- * authentication, or a proof the application's {@see FactorProofVerifier} accepts. A password
- * sign-in alone cannot remove a passkey and put another one in its place. `$firstPasskeyAfterSignIn`
- * (default false) lets an account without a passkey add its first one after a fresh sign-in of any
- * method; deleting always needs the factor.
+ * need a fresh second factor. `$firstPasskeyAfterSignIn` (default false) lets an account without a
+ * passkey add its first one after a fresh sign-in of any method; deleting always needs the factor.
+ *
+ * **Once an account has a passkey**, Firebase lets whoever has the password enrol an authenticator
+ * of their own, so Firebase multi-factor authentication counts only when the factor the sign-in
+ * used was enrolled before the oldest passkey ({@see self::FACTOR_CLOCK_MARGIN_SECONDS}); when the
+ * token names no factor, every enrolled one must be that old, and without a readable date it does
+ * not count. What counts besides: a passkey sign-in (also a handoff of one) and a proof the
+ * application's {@see FactorProofVerifier} accepts. A removal that would move the oldest passkey
+ * past a newer factor, or leave none while such a factor exists, is refused.
  *
  * **Automatic passkeys (PK-02)** are off (`$automaticRegistration`). Switched on they still need a
  * factor beside the password (Firebase multi-factor or the {@see FactorProofVerifier}), unless
@@ -60,6 +66,16 @@ final class FirebasePasskeys
 
     private readonly ClockInterface $clock;
 
+    /** How far a Firebase enrolment time and this server's clock may differ. */
+    public const FACTOR_CLOCK_MARGIN_SECONDS = 120;
+
+    /** Guesses at the application's factor per account: window in seconds → attempts. */
+    private const FACTOR_ATTEMPTS = [900 => 5, 86400 => 20];
+
+    /**
+     * @param  RateLimiter|null  $factorLimiter  Counts the calls of `$factorProof` per account, over
+     *                                           adding and removing together; required with one.
+     */
     public function __construct(
         private readonly PasskeyServer $passkeys,
         private readonly HandoffServer $handoff,
@@ -77,7 +93,11 @@ final class FirebasePasskeys
         private readonly bool $firstPasskeyAfterSignIn = false,
         private readonly bool $automaticRegistration = false,
         private readonly bool $automaticWithoutProof = false,
+        private readonly ?RateLimiter $factorLimiter = null,
     ) {
+        if ($factorProof !== null && $factorLimiter === null) {
+            throw new InvalidArgumentException('A factor proof needs a rate limiter: its guesses are counted per account.');
+        }
         // Custom tokens and the admin calls of the hub are for the project's users, not a tenant's.
         if ($verifier->tenantId() !== null) {
             throw FirebaseException::configuration('The passkey hub does not support Identity Platform tenants; verify tenant tokens with the middleware only.');
@@ -247,7 +267,10 @@ final class FirebasePasskeys
         // holder got a notice for a passkey that does not exist; that errs on the safe side.)
         $beforeStore = function (StoredPasskey $passkey) use ($identity, $proof, &$proven): void {
             // Checked again: a factor may have been added between begin and finish.
-            $notifier = $this->requireBindingAllowed($identity);
+            [$notifier, $needsProof] = $this->requireBindingAllowed($identity);
+            if ($needsProof && ! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
+                throw FirebaseException::secondFactorRequired();
+            }
             if ($proven !== 'password-automatic') {
                 $this->requireFactorForFirstPasskey($identity, $proven, $proof);
             } elseif (! $this->automaticWithoutProof && $identity->secondFactor === null
@@ -267,15 +290,12 @@ final class FirebasePasskeys
         };
         // The prompt's texts were fixed when the ceremony began; here only the uid counts.
         $passkey = $this->passkeys->finishRegistration($ceremonyId, $credential, new PasskeyUser($identity->uid, $identity->uid, $identity->uid), $name, $authorize, $beforeStore);
-        // Two parallel finishes of one session without a second factor could both have passed the
-        // check; only the first passkey of such a session stays.
-        // An automatic passkey is only for an account without any passkey, also with a second factor:
-        // it removes its own whatever the order, because the creation times are set before the holder
-        // is told and say nothing about which was stored first.
-        $automatic = $proven === 'password-automatic';
-        if (! $identity->isMultiFactor() || $automatic) {
-            $all = $this->passkeys->passkeys($identity->uid);
-            if (count($all) > 1 && ($automatic || $all[0]->id() !== $passkey->id())) {
+        // Two parallel finishes on an account without a passkey could both have passed the check.
+        // Whoever did not confirm with an existing passkey removes their own, whatever the order:
+        // the creation times are set before the holder is told and say nothing about which was
+        // stored first, and a second factor of the session is no passkey of the holder (PK-01).
+        if ($proven !== 'passkey') {
+            if (count($this->passkeys->passkeys($identity->uid)) > 1) {
                 $this->passkeys->delete($identity->uid, $passkey->id());
                 throw FirebaseException::secondFactorRequired();
             }
@@ -354,7 +374,7 @@ final class FirebasePasskeys
 
     /**
      * The uid a presented sign-in answer belongs to, or null; see
-     * {@see PasskeyServer::accountOfCredential()}. For the hub's limit per account.
+     * {@see PasskeyServer::accountOfCredential()}. The hub itself no longer limits on it.
      *
      * @param  array<array-key, mixed>  $credential
      */
@@ -451,8 +471,9 @@ final class FirebasePasskeys
 
     /**
      * Removes one of the account's passkeys. Needs a recent sign-in **and** a fresh second factor
-     * (PK-01): a passkey sign-in or re-confirmation, Firebase multi-factor authentication, or a
-     * `$proof` the {@see FactorProofVerifier} accepts.
+     * (PK-01): a passkey sign-in (also a handoff of one), Firebase multi-factor authentication with
+     * a factor older than the account's first passkey, or a `$proof` the {@see FactorProofVerifier}
+     * accepts.
      *
      * @param  array<array-key, mixed>  $proof  handed to the verifier
      *
@@ -463,11 +484,24 @@ final class FirebasePasskeys
     {
         $this->requireRecent($identity);
         // Only an existing passkey of this account: a single-use proof is not spent on a wrong ID.
-        $own = array_filter($this->passkeys->passkeys($identity->uid), static fn (StoredPasskey $p): bool => $p->id() === $id);
-        if ($own === []) {
+        $all = $this->passkeys->passkeys($identity->uid);
+        $rest = array_values(array_filter($all, static fn (StoredPasskey $p): bool => $p->id() !== $id));
+        if (count($rest) === count($all)) {
             throw PasskeyException::notFound();
         }
-        if (! $identity->isMultiFactor() && ! $this->factorAccepted($identity, FactorProofVerifier::DELETE, $id, $proof)) {
+        // Without an admin client the factors are unknown, so none of them counts.
+        $factors = $this->admin === null ? [] : ($this->admin->lookup($identity->uid)['factors'] ?? []);
+        $accepted = $identity->signedInWithHubPasskey() || $this->factorPredates($identity, $factors, $all);
+        if (! $accepted && $this->factorProof === null) {
+            throw FirebaseException::secondFactorRequired();
+        }
+        // Checked before a single-use proof is spent.
+        foreach ($factors as $factor) {
+            if (! self::predates($factor, $all) && self::predates($factor, $rest)) {
+                throw FirebaseException::newerSecondFactor();
+            }
+        }
+        if (! $accepted && ! $this->factorAccepted($identity, FactorProofVerifier::DELETE, $id, $proof)) {
             throw FirebaseException::secondFactorRequired();
         }
         $this->passkeys->delete($identity->uid, $id);
@@ -481,8 +515,15 @@ final class FirebasePasskeys
      */
     private function requireFactorForFirstPasskey(FirebaseIdentity $identity, string $proven, array $proof): void
     {
-        if ($this->firstPasskeyAfterSignIn || $identity->isMultiFactor() || $proven === 'reauthentication-mfa'
-            || $this->passkeys->passkeys($identity->uid) !== []) {
+        if ($this->passkeys->passkeys($identity->uid) !== []) {
+            // Stored since this registration began without one: it was never confirmed with it.
+            if ($proven !== 'passkey') {
+                throw FirebaseException::secondFactorRequired();
+            }
+
+            return;
+        }
+        if ($this->firstPasskeyAfterSignIn || $identity->isMultiFactor() || $proven === 'reauthentication-mfa') {
             return;
         }
         if (! $this->factorAccepted($identity, FactorProofVerifier::REGISTER, null, $proof)) {
@@ -498,6 +539,13 @@ final class FirebasePasskeys
     {
         if ($this->factorProof === null) {
             return false;
+        }
+        // Only a signed-in caller of this account gets here, and a passkey never does: a stranger
+        // cannot use up the count, and the holder's passkey does not depend on it.
+        foreach (self::FACTOR_ATTEMPTS as $window => $limit) {
+            if ($this->factorLimiter?->attempt("factor-proof:{$window}:{$identity->uid}", $limit, $window) === false) {
+                throw FirebaseException::tooManyRequests();
+            }
         }
         try {
             return $this->factorProof->verify($identity, $action, $credentialId, $proof);
@@ -523,7 +571,8 @@ final class FirebasePasskeys
         $this->requireRecent($identity);
 
         return $this->handoff->authorize($identity->uid, $challenge, $port, $state, [
-            'via' => $identity->method(),
+            // `passkey` in a handoff means a passkey of this hub, never one of another provider.
+            'via' => $identity->signInProvider === 'passkey' ? 'firebase:passkey' : $identity->method(),
             'mfa' => $identity->isMultiFactor(),
             'authTime' => $identity->effectiveAuthTime(),
         ]);
@@ -584,11 +633,14 @@ final class FirebasePasskeys
     }
 
     /**
-     * Refuses a passkey registration that 800-63B-4 does not allow, and returns the notifier.
+     * Refuses a passkey registration that 800-63B-4 does not allow. Returns the notifier, and
+     * whether the application's factor proof must still accept the request (at the finish).
+     *
+     * @return array{PasskeyNotifier, bool}
      *
      * @throws FirebaseException
      */
-    private function requireBindingAllowed(FirebaseIdentity $identity): PasskeyNotifier
+    private function requireBindingAllowed(FirebaseIdentity $identity): array
     {
         if ($this->admin === null || $this->notifier === null) {
             throw FirebaseException::configuration('Passkey registration needs an admin client and a notifier.');
@@ -604,17 +656,66 @@ final class FirebasePasskeys
         if ($identity->email !== null && ! $identity->emailVerified) {
             throw FirebaseException::emailNotVerified();
         }
-        if ($identity->isMultiFactor()) {
-            return $this->notifier;
+        $passkeys = $this->passkeys->passkeys($identity->uid);
+        if ($passkeys === []) {
+            if (! $identity->isMultiFactor() && $user['mfa']) {
+                throw FirebaseException::secondFactorRequired();
+            }
+
+            return [$this->notifier, false];
         }
-        if ($this->passkeys->passkeys($identity->uid) !== []) {
-            throw FirebaseException::secondFactorRequired();
+        if ($identity->signedInWithHubPasskey() || $this->factorPredates($identity, $user['factors'], $passkeys)) {
+            return [$this->notifier, false];
         }
-        if ($user['mfa']) {
-            throw FirebaseException::secondFactorRequired();
+        // A Firebase factor that is too new does not count by itself; the application's can.
+        if ($identity->secondFactor !== null && $this->factorProof !== null) {
+            return [$this->notifier, true];
+        }
+        throw FirebaseException::secondFactorRequired();
+    }
+
+    /**
+     * True when this sign-in used a Firebase second factor that was enrolled before the oldest
+     * passkey; when the token names no factor, every enrolled factor must have been.
+     *
+     * @param  list<array{id: ?string, enrolledAt: ?int}>  $factors
+     * @param  list<StoredPasskey>  $passkeys
+     */
+    private function factorPredates(FirebaseIdentity $identity, array $factors, array $passkeys): bool
+    {
+        if ($identity->secondFactor === null) {
+            return false;
+        }
+        $used = $identity->secondFactorId();
+        if ($used !== null) {
+            $factors = array_values(array_filter($factors, static fn (array $f): bool => $f['id'] === $used));
+        }
+        foreach ($factors as $factor) {
+            if (! self::predates($factor, $passkeys)) {
+                return false;
+            }
         }
 
-        return $this->notifier;
+        return $factors !== [];
+    }
+
+    /**
+     * Whether the factor is older than every one of the passkeys; with none there is nothing to be
+     * older than.
+     *
+     * @param  array{id: ?string, enrolledAt: ?int}  $factor
+     * @param  list<StoredPasskey>  $passkeys
+     */
+    private static function predates(array $factor, array $passkeys): bool
+    {
+        foreach ($passkeys as $passkey) {
+            if ($factor['enrolledAt'] === null
+                || $factor['enrolledAt'] > $passkey->createdAt->getTimestamp() - self::FACTOR_CLOCK_MARGIN_SECONDS) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function requireRecent(FirebaseIdentity $identity): void

@@ -56,6 +56,9 @@ final class AuthHubTest extends TestCase
     /** @var list<array{int, string}> Answers of the fake Identity Toolkit. */
     private array $toolkit = [];
 
+    /** The account record the fake Identity Toolkit answers when nothing is queued. */
+    private string $account = '{"users":[{"localId":"firebase-uid-1"}]}';
+
     /** Registration needs an admin client and a notifier (NIST SP 800-63B-4), so the hub always has both. */
     private function makeHub(int $limit = 30, bool $withNotifier = true, bool $handoff = true, ?AccountNames $names = null, int $perAccount = 1000, bool $firstAfterSignIn = true, ?FactorProofVerifier $factor = null, bool $automatic = true, bool $automaticWithoutProof = true, ?Closure $onRejected = null): AuthHub
     {
@@ -82,7 +85,7 @@ final class AuthHubTest extends TestCase
             if (str_contains($url, 'oauth2')) {
                 return new HttpResponse(200, [], '{"access_token":"t","expires_in":3600}');
             }
-            [$status, $body] = array_shift($this->toolkit) ?? [200, '{"users":[{"localId":"firebase-uid-1"}]}'];
+            [$status, $body] = array_shift($this->toolkit) ?? [200, $this->account];
 
             return new HttpResponse($status, [], $body);
         }), $this->fixture->clock);
@@ -101,6 +104,7 @@ final class AuthHubTest extends TestCase
             firstPasskeyAfterSignIn: $firstAfterSignIn,
             automaticRegistration: $automatic,
             automaticWithoutProof: $automaticWithoutProof,
+            factorLimiter: new PdoRateLimiter($this->fixture->pdo, clock: $this->fixture->clock),
         );
     }
 
@@ -1407,8 +1411,8 @@ final class AuthHubTest extends TestCase
     {
         $first = new SoftPasskey;
         self::assertSame(201, $this->register($first)->status);
-        $withTotp = $this->idToken(['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']]);
-        self::assertSame(201, $this->register(new SoftPasskey, $withTotp, $first)->status);
+        $this->factors(['e1' => -86400]);
+        self::assertSame(201, $this->register(new SoftPasskey, $this->totpToken('e1'), $first)->status);
         self::assertCount(2, $this->notifier->sent);
         self::assertSame(['added', 'firebase-uid-1', 'passkey'], $this->notifier->events[1]);
     }
@@ -1639,24 +1643,312 @@ final class AuthHubTest extends TestCase
         self::assertSame(429, $list($third, '198.51.100.2'), 'per address, for any account');
     }
 
-    /** PK-09: attempts on one account's passkey count together, wherever they come from. */
-    public function test_sign_in_attempts_are_limited_per_account_across_addresses(): void
+    /**
+     * The Firebase second factors of the account from now on: enrollment ID to the moment of
+     * enrollment, in seconds from now (a string is sent as `enrolledAt` unchanged, null leaves it out).
+     *
+     * @param  array<string, int|string|null>  $factors
+     */
+    private function factors(array $factors): void
+    {
+        $list = [];
+        foreach ($factors as $id => $when) {
+            $list[] = ['mfaEnrollmentId' => (string) $id] + ($when === null ? [] : [
+                'enrolledAt' => is_int($when) ? gmdate('Y-m-d\TH:i:s.123456\Z', $this->now() + $when) : $when,
+            ]);
+        }
+        $this->account = (string) json_encode(['users' => [['localId' => 'firebase-uid-1', 'mfaInfo' => $list]]]);
+    }
+
+    /** A password sign-in completed with a Firebase second factor; `$id` as `second_factor_identifier`. */
+    private function totpToken(?string $id): string
+    {
+        return $this->idToken(['firebase' => ['sign_in_provider' => 'password', 'sign_in_second_factor' => 'totp']
+            + ($id === null ? [] : ['second_factor_identifier' => $id])]);
+    }
+
+    private function addPasskey(SoftPasskey $device): string
+    {
+        $response = $this->register($device, $this->multiFactorToken(), $this->added);
+        self::assertSame(201, $response->status, $response->body);
+        $this->added ??= $device;
+
+        return (string) self::json($response)['passkey']['id'];
+    }
+
+    private ?SoftPasskey $added = null;
+
+    private function remove(string $id, string $token): HubResponse
+    {
+        return $this->call('DELETE', "/passkey/passkeys/{$id}", null, $token);
+    }
+
+    /** @return iterable<string, array{array<string, int|string|null>, ?string}> */
+    public static function factorsThatDoNotCount(): iterable
+    {
+        yield 'enrolled after the first passkey' => [['e1' => 60], 'e1'];
+        yield 'enrolled within the clock margin before it' => [['e1' => -30], 'e1'];
+        yield 'no enrollment date' => [['e1' => null], 'e1'];
+        yield 'an unreadable date' => [['e1' => 'yesterday'], 'e1'];
+        yield 'a date without a time zone' => [['e1' => '2020-01-01T00:00:00'], 'e1'];
+        yield 'an impossible date' => [['e1' => '2020-13-45T00:00:00Z'], 'e1'];
+        yield 'the factor used is not on the account' => [['e1' => -86400], 'other'];
+        yield 'the new factor was used beside an old one' => [['e1' => -86400, 'e2' => 60], 'e2'];
+        yield 'factor unnamed and one is new' => [['e1' => -86400, 'e2' => 60], null];
+        yield 'factor unnamed and none listed' => [[], null];
+        yield 'the factor was removed again' => [[], 'e1'];
+    }
+
+    /**
+     * PK-01: someone with the password can enrol an authenticator of their own at Firebase. That
+     * factor may neither remove the holder's passkey nor add one.
+     *
+     * @param  array<string, int|string|null>  $factors
+     */
+    #[DataProvider('factorsThatDoNotCount')]
+    public function test_a_firebase_factor_that_is_not_older_than_the_first_passkey_changes_nothing(array $factors, ?string $used): void
+    {
+        $id = $this->addPasskey(new SoftPasskey);
+        $this->factors($factors);
+        $token = $this->totpToken($used);
+
+        $this->assertRefused403('second_factor_required', $this->remove($id, $token));
+        $this->assertRefused403('second_factor_required', $this->call('POST', '/passkey/register/options', [], $token));
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    /** @return iterable<string, array{array<string, int|string|null>, ?string}> */
+    public static function factorsThatCount(): iterable
+    {
+        yield 'older than the first passkey' => [['e1' => -86400], 'e1'];
+        yield 'the old factor was used, a newer one exists' => [['e1' => -86400, 'e2' => -600, 'e3' => 0], 'e1'];
+        yield 'an offset instead of Z' => [['e1' => '2020-01-01T02:00:00+02:00'], 'e1'];
+        yield 'factor unnamed and all are old' => [['e1' => -86400, 'e2' => -600], null];
+    }
+
+    /** @param array<string, int|string|null> $factors */
+    #[DataProvider('factorsThatCount')]
+    public function test_a_firebase_factor_older_than_the_first_passkey_still_manages_passkeys(array $factors, ?string $used): void
+    {
+        $first = new SoftPasskey;
+        $this->addPasskey($first);
+        $id = $this->addPasskey(new SoftPasskey);
+        $this->factors($factors);
+        $token = $this->totpToken($used);
+
+        self::assertSame(201, $this->register(new SoftPasskey, $token, $first)->status);
+        $this->factors(array_filter($factors, static fn ($when) => ! is_int($when) || $when < -100));
+        self::assertSame(204, $this->remove($id, $token)->status);
+    }
+
+    public function test_a_handoff_counts_for_passkey_changes_only_when_the_browser_used_a_passkey(): void
+    {
+        $id = $this->addPasskey(new SoftPasskey);
+        $handoff = fn (string $via): string => $this->idToken(['firebase' => ['sign_in_provider' => 'custom'],
+            'login_method' => 'handoff', 'login_via' => $via, 'login_mfa' => true, 'login_auth_time' => $this->now()]);
+
+        $this->assertRefused403('second_factor_required', $this->remove($id, $handoff('password')));
+        self::assertSame(204, $this->remove($id, $handoff('passkey'))->status);
+    }
+
+    /** Only the hub's own passkeys count: a passkey kept by Firebase itself is not in this store. */
+    public function test_a_sign_in_with_a_passkey_of_firebase_itself_does_not_count(): void
+    {
+        $id = $this->addPasskey(new SoftPasskey);
+        $foreign = ['firebase' => ['sign_in_provider' => 'passkey']];
+
+        $this->assertRefused403('second_factor_required', $this->remove($id, $this->idToken($foreign)));
+        // Nor through a handoff of such a browser session.
+        $redirect = self::json($this->call('POST', '/passkey/handoff/authorize', ['challenge' => self::CHALLENGE, 'port' => 51234, 'state' => self::STATE], $this->idToken($foreign)));
+        parse_str((string) parse_url($redirect['redirect'], PHP_URL_QUERY), $query);
+        $grant = self::json($this->call('POST', '/passkey/handoff/exchange', ['code' => $query['code'], 'code_verifier' => self::VERIFIER]));
+        $claims = Jwt::decode($grant['firebase']['customToken'])['payload']['claims'];
+        self::assertNotSame('passkey', $claims['login_via']);
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+    }
+
+    /** Removing passkeys must never turn a factor that does not count into one that does. */
+    public function test_a_removal_never_makes_a_newer_firebase_factor_count(): void
+    {
+        $old = $this->addPasskey(new SoftPasskey);
+        $this->fixture->clock->sleep(7200);
+        $recent = $this->addPasskey(new SoftPasskey);
+        $this->factors(['mallory' => -3600]);
+
+        // Removing the oldest would move the first passkey past the newer factor.
+        $this->assertRefused403('second_factor_required', $this->remove($old, $this->multiFactorToken()));
+        // A newer passkey can go: the measure stays the same.
+        self::assertSame(204, $this->remove($recent, $this->multiFactorToken())->status);
+        // Removing the last one would leave an account that the newer factor could fill.
+        $this->assertRefused403('second_factor_required', $this->remove($old, $this->multiFactorToken()));
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+
+        $this->factors([]);
+        self::assertSame(204, $this->remove($old, $this->multiFactorToken())->status);
+    }
+
+    /** A passkey stored while a registration was under way is not passed by without it (PK-01). */
+    public function test_a_registration_started_on_an_empty_account_does_not_join_a_passkey_stored_meanwhile(): void
+    {
+        $token = $this->idToken(['firebase' => ['sign_in_provider' => 'custom'], 'login_method' => 'passkey']);
+        $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+        self::assertSame(['method' => 'reauthentication'], $options['proof']);
+        $this->addPasskey(new SoftPasskey);
+
+        $this->assertRefused403('second_factor_required', $this->call('POST', '/passkey/register/verify', [
+            'ceremony' => $options['ceremony'],
+            'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN),
+            'proof' => $this->proof($options),
+        ], $token));
+        self::assertCount(1, $this->fixture->server->passkeys('firebase-uid-1'));
+        self::assertCount(1, $this->notifier->sent, 'refused before the holder is told of a passkey');
+    }
+
+    private function codeVerifier(string $good = '123456'): FactorProofVerifier
+    {
+        return new class($good) implements FactorProofVerifier
+        {
+            public int $calls = 0;
+
+            public function __construct(private readonly string $good) {}
+
+            public function verify(FirebaseIdentity $identity, string $action, ?string $credentialId, array $proof): bool
+            {
+                $this->calls++;
+
+                return ($proof['code'] ?? null) === $this->good;
+            }
+        };
+    }
+
+    public function test_the_applications_factor_also_covers_a_newer_firebase_factor(): void
+    {
+        $first = new SoftPasskey;
+        $this->addPasskey($first);
+        $this->hub = $this->makeHub(factor: $this->codeVerifier());
+        $this->factors(['e1' => 60]);
+        $token = $this->totpToken('e1');
+        $finish = function (array $proof) use ($token, $first): HubResponse {
+            $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+
+            return $this->call('POST', '/passkey/register/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN),
+                'proof' => $proof + $this->proof($options, $first),
+            ], $token);
+        };
+
+        $this->assertRefused403('second_factor_required', $finish([]));
+        self::assertSame(201, $finish(['code' => '123456'])->status);
+    }
+
+    /** One counter per account over adding and removing, so guesses cannot spread over the two. */
+    public function test_guesses_at_the_applications_factor_are_limited_per_account_over_both_actions(): void
+    {
+        $first = new SoftPasskey;
+        $id = $this->addPasskey($first);
+        $verifier = $this->codeVerifier();
+        $this->hub = $this->makeHub(factor: $verifier, firstAfterSignIn: false);
+        $guess = fn (string $code, ?string $token = null): HubResponse => $this->call('DELETE', "/passkey/passkeys/{$id}", ['proof' => ['code' => $code]], $token ?? $this->idToken());
+        $add = function (): HubResponse {
+            $token = $this->idToken(['sub' => 'firebase-uid-1', 'user_id' => 'firebase-uid-1', 'firebase' => ['sign_in_provider' => 'password']]);
+            $options = self::json($this->call('POST', '/passkey/register/options', [], $token));
+
+            return $this->call('POST', '/passkey/register/verify', [
+                'ceremony' => $options['ceremony'],
+                'credential' => (new SoftPasskey)->register($options['publicKey'], Fixture::ORIGIN),
+                'proof' => $this->proof($options) + ['code' => '000000'],
+            ], $token);
+        };
+        for ($i = 0; $i < 3; $i++) {
+            $this->assertRefused403('second_factor_required', $guess('000000'));
+        }
+        // Adding, on the same account once it is empty, spends the same counter.
+        $this->fixture->server->delete('firebase-uid-1', $id);
+        $this->assertRefused403('second_factor_required', $add());
+        $this->assertRefused403('second_factor_required', $add());
+        $limited = $add();
+        self::assertSame(429, $limited->status, $limited->body);
+        self::assertSame('too_many_requests', self::json($limited)['error']['code']);
+        self::assertSame(5, $verifier->calls, 'the verifier is not asked once the counter is used up');
+
+        // The lock gets longer: 20 guesses a day, however patient.
+        for ($window = 0; $window < 3; $window++) {
+            $this->fixture->clock->sleep(901);
+            for ($i = 0; $i < 5; $i++) {
+                $this->assertRefused403('second_factor_required', $add());
+            }
+        }
+        $this->fixture->clock->sleep(901);
+        self::assertSame(429, $add()->status, 'the daily limit');
+        self::assertSame(20, $verifier->calls);
+    }
+
+    public function test_the_guess_counter_never_stands_between_a_holder_and_their_passkey(): void
+    {
+        $first = new SoftPasskey;
+        $id = $this->addPasskey($first);
+        $this->hub = $this->makeHub(factor: $this->codeVerifier());
+        for ($i = 0; $i < 6; $i++) {
+            $this->call('DELETE', "/passkey/passkeys/{$id}", ['proof' => ['code' => '000000']], $this->idToken());
+        }
+        self::assertSame(204, $this->remove($id, $this->multiFactorToken())->status);
+    }
+
+    public function test_an_application_factor_without_a_limiter_is_a_construction_error(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new FirebasePasskeys(
+            $this->fixture->server,
+            new HandoffServer($this->fixture->challenges),
+            new CustomTokenIssuer(FirebaseKeys::serviceAccount(), 300, $this->fixture->clock),
+            IdTokenVerifier::forProject(FirebaseKeys::PROJECT, new FirebaseKeys, $this->fixture->clock),
+            factorProof: $this->codeVerifier(),
+        );
+    }
+
+    /** A stranger who knows a credential ID cannot keep its holder from signing in (PK-09). */
+    public function test_failed_sign_ins_from_one_address_do_not_lock_the_holder_out(): void
     {
         $this->hub = $this->makeHub(perAccount: 3);
         $device = new SoftPasskey;
         $this->register($device);
-        $attempt = function (string $ip) use ($device): HubResponse {
+        $forged = function (SoftPasskey $with, string $ip): HubResponse {
             $login = self::json($this->call('POST', '/passkey/login/options', [], null, [], $ip));
+            $answer = $with->assert($login['publicKey'], Fixture::ORIGIN);
+            $answer['response']['signature'] = Base64Url::encode('not a signature');
 
-            return $this->call('POST', '/passkey/login/verify', [
-                'ceremony' => $login['ceremony'],
-                'credential' => $device->assert($login['publicKey'], Fixture::ORIGIN),
-            ], null, [], $ip);
+            return $this->call('POST', '/passkey/login/verify', ['ceremony' => $login['ceremony'], 'credential' => $answer], null, [], $ip);
         };
-        for ($i = 0; $i < 3; $i++) {
-            self::assertSame(200, $attempt('203.0.113.'.(30 + $i))->status);
+        for ($i = 0; $i < 12; $i++) {
+            self::assertSame(401, $forged($device, '198.51.100.66')->status, 'known passkey, attempt '.$i);
         }
-        self::assertSame(429, $attempt('198.51.100.7')->status);
+        self::assertSame(200, $this->signIn($device)->status);
+    }
+
+    /** Without storage the refusals that a stranger can repeat at will would flood the log (PK-03). */
+    public function test_repeated_rate_limit_and_origin_refusals_are_reported_once_per_window(): void
+    {
+        /** @var list<HubRejection> $seen */
+        $seen = [];
+        $this->hub = $this->makeHub(limit: 1, onRejected: function (HubRejection $rejection) use (&$seen): void {
+            $seen[] = $rejection;
+        });
+        $flood = function (string $ip): void {
+            for ($i = 0; $i < 5; $i++) {
+                self::assertSame(403, $this->call('POST', '/passkey/login/options', [], null, ['Origin' => 'https://evil.example'], $ip)->status);
+            }
+            for ($i = 0; $i < 5; $i++) {
+                $this->call('POST', '/passkey/login/options', [], null, [], $ip);
+            }
+        };
+        $flood('203.0.113.5');
+        self::assertSame(['origin_not_allowed', 'too_many_requests'], array_map(static fn (HubRejection $r): string => $r->errorCode, $seen));
+        $flood('198.51.100.7');
+        self::assertCount(4, $seen, 'another address is reported as well');
+        $this->fixture->clock->sleep(61);
+        $flood('203.0.113.5');
+        self::assertCount(6, $seen, 'and the next window again');
     }
 
     public function test_the_mutating_routes_are_also_limited_per_ip(): void

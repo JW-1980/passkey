@@ -291,8 +291,8 @@ final class PasskeyRoutesTest extends TestCase
         Event::assertDispatched(PasskeyDeleted::class, fn (PasskeyDeleted $e): bool => $e->userId === (string) $ada->id && $e->passkeyId === $adasId);
     }
 
-    /** PK-09: a sign-in counts for the account that owns the answering passkey. */
-    public function test_sign_in_attempts_are_limited_per_account_across_addresses(): void
+    /** PK-09: no count per passkey owner, which anyone who knows a credential ID could use up. */
+    public function test_attempts_from_other_addresses_do_not_lock_the_holder_out(): void
     {
         $device = $this->enroll($this->user());
         $this->signOut();
@@ -309,7 +309,7 @@ final class PasskeyRoutesTest extends TestCase
         };
         self::assertSame(200, $attempt('203.0.113.1'));
         self::assertSame(200, $attempt('203.0.113.2'));
-        self::assertSame(429, $attempt('203.0.113.3'));
+        self::assertSame(200, $attempt('203.0.113.3'));
     }
 
     public function test_reading_is_limited_per_account_too(): void

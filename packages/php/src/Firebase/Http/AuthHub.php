@@ -23,7 +23,7 @@ use Throwable;
  */
 final class AuthHub
 {
-    /** Per-IP limited routes; the signed-in ones below also count per account (X37). */
+    /** Per-IP limited routes; the signed-in ones also count per account (X37). */
     private const LIMITED = ['login/options', 'login/verify', 'handoff/exchange', 'register/options', 'register/verify', 'handoff/authorize'];
 
     /** @var list<string> */
@@ -84,7 +84,9 @@ final class AuthHub
         $cors = [];
         if ($origin !== null) {
             if (! in_array($origin, $this->allowedOrigins, true)) {
-                $this->rejected($request, $route, 'origin_not_allowed', 403, 'origin not on the list', null);
+                if ($this->firstOfWindow('origin', $request)) {
+                    $this->rejected($request, $route, 'origin_not_allowed', 403, 'origin not on the list', null);
+                }
 
                 return HubResponse::json(['error' => ['code' => 'origin_not_allowed', 'message' => 'This site may not use the sign-in service.']], 403);
             }
@@ -108,12 +110,14 @@ final class AuthHub
             };
             if ($this->limiter !== null && $limitedRoute !== null
                 && ! $this->limiter->attempt('hub:'.$limitedRoute.':'.$request->clientIp, $this->limitPerMinute, 60)) {
-                $this->rejected($request, $route, 'too_many_requests', 429, 'limit per address', null);
+                if ($this->firstOfWindow('address', $request)) {
+                    $this->rejected($request, $route, 'too_many_requests', 429, 'limit per address', null);
+                }
 
                 return HubResponse::json(['error' => ['code' => 'too_many_requests', 'message' => 'Too many attempts. Please wait a minute.']], 429, $cors + ['Retry-After' => '60']);
             }
             $response = $this->route($request, $route, $uid);
-            if ($response->status === 429) {
+            if ($response->status === 429 && $this->firstOfWindow('account', $request)) {
                 $this->rejected($request, $route, 'too_many_requests', 429, 'limit per account', $uid);
             }
         } catch (PasskeyException $refusal) {
@@ -124,8 +128,11 @@ final class AuthHub
             if ($refusal->errorCode === FirebaseException::CONFIGURATION) {
                 error_log('passkey hub: configuration error: '.$refusal->getMessage());
             }
-            $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus,
-                $refusal->httpStatus === 401 ? ['WWW-Authenticate' => 'Bearer'] : []);
+            $response = HubResponse::json($refusal->toArray(), $refusal->httpStatus, match ($refusal->httpStatus) {
+                401 => ['WWW-Authenticate' => 'Bearer'],
+                429 => ['Retry-After' => '900'],
+                default => [],
+            });
         } catch (Throwable $failure) {
             $this->rejected($request, $route, 'server', 500, $failure::class, $uid);
             error_log('passkey hub: '.$failure::class.': '.$failure->getMessage());
@@ -133,6 +140,26 @@ final class AuthHub
         }
 
         return $response->withHeaders($cors);
+    }
+
+    /**
+     * The refusals a stranger can repeat for free (another origin, a used-up limit) are reported
+     * once a minute per address, so that they cannot flood the security log. Without a limiter
+     * there is nothing to remember it in: every one is reported, and the application combines them.
+     */
+    private function firstOfWindow(string $kind, HubRequest $request): bool
+    {
+        if ($this->onRejected === null || $this->limiter === null) {
+            return true;
+        }
+        try {
+            return $this->limiter->attempt('hub-report:'.$kind.':'.$request->clientIp, 1, 60);
+        } catch (Throwable $failure) {
+            // Better reported twice than lost.
+            error_log('passkey hub: the rate limiter failed: '.$failure::class);
+
+            return true;
+        }
     }
 
     /** A callback that fails never changes the answer of the refused request. */
@@ -174,11 +201,9 @@ final class AuthHub
                     $body = self::body($request);
                     $ceremony = self::string($body, 'ceremony');
                     $credential = self::object($body, 'credential');
-                    // Also per account, so that attempts on one account cannot spread over addresses.
-                    if ($this->limiter !== null && ($owner = $this->passkeys->accountOfCredential($credential)) !== null
-                        && ($limited = $this->accountLimited($owner, 'login'))) {
-                        return $limited;
-                    }
+                    // Limited per address only: a count per passkey owner, before the signature is
+                    // checked, would let anyone who knows a credential ID lock the holder out, and
+                    // would tell by its 429 that the passkey exists (PK-09).
 
                     $grant = $this->passkeys->finishSignIn($ceremony, $credential);
 
